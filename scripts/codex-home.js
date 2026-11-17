@@ -50,12 +50,12 @@ function recovery(home, { missing = false, multiple = false, coordinator = false
 }
 function problem(home, want = expected(), coordinator = false) {
   const got = snapshot(home);
-  let why = got.error ? `cannot read installation: ${got.error}` : got.copies.length === 0 ? 'not installed' : got.copies.length !== 1 ? 'multiple installed copies' : null;
+  let why = got.error ? `cannot read installation: ${got.error}` : got.copies.length === 0 ? 'not installed' : got.copies.length !== 1 ? `multiple installed copies (${got.copies.map(c => `${c.marketplace}/${c.version}`).join(', ')})` : null;
   const one = got.copies[0];
   if (!why && one.version !== want.version) why = `version ${one.version}, expected ${want.version}`;
   if (!why && want.revision && one.revision && one.revision !== want.revision) why = `revision ${one.revision}, expected ${want.revision} (version ${one.version})`;
   if (!why) return null;
-  return `codis-agents ${coordinator ? 'coordinator' : 'run'} home ${home}: ${why}. ${recovery(home, { missing: got.copies.length === 0, multiple: got.copies.length > 1, coordinator })} If the conductor copy is behind, Claude Code: git -C ~/.claude/plugins/marketplaces/codis-agents fetch -q origin && git -C ~/.claude/plugins/marketplaces/codis-agents merge --ff-only origin/main; /reload-plugins. Codex coordinator: upgrade its home, /hooks, rewrite rules/codis-agents.rules and start a new session.`;
+  return `codis-agents ${coordinator ? 'coordinator' : 'run'} home ${home}: ${why}. ${recovery(home, { missing: got.copies.length === 0, multiple: got.copies.length > 1, coordinator })} If the conductor copy is behind, Claude Code: git -C ~/.claude/plugins/marketplaces/codis-agents fetch -q origin && git -C ~/.claude/plugins/marketplaces/codis-agents merge --ff-only origin/main; /reload-plugins. Codex coordinator: ${recovery('<coordinator home>', { coordinator: true })}`;
 }
 function hookHint(home) {
   return `Codex app-server and exec can synchronize a git marketplace at startup; a change to any file of the installed copy, including .git or a reinstall, resets hook trust. ${recovery(home, { trustOnly: true })}`;
