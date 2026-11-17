@@ -111,6 +111,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const rec = read(path.join(d, 'wake.json')); if (rec && rec.queuePid) { try { process.kill(rec.queuePid, 'SIGKILL'); } catch {} }
       c.kill('SIGKILL'); await new Promise((r) => c.on('close', r));
     }
+    await require('./chain-wake-tester-cases')();
   } catch (e) { ok('guard completes without exception', false, e.stack); }
   finally { fs.rmSync(W, { recursive: true, force: true }); done(); }
 })();

@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawn } = require('child_process');
-const { ok, done } = require('./lib');
+const { ok } = require('./lib');
 // Override is used only to mutation-test a private copy, never the worktree product.
 const root = process.env.WAKE_TEST_PRODUCT || path.resolve(__dirname, '..');
 const wake = require(path.join(root, 'scripts/chain-wake'));
@@ -12,7 +12,7 @@ const run = (d) => new Promise((resolve) => {
   const c = spawn(process.execPath, [path.join(root, 'scripts/chain-run.js'), 'wake', d, '3'], { stdio: 'ignore' });
   c.on('error', () => resolve(-1)); c.on('close', resolve);
 });
-(async () => {
+module.exports = async () => {
   try {
     const home = path.join(w, 'fake home'); fs.mkdirSync(home);
     const bin = path.join(w, 'codex');
@@ -34,5 +34,5 @@ const run = (d) => new Promise((resolve) => {
     await run(missing);
     ok('T5 failed spawn remains exclusively claimed', JSON.stringify(wake.view(missing)) === JSON.stringify(record));
   } catch (e) { ok('tester guard completes', false, e.stack); }
-  finally { fs.rmSync(w, { recursive: true, force: true }); done(); }
-})();
+  finally { fs.rmSync(w, { recursive: true, force: true }); }
+};
