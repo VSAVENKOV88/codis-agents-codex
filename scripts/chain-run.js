@@ -1351,6 +1351,6 @@ if (require.main === module) {
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });
   else if (cmd === 'resolve') RS.main(rest);
   else if (cmd === 'wake' && rest.length === 2 && /^\d+$/.test(rest[1])) CW.send(fs.realpathSync(rest[0]), +rest[1]).catch((e) => { process.stderr.write(`chain-run wake: ${e.message}\n`); process.exitCode = 4; });
-  else if (cmd === 'run' && rest.length === 1) conduct(path.resolve(rest[0])).catch((e) => { process.stderr.write(`chain-run: the conductor failed: ${e.stack}\n`); CW.launch(path.resolve(rest[0]), 4); process.exit(4); });
+  else if (cmd === 'run' && rest.length === 1) conduct(path.resolve(rest[0])).catch((e) => { process.stderr.write(`chain-run: the conductor failed: ${e.stack}\n`); process.exit(4); });
   else usage(`unknown command ${JSON.stringify(cmd)}`);
 }

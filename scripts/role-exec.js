@@ -267,8 +267,8 @@ function readKey(file) {
   const key = fs.readFileSync(file, 'utf8').trim();
   return key ? { key } : { error: `key file ${file} is empty` };
 }
-// The environment of a codex child: the run home; chatgpt mode drops inherited key variables (Codex would take them
-// silently), apiKeyFile mode sets CODEX_API_KEY for this child only.
+// The environment of a codex child: the run home, no inherited coordinator session. chatgpt mode drops inherited key
+// variables (Codex would take them silently); apiKeyFile mode sets CODEX_API_KEY for this child only.
 function codexEnv(base, home, auth, key) {
   const env = Object.assign({}, base);
   delete env.CODEX_API_KEY; delete env.OPENAI_API_KEY;
