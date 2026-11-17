@@ -18,7 +18,7 @@ const git = (...args) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.emai
 const repo = path.join(W, 'repo'); fs.mkdirSync(repo);
 git('-C', repo, 'init', '-q'); fs.writeFileSync(path.join(repo, 'a'), 'a'); git('-C', repo, 'add', 'a'); git('-C', repo, 'commit', '-qm', 'base');
 const head = git('-C', repo, 'rev-parse', 'HEAD').stdout.trim();
-const home = path.join(W, 'coord'), roleHome = path.join(W, 'roles'); fs.mkdirSync(home); install(roleHome);
+const home = path.join(W, 'coord'), roleHome = path.join(W, 'roles'); install(home); install(roleHome);
 fs.writeFileSync(path.join(roleHome, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
 const queue = path.join(W, 'queue-bin'); fs.mkdirSync(queue);
 fs.writeFileSync(path.join(queue, 'codex'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(W, 'queue.js')}" "$@"\n`, { mode: 0o755 });
@@ -36,7 +36,7 @@ const probes = path.join(W, 'env-probes.jsonl'), preload = path.join(W, 'probe.j
 // Observe the actual environment supplied to each service factory; neither process identity nor service behavior changes.
 fs.writeFileSync(preload, `const Module=require('module'),fs=require('fs'); const load=Module._load; Module._load=function(id,...rest){ const x=load.call(this,id,...rest); for(const key of ['openCommitService','openHeavyService']) if(x && typeof x[key]==='function' && !x[key].observed){ const orig=x[key]; const wrapped=function(o){fs.appendFileSync(${JSON.stringify(probes)},JSON.stringify({kind:key,thread:o.userEnv.CODEX_THREAD_ID,session:o.userEnv.CODEX_SESSION_ID})+String.fromCharCode(10)); return orig(o);};wrapped.observed=true;x[key]=wrapped;} return x; };`);
 const cfg = path.join(W, 'config.json');
-put(cfg, { repoDir: repo, worktreeRoot: path.join(W, 'wt'), sharedDir: path.join(W, 'shared'), guardCommand: 'true {wt}', conductorFullRun: false, commitAuthor: { name: 'test', email: 'test@example.com' } });
+put(cfg, { repoDir: repo, worktreeRoot: path.join(W, 'wt'), sharedDir: path.join(W, 'shared'), guardCommand: 'true {wt}', testerWritable: ['(^|/)tests/'], conductorFullRun: false, commitAuthor: { name: 'test', email: 'test@example.com' } });
 const env = { ...process.env, PATH: `${queue}:${BIN}:${process.env.PATH}`, CODEX_HOME: home, CODEX_THREAD_ID: 'coord-thread', CODEX_SESSION_ID: 'coord-session', NODE_OPTIONS: `--require=${preload}`, TMPDIR: path.join(W, 'tmp') }; fs.mkdirSync(env.TMPDIR);
 const cr = (args, e = env) => spawnSync(process.execPath, [CR, ...args], { env: e, encoding: 'utf8', timeout: 120000 });
 const calls = () => { try { return fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n').map(JSON.parse); } catch { return []; } };
