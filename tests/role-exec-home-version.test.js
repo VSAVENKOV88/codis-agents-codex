@@ -28,6 +28,30 @@ const check = (h, coord, extra = {}) => {
   return { ...j, trace, text: j.problems.join('\n'), rc: p.status };
 };
 (async () => {
+  // A packaged Claude conductor has neither git nor Codex metadata; its record supplies the expected SHA.
+  const plugins = path.join(fs.realpathSync(W), 'claude/plugins');
+  const conductor = path.join(plugins, 'cache/codis-agents/codis-agents', version);
+  fs.mkdirSync(path.join(conductor, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(conductor, '.claude-plugin'));
+  for (const file of ['codex-home.js', 'trusted-git.js']) fs.copyFileSync(path.join(ROOT, 'scripts', file), path.join(conductor, 'scripts', file));
+  fs.writeFileSync(path.join(conductor, '.claude-plugin/plugin.json'), JSON.stringify({ version }));
+  const sha = 'b'.repeat(40), otherSha = 'c'.repeat(40);
+  const record = path.join(plugins, 'installed_plugins.json');
+  const writeRecord = entries => fs.writeFileSync(record, JSON.stringify({ version: 2, plugins: entries }));
+  writeRecord({
+    'unrelated@market': [{ installPath: conductor + '-other', gitCommitSha: otherSha }],
+    'codis-agents@codis-agents': [{ installPath: conductor, gitCommitSha: sha }]
+  });
+  const packaged = require(path.join(conductor, 'scripts/codex-home.js'));
+  ok('R1 Claude record selects conductor SHA by installPath', packaged.expected().revision === sha);
+  const packagedHome = home(); install(packagedHome, version, sha);
+  ok('R1 Claude conductor accepts equal version and SHA', packaged.problem(packagedHome) === null);
+  install(packagedHome, version, otherSha);
+  const mismatch = packaged.problem(packagedHome);
+  ok('R1 Claude conductor refuses equal version with different SHA', typeof mismatch === 'string'
+    && mismatch.includes(`revision ${otherSha}, expected ${sha}`), mismatch);
+  writeRecord({ 'codis-agents@codis-agents': [{ installPath: conductor + '-other', gitCommitSha: otherSha }] });
+  ok('R1 unrelated Claude installPath supplies no conductor SHA', packaged.expected().revision === null);
   // Recovery commands must preserve the exact home when pasted into a shell.
   const { recovery } = require('../scripts/codex-home');
   const commandBin = path.join(W, 'command-bin'); fs.mkdirSync(commandBin);
