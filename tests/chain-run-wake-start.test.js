@@ -48,7 +48,8 @@ try {
     const s = start({ wake: false, host });
     ok('W1/W5 capability published by conduct before ready for each host without flag', read(path.join(s.runDir, 'run.json')).wakeProtocol === 1);
     ok('G1 env alone never creates a target', s.wake === null && !fs.existsSync(path.join(s.runDir, 'wake-target.json')));
-    cr(['status', s.runDir, '--wait', '120']);
+    const finished = cr(['status', s.runDir, '--wait', '120']);
+    ok('G1 unrequested run completes successfully', finished.status === 0 && JSON.parse(finished.stdout).exitCode === 0, finished.stdout + finished.stderr);
     if (host === 'codex') {
       const events = fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse);
       for (const kind of ['openCommitService', 'openHeavyService']) ok(`E1 ${kind} receives stripped userEnv`, events.some((e) => e.kind === kind) && events.filter((e) => e.kind === kind).every((e) => !e.thread && !e.session));
