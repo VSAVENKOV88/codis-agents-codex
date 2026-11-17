@@ -33,7 +33,7 @@ const check = (h, coord, extra = {}) => {
   const commandBin = path.join(W, 'command-bin'); fs.mkdirSync(commandBin);
   for (const name of ['codex', 'node']) fs.writeFileSync(path.join(commandBin, name),
     `#!${process.execPath}\nconsole.log(JSON.stringify({ home: process.env.CODEX_HOME, args: process.argv.slice(2) }));\n`, { mode: 0o755 });
-  const unusualHome = path.join(W, "home with 'quotes' $HOME `false` ; юникод");
+  const unusualHome = path.join(W, "home with 'quotes' $HOME `false` ; \u044e\u043d\u0438\u043a\u043e\u0434");
   for (const missing of [false, true]) {
     const command = recovery(unusualHome, { missing }).split('; then ')[0];
     const p = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: commandBin } });
