@@ -7,7 +7,7 @@ const path = require('path');
 const { spawnSync, spawn } = require('child_process');
 const { ok, done } = require('./lib');
 const ROOT = path.resolve(__dirname, '..'), CR = path.join(ROOT, 'scripts/chain-run.js');
-const W = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-wake-'));
+const W = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chain-wake-')));
 const read = (f) => { try { return JSON.parse(fs.readFileSync(f)); } catch { return null; } };
 const put = (f, v) => fs.writeFileSync(f, JSON.stringify(v));
 const cr = (args, env) => spawnSync(process.execPath, [CR, ...args], { env: { ...process.env, ...env }, encoding: 'utf8' });
@@ -25,6 +25,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ok('A2 missing session has no target', wake.capture({ ...env, CODEX_THREAD_ID: '' }) === null);
     ok('A7 missing binary is an error', !!wake.capture({ ...env, PATH: path.join(W, 'absent') }).error);
     ok('E1 child environment strips both session identifiers, keeps other variables', (() => { const e = wake.childEnv(env); return !('CODEX_THREAD_ID' in e) && !('CODEX_SESSION_ID' in e) && e.CODEX_HOME === home; })());
+    const { createAgent } = require('../scripts/role-exec');
+    let plan = null;
+    const agent = createAgent({ host: 'codex', pluginRoot: ROOT, callsDir: path.join(W, 'calls'),
+      tasks: { x: { wt: path.join(W, 'wt'), dir: path.join(W, 'task') } }, env,
+      codex: { home, catalog: JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/role-exec/codex-models.json'))) },
+      launch: async (p) => { plan = p; return { output: { ok: true } }; }, log: () => {},
+    });
+    await agent('review', { label: 'review:x#1', agentType: 'general-purpose', schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] } });
+    ok('E1 Codex role launch receives no inherited coordinator session', plan && !plan.env.CODEX_THREAD_ID && !plan.env.CODEX_SESSION_ID && plan.env.CODEX_HOME === home);
     let seq = 0;
     const run = (protocol = 1) => {
       const d = path.join(W, `run-${++seq}`); fs.mkdirSync(d);
@@ -96,5 +105,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       const rec = read(path.join(d, 'wake.json')); if (rec && rec.queuePid) { try { process.kill(rec.queuePid, 'SIGKILL'); } catch {} }
       c.kill('SIGKILL'); await new Promise((r) => c.on('close', r));
     }
-  } finally { fs.rmSync(W, { recursive: true, force: true }); done(); }
+  } catch (e) { ok('guard completes without exception', false, e.stack); }
+  finally { fs.rmSync(W, { recursive: true, force: true }); done(); }
 })();

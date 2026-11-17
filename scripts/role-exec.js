@@ -272,6 +272,7 @@ function readKey(file) {
 function codexEnv(base, home, auth, key) {
   const env = Object.assign({}, base);
   delete env.CODEX_API_KEY; delete env.OPENAI_API_KEY;
+  delete env.CODEX_THREAD_ID; delete env.CODEX_SESSION_ID;
   // the commit channel is given per call (prog and test with cfg.commit); an inherited one never reaches a role
   delete env.CODIS_COMMIT_BOX; delete env.CODIS_COMMIT_ANSWERS; delete env.CODIS_HEAVY_BOX; delete env.CODIS_HEAVY_ANSWERS;
   env.CODEX_HOME = home;

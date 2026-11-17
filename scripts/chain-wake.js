@@ -1,0 +1,75 @@
+'use strict';
+// Wake delivery is advisory: results and task locks belong to the conductor, never to the queue sender.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const CJ = require('./chain-journal');
+const targetFile = (dir) => path.join(dir, 'wake-target.json');
+const recordFile = (dir) => path.join(dir, 'wake.json');
+function childEnv(base) {
+  const env = { ...base };
+  delete env.CODEX_THREAD_ID;
+  delete env.CODEX_SESSION_ID;
+  return env;
+}
+function capture(env) {
+  if (!env.CODEX_THREAD_ID) return null;
+  for (const dir of (env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const bin = path.resolve(dir, 'codex');
+    try {
+      fs.accessSync(bin, fs.constants.X_OK);
+      if (fs.statSync(bin).isFile()) return { thread: env.CODEX_THREAD_ID, codexHome: path.resolve(env.CODEX_HOME || path.join(os.homedir(), '.codex')), bin };
+    } catch { /* try the next PATH entry */ }
+  }
+  return { error: 'codex not found in PATH; no wake will be queued' };
+}
+function attach(dir, target) {
+  if (target && !target.error) CJ.writeAtomic(targetFile(dir), target);
+  return target;
+}
+function view(dir) {
+  const rec = CJ.readJsonSafe(recordFile(dir));
+  if (rec) return { ...rec, state: rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
+  return CJ.readJsonSafe(targetFile(dir));
+}
+function launch(dir, exitCode) {
+  if (!CJ.readJsonSafe(targetFile(dir))) return;
+  try {
+    const child = spawn(process.execPath, [path.join(__dirname, 'chain-run.js'), 'wake', dir, String(exitCode)], {
+      detached: true, stdio: 'ignore', env: childEnv(process.env),
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch { /* queue delivery must not change the conductor's exit */ }
+}
+async function send(dir, exitCode) {
+  const target = CJ.readJsonSafe(targetFile(dir));
+  if (!target || target.error) return;
+  const file = recordFile(dir);
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600); }
+  catch (e) { if (e.code === 'EEXIST') return; throw e; }
+  // The exclusive record claims the run before spawning queue. It remains claimed even if sending fails.
+  const rec = { at: new Date().toISOString(), thread: target.thread, pid: process.pid };
+  try { fs.writeSync(fd, JSON.stringify(rec) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try {
+    const result = CJ.readJsonSafe(path.join(dir, 'results.json'));
+    const state = result ? 'finished' : 'results.json missing';
+    const code = result && Number.isInteger(result.exitCode) ? result.exitCode : exitCode;
+    const message = `codis-agents: run ${path.basename(dir)} ended (${state}, exit ${code}). Read: node ${path.join(__dirname, 'chain-run.js')} status ${path.basename(dir)}`;
+    const child = spawn(target.bin, ['queue', '--thread', target.thread, '--message', message], {
+      cwd: dir, env: { ...childEnv(process.env), CODEX_HOME: target.codexHome }, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
+    if (child.pid) { rec.queuePid = child.pid; CJ.writeAtomic(file, rec); }
+    const outcome = await new Promise((resolve) => {
+      child.on('error', (e) => resolve({ rc: null, error: e.message }));
+      child.on('close', (rc, signal) => resolve({ rc, ...(signal ? { signal } : {}) }));
+    });
+    CJ.writeAtomic(file, { ...rec, ...outcome, stderr });
+  } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
+}
+module.exports = { childEnv, capture, attach, view, launch, send };

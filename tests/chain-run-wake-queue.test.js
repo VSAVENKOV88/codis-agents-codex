@@ -4,7 +4,7 @@
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawnSync } = require('child_process');
 const { ok, skip, has, done } = require('./lib');
-const W = fs.mkdtempSync(path.join(os.tmpdir(), 'wake-queue-'));
+const W = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wake-queue-')));
 try {
   if (!has('codex')) skip('G4 real codex queue', 'no codex in PATH');
   else {
@@ -30,4 +30,4 @@ try {
       ok('G4 original fake home remains unchanged', !fs.existsSync(path.join(source, 'queue_1.sqlite')));
     }
   }
-} finally { fs.rmSync(W, { recursive: true, force: true }); done(); }
+} catch (e) { ok('guard completes without exception', false, e.stack); } finally { fs.rmSync(W, { recursive: true, force: true }); done(); }

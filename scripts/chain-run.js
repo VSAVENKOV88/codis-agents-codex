@@ -50,9 +50,11 @@
 //     A state folder (<sharedDir>/runs, or <sharedDir>/runs/.commit through a link) inside a write root of a role
 //     (stateRootProblem) and a task key that cannot name files of the state are refused here too. A codex task without
 //     an author of its commits, or whose commit journal is undetermined or damaged, is named with that reason.
+//     --wake explicitly records the calling Codex session as wake-target.json; without the flag there is no target.
+//     Missing codex in PATH reports wake.error and still starts the run. Descendants inherit no session identifiers.
 //     Exit: 0 started; 64 arguments, tasks file, owner file, a refusal of the adapter or the place of the state; 65 the
 //     config is not found or invalid; 70 the conductor died before it was ready (the tail of its output on stderr).
-//   chain-run.js status <run-id|run folder> [--wait <s>] [--config <file>]
+//   chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]
 //     Prints JSON {state: running|finished|dead, ...} (on codex with codexModel and codexEffort of run.json); while the run is not finished each task has its open steps (open:
 //     stepId, label, since, effect, pid, text as openStepText gives it) and journal {seq, snapshot, segments, torn, error}; a
 //     dead run also its unrecordedCalls, and unrecordedCallsError when calls.jsonl cannot be read.
@@ -60,6 +62,8 @@
 //     270 (the end of the wait means "still running", not an error); without --wait it answers at once. Ctrl+C ends
 //     only the watch (exit 130), never the run. Exit: 0 finished (results.json is there; the verdicts are in it);
 //     3 running; 4 dead (the conductor is gone without results.json); 64 unknown run or arguments.
+//     --wake attaches this Codex session to a supporting live conductor, without waiting; incompatible with --wait.
+//     Wake rc 0 means queued, not that a coordinator turn has started.
 //   chain-run.js stop <run-id|run folder> [--config <file>]
 //     Sends SIGTERM to the conductor's own pid (never its group), only when run.json names a pid above 1 whose start
 //     time (ps, spaces folded on both sides) is the recorded one; it waits for nothing (the end: status --wait). The first
@@ -75,6 +79,8 @@
 //     The runs of the heavy channel of a codex task (scripts/heavy-service.js): their states from the journal, a run left
 //     without its adapter judged by its group; resolve stops such a group when its leader is the recorded process. A
 //     codex task whose heavy journal holds a run running without adapter, an undetermined run or damage does not start.
+//   chain-run.js wake <run folder> <exit code>
+//     Detached one-shot queue sender; claims wake.json exclusively. No deadline: sending exposes its pid.
 //   chain-run.js run <run folder>
 //     The conductor itself (started by `start`; it reads <run folder>/request.json). Exit: 0 every task done; 3 a task
 //     is not done; 4 the chain script threw, or results.json could not be written; 5 the run folder already has its writer;
@@ -143,13 +149,14 @@ const RR = require('./role-roots.js');
 const CJ = require('./chain-journal.js');
 const RS = require('./chain-resolve.js');
 const HS = require('./heavy-service.js');
+const CW = require('./chain-wake');
 
 const ROOT = path.join(__dirname, '..');
 const codexHome = require('./codex-home');
 const MAX_WAIT = 270;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
-  + '       chain-run.js status <run-id|run folder> [--wait <s>] [--config <file>]\n'
+const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
+  + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
   + '       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
   + '       chain-run.js resolve --list [--task <key>] [--config <file>]; resolve --commits ...; status --commits <dir> --task <key>\n'
@@ -936,6 +943,7 @@ async function runScript(o) {
 function flagsOf(argv, names) {
   const a = {};
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--wake' && names['--wake']) { a.wake = true; continue; }
     if (!Object.prototype.hasOwnProperty.call(names, argv[i]) || argv[i + 1] === undefined) return { bad: `unknown or empty flag ${argv[i]}` };
     a[names[argv[i]]] = argv[++i];
   }
@@ -948,7 +956,7 @@ function pluginVersion() {
   try { return codexHome.expected().version; } catch { return null; }
 }
 function start(argv) {
-  const { a, bad } = flagsOf(argv, { '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
+  const { a, bad } = flagsOf(argv, { '--wake': 'wake', '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
     '--codex-home': 'codexHome', '--codex-auth': 'codexAuth', '--codex-key-file': 'codexKeyFile', '--codex-model': 'codexModel', '--codex-effort': 'codexEffort' });
   if (bad) usage(bad);
   if (a.host !== 'claude' && a.host !== 'codex') usage(`--host claude|codex, got ${JSON.stringify(a.host)}`);
@@ -979,6 +987,7 @@ function start(argv) {
     process.stderr.write(`chain-run: refused - ps does not answer (ps -o lstart= -p ${process.pid} gave no start time)${psCause(process.env)}: the conductor could not name itself in the lock of a task; ${PLAIN_ARGV}\n`);
     process.exit(69);
   }
+  const wake = a.wake ? CW.capture(process.env) : null;
   const logFile = path.join(runDir, 'log.txt');
   let fd;
   try {
@@ -986,15 +995,16 @@ function start(argv) {
     fs.mkdirSync(runDir);
     writeJsonAtomic(path.join(runDir, 'request.json'), { runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
       pluginVersion: pluginVersion(), requestedAt: new Date().toISOString() });
+    CW.attach(runDir, wake);
     fd = fs.openSync(logFile, 'a');
   } catch (e) { process.stderr.write(`chain-run: the state folder ${path.dirname(runDir)} (<sharedDir>/runs) cannot be written: ${e.message}\n`); process.exit(64); }
-  const child = spawn(process.execPath, [__filename, 'run', runDir], { detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: process.env });
+  const child = spawn(process.execPath, [__filename, 'run', runDir], { detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: CW.childEnv(process.env) });
   fs.closeSync(fd);
   let ready = false;
   child.on('message', (m) => {
     if (!m || m.type !== 'ready' || ready) return;
     ready = true;
-    process.stdout.write(JSON.stringify({ runId, runDir, pid: child.pid, tasks: m.tasks }) + '\n');
+    process.stdout.write(JSON.stringify({ runId, runDir, pid: child.pid, tasks: m.tasks, wake }) + '\n');
     child.disconnect();
     child.unref();
     process.exit(0);
@@ -1010,6 +1020,9 @@ function start(argv) {
 
 // ---- the conductor
 async function conduct(runDirArg) {
+  // Every descendant (both role hosts, commit/heavy services and full-run steps) inherits no coordinator identity.
+  delete process.env.CODEX_THREAD_ID;
+  delete process.env.CODEX_SESSION_ID;
   // The handlers of a stop come first, before run.json names this process (stop answers 6 until then) and stay until the
   // exit: the first signal starts the stop, a later one is only named. Lines before log.txt is known wait in early.
   let say = null;
@@ -1038,7 +1051,7 @@ async function conduct(runDirArg) {
   // On codex the model and effort the roles run with: the ones of start, else the adapter's defaults.
   const roleModel = req.host === 'codex' ? { codexModel: req.adapter.codexModel || DEFAULT_CODEX_MODELS.default, codexEffort: req.adapter.codexEffort || DEFAULT_CODEX_EFFORT } : {};
   writeJsonAtomic(path.join(runDir, 'run.json'), Object.assign({ runId: req.runId, pid: me.pid, lstart: me.lstart, host: req.host, tasks: keys, argv: req.argv,
-    pluginVersion: req.pluginVersion, startedAt: new Date().toISOString(), runDir }, roleModel));
+    wakeProtocol: 1, pluginVersion: req.pluginVersion, startedAt: new Date().toISOString(), runDir }, roleModel));
   note(`conductor ${req.runId} pid ${me.pid} host ${req.host}${roleModel.codexModel ? ` model ${roleModel.codexModel} effort ${roleModel.codexEffort}` : ''} tasks ${keys.join(', ')}`);
   const table = taskTable(args);
   const stateDir = path.join(runDir, 'tasks');
@@ -1158,6 +1171,7 @@ async function conduct(runDirArg) {
     note(`results.json could not be written: ${e.message}`);
     process.stderr.write(`chain-run: results.json could not be written: ${e.message}\n`);
   }
+  CW.launch(runDir, exitCode);
   note(`conductor exit ${exitCode}`);
   process.exit(exitCode);
 }
@@ -1242,6 +1256,9 @@ function logState(runDir) {
   return { open, last, phase };
 }
 function snapshot(runDir) {
+  return { ...runSnapshot(runDir), wake: CW.view(runDir) };
+}
+function runSnapshot(runDir) {
   const res = () => { const r = readJson(path.join(runDir, 'results.json')); return r && Array.isArray(r.results) ? r : null; };
   const req = readJson(path.join(runDir, 'request.json')) || {};
   const done = res();
@@ -1285,18 +1302,35 @@ function status(argv) {
   if (id === '--commits') return RS.statusCommits(argv);
   if (id === '--heavy') return statusHeavy(argv);
   if (!id || id.startsWith('--')) usage('status <run-id|run folder>');
-  const { a, bad } = flagsOf(argv.slice(1), { '--wait': 'wait', '--config': 'config' });
+  const { a, bad } = flagsOf(argv.slice(1), { '--wake': 'wake', '--wait': 'wait', '--config': 'config' });
   if (bad) usage(bad);
+  if (a.wake && a.wait !== undefined) usage('--wake cannot be combined with --wait');
+  const target = a.wake ? CW.capture(process.env) : null;
+  if (a.wake && !target) usage('no Codex session to wake');
   if (a.wait !== undefined && !/^\d+$/.test(a.wait)) usage(`--wait <seconds>, got ${JSON.stringify(a.wait)}`);
   const max = a.wait === undefined ? 0 : Math.min(MAX_WAIT, +a.wait);
   const r = runDirOf(id, a.config);
   if (r.error || !fs.existsSync(path.join(r.dir, 'request.json'))) { process.stderr.write(`chain-run: ${r.error || `no run in ${r.dir}`}\n`); process.exit(64); }
   r.dir = fs.realpathSync(r.dir);
   process.on('SIGINT', () => process.exit(130));
+  let wakeError = null;
+  if (a.wake) {
+    const initial = snapshot(r.dir);
+    if (initial.state === 'running') {
+      const run = readJson(path.join(r.dir, 'run.json'));
+      if (!run || run.wakeProtocol !== 1) wakeError = { error: 'conductor wake protocol is unsupported or not established' };
+      else if (target.error) wakeError = target;
+      else {
+        // Publish the new target before the final result read: the sender reads it after results are published.
+        try { CW.attach(r.dir, target); } catch (e) { wakeError = { error: `wake target: ${e.message}` }; }
+      }
+    }
+  }
   const t0 = Date.now();
   const CODES = { finished: 0, running: 3, dead: 4 };
   (function tick() {
     const s = snapshot(r.dir);
+    if (wakeError && s.state === 'running') s.wake = wakeError;
     const waited = Math.round((Date.now() - t0) / 1000);
     if (s.state !== 'running' || Date.now() - t0 >= max * 1000) {
       process.stdout.write(JSON.stringify(Object.assign({ max, waited }, s)) + '\n');
@@ -1316,6 +1350,7 @@ if (require.main === module) {
   else if (cmd === 'stop') stopCmd(rest);
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });
   else if (cmd === 'resolve') RS.main(rest);
-  else if (cmd === 'run' && rest.length === 1) conduct(path.resolve(rest[0])).catch((e) => { process.stderr.write(`chain-run: the conductor failed: ${e.stack}\n`); process.exit(4); });
+  else if (cmd === 'wake' && rest.length === 2 && /^\d+$/.test(rest[1])) CW.send(fs.realpathSync(rest[0]), +rest[1]).catch((e) => { process.stderr.write(`chain-run wake: ${e.message}\n`); process.exitCode = 4; });
+  else if (cmd === 'run' && rest.length === 1) conduct(path.resolve(rest[0])).catch((e) => { process.stderr.write(`chain-run: the conductor failed: ${e.stack}\n`); CW.launch(path.resolve(rest[0]), 4); process.exit(4); });
   else usage(`unknown command ${JSON.stringify(cmd)}`);
 }
