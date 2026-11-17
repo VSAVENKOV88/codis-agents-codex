@@ -33,7 +33,7 @@ const calls = () => { try { return fs.readFileSync(path.join(home, 'calls'), 'ut
 let seq = 0;
 function start({ wake = true, slow = false, host = 'claude', stopped = false, delay = 60 } = {}) {
   const key = `task-${++seq}`, wt = path.join(W, 'wt', key), fd = path.join(W, key);
-  git('-C', repo, 'worktree', 'add', '-q', '--detach', wt, head); fs.mkdirSync(fd);
+  git('-C', repo, 'worktree', 'add', '-q', '-b', key, wt, head); fs.mkdirSync(fd);
   const prog = { status: 'ready', changedFiles: [], commits: [], head, mutations: '', fullRun: '', questions: [], summary: '' };
   put(path.join(fd, 'answers.json'), { default: { 'gp:blockingQuestions,ok,problems': { ok: !stopped, problems: stopped ? ['deliberate stop'] : [], blockingQuestions: [] } }, programmer: [slow ? { $sleep: delay, then: prog } : prog], tester: [{ verdict: 'green', head, summary: '' }], reviewer: [{ verdict: 'done', docsOnly: false, summary: '' }] });
   const tf = path.join(W, `${key}.json`); put(tf, [{ key, title: 'PRIVATE OWNER TEXT', wt, branch: key, kind: 'tail', noAnalysis: 'test', accept: 'test' }]);
