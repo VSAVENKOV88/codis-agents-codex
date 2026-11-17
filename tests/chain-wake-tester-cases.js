@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path');
 const { spawn } = require('child_process');
