@@ -49,7 +49,7 @@ const check = (h, coord, extra = {}) => {
     ok(id + ' hook failure refuses with manual check', !r.ok && /codex-hooks-check.js/.test(r.text), r.text);
   }
   r = check(home('0.0.1', { trust: 'untrusted' }));
-  ok('C11 reports both version and trust', !r.ok && /0.0.1/.test(r.text) && /not trusted/.test(r.text), r.text);
+  ok('C11 reports both version and trust', !r.ok && /0.0.1/.test(r.text) && /not trusted/.test(r.text) && r.text.indexOf('marketplace upgrade') < r.text.indexOf('/hooks'), r.text);
   h = home(); const coord = home('0.0.1'); r = check(h, coord);
   ok('C14 coordinator mismatch refuses with rules and new session', !r.ok && /coordinator/.test(r.text) && /rules/.test(r.text) && /new session/.test(r.text), r.text);
   const matchingCoord = home(); r = check(h, matchingCoord);
