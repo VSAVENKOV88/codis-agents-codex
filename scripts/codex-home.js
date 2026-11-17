@@ -44,9 +44,9 @@ function snapshot(home) {
   } catch (e) { return { copies, error: e.message }; }
 }
 const quote = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
-function recovery(home, { missing = false, multiple = false, coordinator = false } = {}) {
+function recovery(home, { missing = false, multiple = false, coordinator = false, trustOnly = false } = {}) {
   const h = `CODEX_HOME=${quote(home)}`;
-  return `${multiple ? `Remove extra copies with ${h} codex plugin remove codis-agents@<marketplace>; then ` : ''}${h} codex plugin ${missing ? 'add codis-agents@codis-agents' : 'marketplace upgrade codis-agents'}; then ${h} codex: /hooks → codis-agents → Trusted, [x] enabled; then node ${quote(path.join(ROOT, 'scripts/codex-hooks-check.js'))} --codex-home ${quote(home)} --cwd <project>.${coordinator ? ' Rewrite the coordinator rules/codis-agents.rules with the new plugin path, check execpolicy and start a new session.' : ''}`;
+  return `${multiple ? `Remove extra copies with ${h} codex plugin remove codis-agents@<marketplace>; then ` : ''}${trustOnly ? '' : `${h} codex plugin ${missing ? 'add codis-agents@codis-agents' : 'marketplace upgrade codis-agents'}; then `}${h} codex: /hooks → codis-agents → Trusted, [x] enabled; then node ${quote(path.join(ROOT, 'scripts/codex-hooks-check.js'))} --codex-home ${quote(home)} --cwd <project>.${coordinator ? ' Rewrite the coordinator rules/codis-agents.rules with the new plugin path, check execpolicy and start a new session.' : ''}`;
 }
 function problem(home, want = expected(), coordinator = false) {
   const got = snapshot(home);
@@ -58,6 +58,6 @@ function problem(home, want = expected(), coordinator = false) {
   return `codis-agents ${coordinator ? 'coordinator' : 'run'} home ${home}: ${why}. ${recovery(home, { missing: got.copies.length === 0, multiple: got.copies.length > 1, coordinator })} If the conductor copy is behind, Claude Code: git -C ~/.claude/plugins/marketplaces/codis-agents fetch -q origin && git -C ~/.claude/plugins/marketplaces/codis-agents merge --ff-only origin/main; /reload-plugins. Codex coordinator: upgrade its home, /hooks, rewrite rules/codis-agents.rules and start a new session.`;
 }
 function hookHint(home) {
-  return `Codex app-server and exec can synchronize a git marketplace at startup; a change to any file of the installed copy, including .git or a reinstall, resets hook trust. ${recovery(home)}`;
+  return `Codex app-server and exec can synchronize a git marketplace at startup; a change to any file of the installed copy, including .git or a reinstall, resets hook trust. ${recovery(home, { trustOnly: true })}`;
 }
 module.exports = { expected, snapshot, problem, recovery, hookHint };

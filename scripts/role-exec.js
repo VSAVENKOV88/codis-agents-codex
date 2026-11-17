@@ -880,10 +880,10 @@ function check(a) {
     }
     const probe = run(process.execPath, [path.join(__dirname, 'codex-hooks-check.js'), '--codex-home', home,
       '--cwd', path.resolve(a.cwd || process.cwd()), '--codex', bin], env);
-    if (probe.status !== 0) problems.push(`hook ${probe.status === 1 ? 'untrusted' : 'not checked'}: ${probe.stdout || ''} ${probe.stderr || ''} ${codexHome.hookHint(home)}`);
     const want = codexHome.expected();
     const hp = codexHome.problem(home, want);
     if (hp) problems.push(hp);
+    if (probe.status !== 0) problems.push(`hook ${probe.status === 1 ? 'untrusted' : 'not checked'}: ${probe.stdout || ''} ${probe.stderr || ''} ${codexHome.hookHint(home)}`);
     const coord = process.env.CODEX_HOME;
     if (coord && !isPersonalCodex(coord) && realish(coord) !== realish(home)) {
       const cp = codexHome.problem(coord, want, true);
