@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // The model and effort of the roles of a conductor run on codex (p-codex-v167, cells M1-M6 of its brief):
 // chain-run.js start --host codex --codex-model <slug> --codex-effort <level> gives the adapter cfg.codex.models (every
 // model alias of the config and "default" -> slug) and cfg.codex.effort (level). The conductor runs as a process with the
@@ -89,7 +91,7 @@ function codexRun(key, flags, host) {
   fs.mkdirSync(fd);
   fs.writeFileSync(path.join(fd, 'answers.json'), JSON.stringify(CHAIN));
   const home = path.join(W, `codex-home-${n}`);
-  fs.mkdirSync(home);
+  fs.mkdirSync(home); installCodexHome(home);
   fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
   const tf = path.join(W, `tasks-${n}.json`);
   fs.writeFileSync(tf, JSON.stringify([task(key)]));
@@ -110,7 +112,7 @@ try {
   {
     const args = { config: { sharedDir: SHARED, worktreeRoot: WTR }, tasks: [task('u1')] };
     const home = path.join(W, 'unit-home');
-    fs.mkdirSync(home);
+    fs.mkdirSync(home); installCodexHome(home);
     const cx = CRM.adapterCfg('codex', args, { codexHome: home, codexModel: 'gpt-6-luna', codexEffort: 'low' }, path.join(SHARED, 'runs', 'R1'), () => {}, 'R1');
     const want = MODEL_ALIASES.concat(['default']).sort();
     ok('M1 adapterCfg: cfg.codex.models maps every model alias of the config and default to the slug',

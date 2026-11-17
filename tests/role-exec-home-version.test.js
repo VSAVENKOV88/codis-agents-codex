@@ -18,12 +18,14 @@ const home = (v = version, sc = { trust: 'trusted' }) => {
   fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify(sc));
   return h;
 };
-const check = (h, coord) => {
-  const env = { ...process.env }; delete env.CODEX_HOME;
+const check = (h, coord, extra = {}) => {
+  const traceDir = path.join(W, 'trace' + n++); fs.mkdirSync(traceDir);
+  const env = { ...process.env, ...extra, FAKE_CLI_DIR: traceDir }; delete env.CODEX_HOME;
   if (coord) env.CODEX_HOME = coord;
   const p = spawnSync(process.execPath, [path.join(ROOT, 'scripts/role-exec.js'), 'check', '--host', 'codex', '--bin', bin, '--home', h, '--cwd', W], { env, encoding: 'utf8' });
   let j; try { j = JSON.parse(p.stdout); } catch { j = { ok: false, problems: [p.stdout + p.stderr] }; }
-  return { ...j, text: j.problems.join('\n'), rc: p.status };
+  let trace = []; try { trace = fs.readFileSync(path.join(traceDir, 'trace.jsonl'), 'utf8').trim().split('\n').map(JSON.parse); } catch {}
+  return { ...j, trace, text: j.problems.join('\n'), rc: p.status };
 };
 (async () => {
   let h = home(), r = check(h);
@@ -50,7 +52,16 @@ const check = (h, coord) => {
   ok('C11 reports both version and trust', !r.ok && /0.0.1/.test(r.text) && /not trusted/.test(r.text), r.text);
   h = home(); const coord = home('0.0.1'); r = check(h, coord);
   ok('C14 coordinator mismatch refuses with rules and new session', !r.ok && /coordinator/.test(r.text) && /rules/.test(r.text) && /new session/.test(r.text), r.text);
-  ok('C13 coordinator matching and C17 same home pass', check(h, home()).ok && check(h, h).ok);
+  const matchingCoord = home(); r = check(h, matchingCoord);
+  ok('C13 coordinator matching, read only without app-server', r.ok && r.trace.filter(e => e.ev === 'hooks').length === 1 && r.trace.every(e => e.home !== matchingCoord), r.text);
+  ok('C17 same home passes', check(h, h).ok);
+  const personal = path.join(W, 'user/.codex'); fs.mkdirSync(personal, { recursive: true });
+  ok('C16 personal coordinator home is excluded', check(h, personal, { HOME: path.dirname(personal) }).ok);
+  const broken = home(); fs.rmSync(path.join(broken, 'plugins/cache'), { recursive: true }); fs.writeFileSync(path.join(broken, 'plugins/cache'), 'broken');
+  ok('C21 unreadable cache shape refuses', !check(broken).ok);
+
+  r = check(home(version, { trust: 'trusted', renameVersion: '99.0.0' }));
+  ok('G6 host compares cache after hook probe', !r.ok && /99.0.0/.test(r.text), r.text);
   const { hookGate, CAUSE_KNOWN } = require('../scripts/chain-run');
   const gate = hookGate({ home: h, bin });
   ok('C22 trusted gate passes', await gate({ cwd: W, label: 'pre:x' }) === null);
@@ -62,7 +73,12 @@ const check = (h, coord) => {
   install(h); fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify({ trust: 'modified' }));
   r = await gate({ cwd: W, label: 'prog:x' });
   ok('C20 trust failure explains whole installation and gives recovery', r && r.outcome === 'hook-untrusted' && /any file/.test(r.error) && /CODEX_HOME=/.test(r.error) && /\/hooks/.test(r.error), JSON.stringify(r));
+  fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted', renameVersion: '99.0.0' }));
+  r = await gate({ cwd: W, label: 'prog:x' });
+  ok('G6 gate compares cache after hook probe', r && r.outcome === 'home-version', JSON.stringify(r));
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   ok('C25 obsolete update claim removed', !readme.includes('until then the old copy keeps running'));
+  const skill = fs.readFileSync(path.join(ROOT, 'skills/coordinator/SKILL.md'), 'utf8');
+  ok('C26 release instructions explain synchronization and whole-copy trust', /Publish main.*only between waves/.test(skill) && /app-server and exec/.test(skill) && /including `.git` or a reinstall/.test(skill));
   done();
 })().catch(e => { console.error(e); process.exitCode = 1; });

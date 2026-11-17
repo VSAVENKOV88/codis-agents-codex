@@ -1,4 +1,6 @@
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // The tester cells of the heavy channel (p-codex A2b-1b), a child of tests/heavy-channel.test.js with its own tally:
 //   TB1 resolve --heavy on an undetermined run whose group is gone: the run is closed (done with the code of its file
 //       rc), its marker removed, and the start check passes again - resolve is the only way out of undetermined (UC-4 2a);
@@ -233,7 +235,7 @@ const writeJournal = (d, id, run, extra) => {
     fs.mkdirSync(fd);
     fs.writeFileSync(path.join(fd, 'answers.json'), JSON.stringify({}));
     const chome = path.join(W, 'codex-home');
-    fs.mkdirSync(chome);
+    fs.mkdirSync(chome); installCodexHome(chome);
     fs.writeFileSync(path.join(chome, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
     const tf = path.join(W, 'tasks.json');
     fs.writeFileSync(tf, JSON.stringify([{ key: 'h1', title: 'H1', wt: 'w-h1', branch: 'b-h1', accept: 'acc', kind: 'tail', noAnalysis: 'a test task' }]));

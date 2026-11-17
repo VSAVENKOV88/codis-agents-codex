@@ -145,6 +145,7 @@ const RS = require('./chain-resolve.js');
 const HS = require('./heavy-service.js');
 
 const ROOT = path.join(__dirname, '..');
+const codexHome = require('./codex-home');
 const MAX_WAIT = 270;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
@@ -587,20 +588,22 @@ function openStepText(step, ctx, live) {
   return `run ${ctx.runId}, step ${step.n} ${step.label} (${step.effect}): intent at ${step.at}, HEAD then ${a || 'unknown'}; ${proc}${wait}; no result recorded; HEAD now ${b || 'unknown'}${since}${call}`;
 }
 
-// The hook check of a codex run home before a role (owner 2026-11-06, answer 5, translated: "before every Codex role; on a
-// failure the role is not started"): the beforeLaunch of the adapter. It answers null (the hook runs: launch the role) or the outcome
-// that ends the call. One check at a time per gate (one run home): an app-server of each check writes its state files into
-// that home; a check whose turn comes after a stop does not start. o: {home, bin, script? (the check; tests), note}.
+// Before each Codex role, check hook trust and then the installation snapshot: app-server itself can synchronize
+// the cache. Both must match before the adapter launches. Checks on one home are serialized because app-server
+// writes home state; queued checks do not start after a stop. o: {home, bin, script? (tests), note}.
 function hookGate(o) {
   let tail = Promise.resolve();
+  const want = codexHome.expected();
   const script = o.script || path.join(__dirname, 'codex-hooks-check.js');
   const check = async (plan) => {
     if (STOP.sig) return { outcome: 'signalled', error: `the conductor got ${STOP.sig}: the hook check did not start` };
     const p = await runProcess([process.execPath, script, '--codex-home', o.home, '--cwd', plan.cwd, '--codex', o.bin]);
+    const hp = codexHome.problem(o.home, want);
+    if (hp) return { outcome: 'home-version', error: `Codex home changed from ${want.version} (${want.revision || 'unknown revision'}) during the run. ${hp}` };
     const text = `${(p.stdout || '').trim()}${p.stderr && p.stderr.trim() ? ` ${p.stderr.trim()}` : ''}`.slice(-1500);
     if (o.note) o.note(`hook check ${plan.label}: ${p.signal ? p.signal : `exit ${p.rc}`}`);
     if (p.rc === 0) return null;
-    if (p.rc === 1) return { outcome: 'hook-untrusted', error: `codex-hooks-check.js exit 1, the hook of codis-agents does not run in CODEX_HOME=${o.home}: ${text}` };
+    if (p.rc === 1) return { outcome: 'hook-untrusted', error: `codex-hooks-check.js exit 1, the hook of codis-agents does not run in CODEX_HOME=${o.home}: ${text}. ${codexHome.hookHint(o.home)}` };
     if (p.rc === 2) return { outcome: 'refused', error: `codex-hooks-check.js exit 2 (refused before any start): ${text}` };
     return { outcome: 'hook-unverified', error: `codex-hooks-check.js ${p.signal ? `killed by ${p.signal}` : `exit ${p.rc}`}${p.error ? ` (${p.error})` : ''}: ${text || 'no output'}` };
   };
@@ -614,9 +617,9 @@ function hookGate(o) {
 // The cause of an adapter outcome (owner 2026-11-06, answer 4, translated: "an unknown cause is called unknown"): the outcome
 // itself when the fields of the call establish it - an API status (rate-limited, auth, schema-refused), a refusal of the
 // adapter or of the check (refused), the ceiling of 3 h, a signal the adapter got (signalled), the answer of the hook check
-// (hook-untrusted), a launch the conductor could not register (not-registered) - otherwise unknown: an exit code, a signal
+// (hook-untrusted), installation drift (home-version), a launch the conductor could not register (not-registered) - otherwise unknown: an exit code, a signal
 // from outside, no result, an answer off the schema, a hook check that could not answer.
-const CAUSE_KNOWN = new Set(['rate-limited', 'auth', 'schema-refused', 'refused', 'ceiling', 'signalled', 'hook-untrusted', 'not-registered']);
+const CAUSE_KNOWN = new Set(['rate-limited', 'auth', 'schema-refused', 'refused', 'ceiling', 'signalled', 'hook-untrusted', 'home-version', 'not-registered']);
 function adapterEntry(rec) {
   const e = { label: rec.label, outcome: rec.outcome, cause: CAUSE_KNOWN.has(rec.outcome) ? rec.outcome : 'unknown', error: rec.error, callDir: rec.callDir, rc: rec.rc, signal: rec.signal };
   if (e.cause === 'unknown' && rec.callDir) e.stderr = path.join(rec.callDir, 'stderr.log');
@@ -940,10 +943,9 @@ function flagsOf(argv, names) {
 }
 function usage(msg) { process.stderr.write(`chain-run: ${msg}\n${USAGE}\n`); process.exit(64); }
 
-// The version of the installed plugin, for the record of a run. Its package.json is no service file of a run, so it is read
-// plainly; null when it cannot be read: a run does not depend on it.
+// The record and home checks share the plugin manifest as their version source.
 function pluginVersion() {
-  try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return null; }
+  try { return codexHome.expected().version; } catch { return null; }
 }
 function start(argv) {
   const { a, bad } = flagsOf(argv, { '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
@@ -1124,7 +1126,7 @@ async function conduct(runDirArg) {
   await settle();
   if (STOP.sig) stopBeforeRoles();
   else if (runnable.length) {
-    const flags = ['check', '--host', req.host].concat(req.adapter.bin ? ['--bin', req.adapter.bin] : [],
+    const flags = ['check', '--host', req.host, '--cwd', runnable[0].dir || path.join(args.config.sharedDir, runnable[0].key)].concat(req.adapter.bin ? ['--bin', req.adapter.bin] : [],
       req.host === 'codex' ? [].concat(req.adapter.codexHome ? ['--home', req.adapter.codexHome] : [], req.adapter.codexAuth ? ['--auth', req.adapter.codexAuth] : [],
         req.adapter.codexKeyFile ? ['--key-file', req.adapter.codexKeyFile] : [], req.adapter.codexModel ? ['--model', req.adapter.codexModel] : [],
         req.adapter.codexEffort ? ['--effort', req.adapter.codexEffort] : []) : ['--plugin-root', ROOT]);

@@ -191,7 +191,8 @@ asks to check the Codex setup, and before the first `chain-run.js start` of the 
    `approval_policy = "on-request"`, `writable_roots` of `[sandbox_workspace_write]` with `sharedDir` and
    `worktreeRoot`, and `[projects."<repoDir>"]` with `trust_level = "trusted"`. `$CODEX_HOME/rules/codis-agents.rules`
    holds the four rules of step 4 with the literal `<plugin>`, and `codex execpolicy check --rules <rules file> -- node
-   <plugin>/scripts/chain-run.js status x` answers `"decision":"allow"`. The hook trust is the owner's and is not checked
+   <plugin>/scripts/chain-run.js status x` answers `"decision":"allow"`. Compare the coordinator cache directory version
+   and revision with `<plugin>`, reading files only; refuse a mismatch before a chain. The hook trust is the owner's and is not checked
    from the session (`codex-hooks-check.js` starts an app-server that writes into the home): ask the owner to look at
    `/hooks` (the hook of codis-agents: Trust: Trusted, `[x]`) or to run `node <plugin>/scripts/codex-hooks-check.js
    --codex-home <home> --cwd <project>` in the Terminal.
@@ -244,13 +245,31 @@ the files in the branches.
 
 ### On Codex
 
-Only between waves: `node <plugin>/scripts/chain-run.js status <runId>` names no live run and `train.js status` says
-`lock: free`. The owner, in the coordinator home and in the run home: `codex plugin marketplace upgrade` (a git source),
-`codex plugin add codis-agents@codis-agents`, `/hooks` and `codex-hooks-check.js` again (Codex resets the trust when a
-file of the plugin changes); the run home also `role-exec.js check`. The installed copy has a new path (its version), so
-rewrite `$CODEX_HOME/rules/codis-agents.rules` of the coordinator home with it and check a command of each rule with
-`codex execpolicy check --rules <rules file> -- node <new plugin>/scripts/chain-run.js status x`; then start a new
-session (skills and rules are read at its start) and follow the `AGENTS.md` route above.
+Publish main of codis-agents only between waves: `node <plugin>/scripts/chain-run.js status <runId>` names no live run
+and `train.js status` says `lock: free`. Codex app-server and exec can synchronize the git marketplace at startup;
+a push during a live run can change the home and stop the next role. Do not run a live home from a sandboxed role;
+tests use fake homes only.
+
+After publication the owner runs `CODEX_HOME=<home> codex plugin marketplace upgrade codis-agents` in both the
+coordinator and run homes. This updates the installed cache too; `codex plugin add codis-agents@codis-agents` is only
+for a missing installation. Any changed file, including `.git` or a reinstall, resets trust even if hooks/ is unchanged.
+In each home open `CODEX_HOME=<home> codex`, `/hooks` → codis-agents → Trusted, `[x]` enabled, exit, then run
+`node <plugin>/scripts/codex-hooks-check.js --codex-home <home> --cwd <project>`.
+Run `node <plugin>/scripts/role-exec.js check --host codex --home <run home> --cwd <project>` before the next chain:
+it compares version/revision and checks trust before roles; the coordinator cache is read without starting Codex there.
+The gate checks after its hook probe too. Revision comparison uses available installation records or git HEAD;
+without revision metadata it compares versions. Multiple installed copies refuse.
+
+The installed copy has a new path (its version), so rewrite `$CODEX_HOME/rules/codis-agents.rules` of the coordinator
+home with it and check a command of each rule with `codex execpolicy check --rules <rules file> -- node <new
+plugin>/scripts/chain-run.js status x`; then start a new session and follow the `AGENTS.md` route above.
+For an outdated Claude conductor use `git -C ~/.claude/plugins/marketplaces/codis-agents fetch -q origin && git -C
+~/.claude/plugins/marketplaces/codis-agents merge --ff-only origin/main`, then `/reload-plugins`.
+
+Known gaps for separate tasks: pinning marketplace refs; conductor cache deletion during a run; a hook deleted inside
+an exec session; managed app-server daemon 0.169.0 in the homes. The latter is outside the verified CLI list. There is
+no network forecast at startup. Trust surviving an update with unchanged hooks/ is unavailable: Codex hashes the
+whole installed directory. The replacement is preflight refusal with the owner's recovery commands.
 
 ## Check the analysis
 
