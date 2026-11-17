@@ -28,6 +28,24 @@ const check = (h, coord, extra = {}) => {
   return { ...j, trace, text: j.problems.join('\n'), rc: p.status };
 };
 (async () => {
+  // Recovery commands must preserve the exact home when pasted into a shell.
+  const { recovery } = require('../scripts/codex-home');
+  const commandBin = path.join(W, 'command-bin'); fs.mkdirSync(commandBin);
+  for (const name of ['codex', 'node']) fs.writeFileSync(path.join(commandBin, name),
+    `#!${process.execPath}\nconsole.log(JSON.stringify({ home: process.env.CODEX_HOME, args: process.argv.slice(2) }));\n`, { mode: 0o755 });
+  const unusualHome = path.join(W, "home with 'quotes' $HOME `false` ; юникод");
+  for (const missing of [false, true]) {
+    const command = recovery(unusualHome, { missing }).split('; then ')[0];
+    const p = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: { ...process.env, PATH: commandBin } });
+    let got; try { got = JSON.parse(p.stdout); } catch {}
+    ok(`recovery ${missing ? 'add' : 'upgrade'} preserves unusual home in shell`, p.status === 0 && got && got.home === unusualHome
+      && JSON.stringify(got.args) === JSON.stringify(missing ? ['plugin', 'add', 'codis-agents@codis-agents'] : ['plugin', 'marketplace', 'upgrade', 'codis-agents']), p.stderr || p.stdout);
+  }
+  const manual = recovery(unusualHome, { trustOnly: true }).split('; then ')[1].replace('--cwd <project>.', '--cwd .');
+  const manualRun = spawnSync('/bin/sh', ['-c', manual], { encoding: 'utf8', env: { ...process.env, PATH: commandBin } });
+  let manualArgs; try { manualArgs = JSON.parse(manualRun.stdout).args; } catch {}
+  ok('recovery manual hook check preserves unusual home argument', manualRun.status === 0 && manualArgs
+    && JSON.stringify(manualArgs) === JSON.stringify([path.join(ROOT, 'scripts/codex-hooks-check.js'), '--codex-home', unusualHome, '--cwd', '.']), manualRun.stderr || manualRun.stdout);
   let h = home(), r = check(h);
   ok('C1 C24 current home is accepted by CLI with --cwd', r.ok && r.rc === 0, r.text);
   h = home('0.0.1'); r = check(h);
