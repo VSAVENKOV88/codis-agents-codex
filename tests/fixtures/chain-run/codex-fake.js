@@ -85,7 +85,7 @@ function execRole() {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => { prompt += d; });
   process.stdin.on('end', () => {
-    trace({ ev: 'start', key, cwd: process.cwd(), argv, prompt });
+    trace({ ev: 'start', coordinatorThread: process.env.CODEX_THREAD_ID, coordinatorSession: process.env.CODEX_SESSION_ID, key, cwd: process.cwd(), argv, prompt });
     if (key === 'gp:blockingQuestions,ok,problems') {
       const home = process.env.CODEX_HOME;
       let sc = {}; try { sc = JSON.parse(fs.readFileSync(path.join(home, 'fake-hooks.json'), 'utf8')); } catch {}
