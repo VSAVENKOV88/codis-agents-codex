@@ -3,13 +3,13 @@
 // may synchronize that cache, so callers compare this snapshot after the probe has finished.
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const git = require('./trusted-git');
 const ROOT = path.resolve(__dirname, '..');
 const json = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
 function revisionOf(dir) {
   try { const r = json(path.join(dir, '.codex-marketplace-install.json')).revision; if (typeof r === 'string' && r) return r; } catch { /* not a Codex cache */ }
   if (fs.existsSync(path.join(dir, '.git'))) {
-    const p = spawnSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+    const p = git.run(['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
     if (p.status === 0) return p.stdout.trim();
   }
   for (let p = dir; path.dirname(p) !== p; p = path.dirname(p)) {

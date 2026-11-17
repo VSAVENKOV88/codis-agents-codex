@@ -132,6 +132,7 @@ function run(key, answers, o) {
   if (host === 'codex') {
     const home = path.join(W, `codex-home-${key}-${nT}`);
     fs.mkdirSync(home);
+    require('./fixtures/codex-home').install(home);
     fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
     more.push('--codex-home', home);
   }
