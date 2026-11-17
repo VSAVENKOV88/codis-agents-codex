@@ -62,6 +62,7 @@ try {
     ok('G1 env alone never creates a target', s.wake === null && !fs.existsSync(path.join(s.runDir, 'wake-target.json')));
     const finished = cr(['status', s.runDir, '--wait', '120']);
     ok('G1 unrequested run completes successfully', finished.status === 0 && JSON.parse(finished.stdout).exitCode === 0, finished.stdout + finished.stderr);
+    if (finished.status !== 0 || JSON.parse(finished.stdout).exitCode !== 0) throw Error(`fixture ${host} run failed before environment observations: ${finished.stdout}${finished.stderr}`);
     if (host === 'codex') {
       const events = fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse);
       for (const kind of ['openCommitService', 'openHeavyService']) ok(`E1 ${kind} receives stripped userEnv`, events.some((e) => e.kind === kind) && events.filter((e) => e.kind === kind).every((e) => !e.thread && !e.session));
