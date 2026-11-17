@@ -19,9 +19,19 @@ const repo = path.join(W, 'repo'); fs.mkdirSync(repo);
 git('-C', repo, 'init', '-q'); fs.writeFileSync(path.join(repo, 'a'), 'a'); git('-C', repo, 'add', 'a'); git('-C', repo, 'commit', '-qm', 'base');
 const head = git('-C', repo, 'rev-parse', 'HEAD').stdout.trim();
 const home = path.join(W, 'coord'), roleHome = path.join(W, 'roles'); fs.mkdirSync(home); install(roleHome);
+fs.writeFileSync(path.join(roleHome, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
 const queue = path.join(W, 'queue-bin'); fs.mkdirSync(queue);
 fs.writeFileSync(path.join(queue, 'codex'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(W, 'queue.js')}" "$@"\n`, { mode: 0o755 });
 fs.writeFileSync(path.join(W, 'queue.js'), `const fs=require('fs'),path=require('path'); const d=process.cwd(), h=process.env.CODEX_HOME; fs.appendFileSync(path.join(h,'calls'),JSON.stringify({argv:process.argv.slice(2),d,results:fs.existsSync(path.join(d,'results.json')),thread:process.env.CODEX_THREAD_ID,session:process.env.CODEX_SESSION_ID})+'\\n'); if(fs.existsSync(path.join(h,'hang')))setInterval(()=>{},1000);`);
+// Codex addresses answers by schema properties; Claude addresses them by role name.
+const workflow = fs.readFileSync(path.join(ROOT, 'workflows/role-chain.js'), 'utf8');
+const schemaKey = (name) => {
+  const start = workflow.indexOf(`const ${name} = {`);
+  let end = workflow.indexOf('{', start), depth = 0;
+  for (; end < workflow.length; end++) { if (workflow[end] === '{') depth++; else if (workflow[end] === '}' && !--depth) break; }
+  const schema = require('vm').runInNewContext('(' + workflow.slice(workflow.indexOf('{', start), end + 1) + ')');
+  return 'gp:' + Object.keys(schema.properties).sort().join(',');
+};
 const probes = path.join(W, 'env-probes.jsonl'), preload = path.join(W, 'probe.js');
 // Observe the actual environment supplied to each service factory; neither process identity nor service behavior changes.
 fs.writeFileSync(preload, `const Module=require('module'),fs=require('fs'); const load=Module._load; Module._load=function(id,...rest){ const x=load.call(this,id,...rest); for(const key of ['openCommitService','openHeavyService']) if(x && typeof x[key]==='function' && !x[key].observed){ const orig=x[key]; const wrapped=function(o){fs.appendFileSync(${JSON.stringify(probes)},JSON.stringify({kind:key,thread:o.userEnv.CODEX_THREAD_ID,session:o.userEnv.CODEX_SESSION_ID})+String.fromCharCode(10)); return orig(o);};wrapped.observed=true;x[key]=wrapped;} return x; };`);
@@ -35,7 +45,9 @@ function start({ wake = true, slow = false, host = 'claude', stopped = false, de
   const key = `task-${++seq}`, wt = path.join(W, 'wt', key), fd = path.join(W, key);
   git('-C', repo, 'worktree', 'add', '-q', '-b', key, wt, head); fs.mkdirSync(fd);
   const prog = { status: 'ready', changedFiles: [], commits: [], head, mutations: '', fullRun: '', questions: [], summary: '' };
-  put(path.join(fd, 'answers.json'), { default: { 'gp:blockingQuestions,ok,problems': { ok: !stopped, problems: stopped ? ['deliberate stop'] : [], blockingQuestions: [] } }, programmer: [slow ? { $sleep: delay, then: prog } : prog], tester: [{ verdict: 'green', head, summary: '' }], reviewer: [{ verdict: 'done', docsOnly: false, summary: '' }] });
+  const answers = { default: { 'gp:blockingQuestions,ok,problems': { ok: !stopped, problems: stopped ? ['deliberate stop'] : [], blockingQuestions: [] } }, programmer: [slow ? { $sleep: delay, then: prog } : prog], tester: [{ verdict: 'green', head, summary: '' }], reviewer: [{ verdict: 'done', docsOnly: false, summary: '' }] };
+  if (host === 'codex') for (const [role, schema] of [['programmer', 'PROG_SCHEMA'], ['tester', 'TEST_SCHEMA'], ['reviewer', 'REVIEW_SCHEMA']]) answers[schemaKey(schema)] = answers[role];
+  put(path.join(fd, 'answers.json'), answers);
   const tf = path.join(W, `${key}.json`); put(tf, [{ key, title: 'PRIVATE OWNER TEXT', wt, branch: key, kind: 'tail', noAnalysis: 'test', accept: 'test' }]);
   const p = cr(['start', '--host', host, '--tasks', tf, '--config', cfg, ...(host === 'codex' ? ['--bin', path.join(BIN, 'codex'), '--codex-home', roleHome] : []), ...(wake ? ['--wake'] : [])], { ...env, FAKE_CLI_DIR: fd });
   let j; try { j = JSON.parse(p.stdout); } catch {}

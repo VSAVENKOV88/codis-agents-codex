@@ -40,6 +40,7 @@ const LITERAL = [
 ];
 // Form (b): a first argument that is not a literal.
 const DYNAMIC = [
+  { file: 'scripts/chain-wake.js', has: 'spawn(target.bin,', count: 1, cls: 'not git: the captured Codex CLI, queue --thread --message only' },
   { file: 'scripts/trusted-git.js', has: 'spawnSync(bin, argv(args), o)', count: 1, cls: 'the module' },
   { file: 'scripts/commit-service.js', has: 'spawnSync(gitBin,', count: 1, cls: 'git: E1 - its own SAFE_C recipe (empty hooksPath, fsmonitor=false, protocol.allow=never, GIT_CONFIG_GLOBAL=/dev/null) in the sandbox of the commit channel' },
   { file: 'scripts/commit-walk.js', has: 'spawnSync(job.git, job.gitArgs.concat(args)', count: 1, cls: 'git: E2 - gitArgs are SAFE_C of commit-service.js' },
