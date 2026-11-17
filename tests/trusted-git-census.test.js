@@ -165,4 +165,24 @@ ok('(d) no shell script calls git after if, while, !, {, exec, command or in a b
 const eHits = [];
 for (const f of files.filter(isJs)) for (const n of jsShellGit(text(f))) eHits.push(`${f}:${n}`);
 ok('(e) no JS hands a shell a command line that runs git (execSync, exec, sh/zsh/bash -c)', eHits.length === 0, eHits.join('\n         '));
+// The home snapshot must use the trusted git boundary when a cache has .git.
+{
+  const os = require('os');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'home-git-flags-'));
+  const cp = require('child_process');
+  const original = cp.spawnSync;
+  const calls = [];
+  try {
+    const home = path.join(tmp, 'home');
+    const cache = path.join(home, 'plugins/cache/codis-agents/codis-agents/0.4.51');
+    fs.mkdirSync(path.join(cache, '.git'), { recursive: true });
+    cp.spawnSync = (bin, args, opts) => { calls.push({ bin, args }); return { status: 0, stdout: 'abc\n' }; };
+    delete require.cache[require.resolve('../scripts/codex-home')];
+    delete require.cache[require.resolve('../scripts/trusted-git')];
+    const snap = require('../scripts/codex-home').snapshot(home);
+    ok('home revision reads git through the trusted flags', snap.copies[0].revision === 'abc' && calls.length === 1 &&
+      calls[0].args.includes('core.hooksPath=/dev/null') && calls[0].args.includes('core.fsmonitor=false') && calls[0].args.includes('--no-optional-locks'), JSON.stringify(calls));
+  } finally { cp.spawnSync = original; fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
 done();
