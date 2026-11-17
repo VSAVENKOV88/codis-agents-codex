@@ -96,6 +96,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     ok('A8 target before result queues once', read(path.join(d, 'wake.json')).rc === 0);
     d = run(); put(path.join(d, 'results.json'), { exitCode: 0, results: [] }); p = cr(['status', d, '--wake'], env);
     ok('A8 result before attachment returns finished without queue', p.status === 0 && !fs.existsSync(path.join(d, 'wake.json')));
+    d = run();
+    const preload = path.join(W, 'result-at-attachment.js');
+    // Publish a result exactly when status publishes its target, without a product hook or a timing threshold.
+    fs.writeFileSync(preload, `const fs=require('fs'); const rename=fs.renameSync; fs.renameSync=function(a,b){const r=rename.call(this,a,b); if(b===${JSON.stringify(path.join(d, 'wake-target.json'))}) fs.writeFileSync(${JSON.stringify(path.join(d, 'results.json'))}, JSON.stringify({exitCode:0,results:[]})); return r;};`);
+    p = spawnSync(process.execPath, ['--require', preload, CR, 'status', d, '--wake'], { env, encoding: 'utf8' });
+    ok('A8 result appearing at target publication is observed by the final status read', p.status === 0 && JSON.parse(p.stdout).state === 'finished' && !fs.existsSync(path.join(d, 'wake.json')), p.stdout + p.stderr);
     d = run(); put(path.join(d, 'wake-target.json'), target); fs.writeFileSync(path.join(home, 'hang'), '');
     const c = spawn(process.execPath, [CR, 'wake', d, '0'], { env, stdio: 'ignore' });
     try {
