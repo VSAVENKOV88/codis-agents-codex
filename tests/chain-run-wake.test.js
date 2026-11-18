@@ -42,6 +42,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       put(path.join(d, 'run.json'), { pid: null, wakeProtocol: protocol, pluginVersion: '0.4.51' });
       return d;
     };
+    const spawnLog = path.join(W, 'status-spawns');
+    const spawnProbe = path.join(W, 'status-probe.js');
+    fs.writeFileSync(spawnProbe, `
+const cp = require('child_process'), fs = require('fs');
+const spawn = cp.spawn;
+cp.spawn = function (bin, args, ...options) {
+  fs.appendFileSync(${JSON.stringify(spawnLog)}, JSON.stringify({bin, args}) + '\\n');
+  return spawn.call(this, bin, args, ...options);
+};`);
+    for (const existing of [false, true]) {
+      const dir = run();
+      const targetFile = path.join(dir, 'wake-target.json');
+      const original = JSON.stringify(target, null, 2) + '\n';
+      if (existing) fs.writeFileSync(targetFile, original);
+      const result = cr(['status', dir, '--wake'], {
+        ...env, PATH: path.join(W, 'absent'), CODEX_THREAD_ID: 'new-thread', NODE_OPTIONS: `--require=${spawnProbe}`,
+      });
+      const status = JSON.parse(result.stdout);
+      ok(`A7.${existing ? 3 : 2} live status reports missing Codex and preserves the target state`,
+        result.status === 3 && status.state === 'running' && status.runId === path.basename(dir)
+          && /codex not found in PATH/.test(status.wake?.error)
+          && (existing ? fs.readFileSync(targetFile, 'utf8') === original : !fs.existsSync(targetFile))
+          && !fs.existsSync(spawnLog) && !fs.existsSync(path.join(dir, 'wake.json')),
+        result.stdout + result.stderr);
+    }
     let d = run();
     let p = cr(['status', d, '--wake'], env), s = read(path.join(d, 'wake-target.json'));
     ok('A3/W1 unknown liveness remains running and compatible status attaches', p.status === 3 && s && s.thread === 'thread-one', p.stdout + p.stderr);
