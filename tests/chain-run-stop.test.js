@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // `chain-run.js stop` and the gates of a stopping conductor, without a conductor run (p-codex-B1-b2b-2, analysis
 // p-codex-B1-b2b §11.2, §11.5): the order of the checks of stop on run folders the test writes, whose run.json names a
 // `sleep` of the test, and the gates of the adapter and of the conductor's script in processes of their own (the stop
@@ -51,6 +53,7 @@ if (process.argv[2] === '--case') {
       const counter = path.join(W, 'checks.log');
       const script = path.join(W, 'check.js');
       fs.writeFileSync(script, `require('fs').appendFileSync(${JSON.stringify(counter)}, process.pid + '\\n'); require('child_process').spawnSync('sleep', ['1']); process.exit(0);\n`);
+      installCodexHome(W);
       const g = CR.hookGate({ home: W, bin: 'codex', script, note: () => {} });
       const p1 = g({ label: 'prog:T1#1', cwd: W }), p2 = g({ label: 'prog:T2#1', cwd: W });
       await new Promise((r) => setTimeout(r, 300));

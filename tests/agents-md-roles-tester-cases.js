@@ -17,6 +17,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { ok, done } = require('./lib');
+delete process.env.CODEX_HOME;
+const { install } = require('./fixtures/codex-home');
 
 const ROOT = path.join(__dirname, '..');
 const RX = path.join(ROOT, 'scripts', 'role-exec.js');
@@ -43,13 +45,14 @@ const put = (base, files) => {
   const BIN = path.join(TMP, 'bin'); fs.mkdirSync(BIN);
   const fakeJs = path.join(BIN, 'fake-codex.js');
   fs.writeFileSync(fakeJs, `const fs = require('fs'); const a = process.argv.slice(2).join(' ');
+if (process.argv[2] === 'app-server') { require(${JSON.stringify(path.join(__dirname, 'fixtures/chain-run/codex-fake.js'))}); return; }
 if (a === '--version') { console.log('codex-cli 0.166.0'); process.exit(0); }
 if (a === 'login status') { console.log('Logged in using ChatGPT'); process.exit(0); }
 if (a === 'debug models') { process.stdout.write(fs.readFileSync(${JSON.stringify(path.join(__dirname, 'fixtures', 'role-exec', 'codex-models.json'))}, 'utf8')); process.exit(0); }
 console.error('unexpected ' + a); process.exit(9);\n`);
   const codexBin = path.join(BIN, 'codex');
   fs.writeFileSync(codexBin, `#!/bin/sh\nexec "${process.execPath}" "${fakeJs}" "$@"\n`); fs.chmodSync(codexBin, 0o755);
-  const home = (files) => { const h = path.join(TMP, `home${++n}`); fs.mkdirSync(h, { recursive: true }); put(h, files || {}); return h; };
+  const home = (files) => { const h = path.join(TMP, `home${++n}`); fs.mkdirSync(h, { recursive: true }); put(h, files || {}); install(h); fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' })); return h; };
   const check = (h) => {
     const p = spawnSync(process.execPath, [RX, 'check', '--host', 'codex', '--bin', codexBin, '--home', h], { encoding: 'utf8' });
     let j = null; try { j = JSON.parse(p.stdout); } catch { /* none */ }

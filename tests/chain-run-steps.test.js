@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // p-codex-B1-c: the service steps of workflows/role-chain.js under the conductor (scripts/chain-run.js), its
 // preconditions, the check of the hook before a codex role, and the outcome of the adapter apart from the role's verdict.
 // Cells of p-codex-B/analyst.md with the check of run 2 (G14-G17, G20, G21):
@@ -207,7 +209,7 @@ const lineOf = (prompt, argv) => prompt.split('\n').map((l) => l.replace(/^\d\. 
 
   // ---- A12, A13: pre on codex under the conductor's flag; prog and test without cfg.commit are refused
   const home = path.join(W, 'home');
-  fs.mkdirSync(home);
+  fs.mkdirSync(home); installCodexHome(home);
   fs.writeFileSync(path.join(home, RE.CATALOG_FILE), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol', supported_reasoning_levels: ['low'] }] }));
   const PRE_S = { type: 'object', properties: { ok: { type: 'boolean' }, problems: { type: 'array', items: { type: 'string' } }, blockingQuestions: { type: 'array', items: { type: 'string' } } }, required: ['ok', 'problems', 'blockingQuestions'] };
   const tdir = path.join(W, 'tdir');
@@ -232,7 +234,7 @@ const lineOf = (prompt, argv) => prompt.split('\n').map((l) => l.replace(/^\d\. 
   fs.mkdirSync(fdir);
   process.env.FAKE_CLI_DIR = fdir;
   const hooksSeen = () => { try { return fs.readFileSync(path.join(fdir, 'trace.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => /^hooks/.test(e.ev)); } catch { return []; } };
-  const withHome = (name, sc) => { const h = path.join(W, name); fs.mkdirSync(h); fs.copyFileSync(path.join(home, RE.CATALOG_FILE), path.join(h, RE.CATALOG_FILE)); if (sc) fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify(sc)); return h; };
+  const withHome = (name, sc) => { const h = path.join(W, name); fs.mkdirSync(h); installCodexHome(h); fs.copyFileSync(path.join(home, RE.CATALOG_FILE), path.join(h, RE.CATALOG_FILE)); if (sc) fs.writeFileSync(path.join(h, 'fake-hooks.json'), JSON.stringify(sc)); return h; };
   const gated = (h, gateExtra) => mk({ preconditionsByConductor: true, codex: { home: h, bin: FAKE_CODEX }, beforeLaunch: CR.hookGate(Object.assign({ home: h, bin: FAKE_CODEX, note: () => {} }, gateExtra || {})) });
   let h = withHome('h-trusted', { trust: 'trusted' });
   m = gated(h);

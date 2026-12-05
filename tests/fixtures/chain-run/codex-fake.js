@@ -31,6 +31,7 @@ function appServer() {
   const home = process.env.CODEX_HOME || '';
   let sc = null;
   try { sc = JSON.parse(fs.readFileSync(path.join(home, 'fake-hooks.json'), 'utf8')); } catch { /* no hook of ours */ }
+  if (sc && sc.afterHost) { const next = sc.afterHost; sc = { trust: 'trusted' }; fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify(next)); }
   let cwdSeen = null;
   process.on('SIGTERM', () => { trace({ ev: 'hooks-end', home, cwd: cwdSeen }); process.exit(0); });
   if (sc && sc.mode === 'exit') { trace({ ev: 'hooks', home, cwd: null }); process.stderr.write('fake codex: app-server refused\n'); process.exit(1); }
@@ -46,8 +47,12 @@ function appServer() {
       else if (m.method === 'hooks/list') {
         cwdSeen = (m.params && m.params.cwds && m.params.cwds[0]) || null;
         trace({ ev: 'hooks', home, cwd: cwdSeen });
+        if (sc && sc.renameVersion) {
+          const cache = path.join(home, 'plugins/cache/codis-agents/codis-agents');
+          fs.renameSync(path.join(cache, fs.readdirSync(cache)[0]), path.join(cache, sc.renameVersion));
+        }
         if (sc && sc.delayMs) sleepMs(sc.delayMs);
-        const hooks = sc ? [{ key: 'codis-agents@codis-agents:hooks/hooks.json:pre_tool_use:0:0', eventName: 'preToolUse', handlerType: 'command', matcher: 'Bash',
+        const hooks = sc && !sc.noHook ? [{ key: 'codis-agents@codis-agents:hooks/hooks.json:pre_tool_use:0:0', eventName: 'preToolUse', handlerType: 'command', matcher: 'Bash',
           timeoutSec: 10, sourcePath: '/x/hooks/hooks.json', source: 'plugin', pluginId: 'codis-agents@codis-agents', displayOrder: 0,
           enabled: sc.enabled !== false, isManaged: false, currentHash: 'sha256:a', trustStatus: sc.trust || 'trusted' }] : [];
         out({ id: m.id, result: { data: [{ cwd: cwdSeen || '/', hooks, warnings: [], errors: [] }] } });
@@ -80,7 +85,12 @@ function execRole() {
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (d) => { prompt += d; });
   process.stdin.on('end', () => {
-    trace({ ev: 'start', key, cwd: process.cwd(), argv, prompt });
+    trace({ ev: 'start', coordinatorThread: process.env.CODEX_THREAD_ID, coordinatorSession: process.env.CODEX_SESSION_ID, key, cwd: process.cwd(), argv, prompt });
+    if (key === 'gp:blockingQuestions,ok,problems') {
+      const home = process.env.CODEX_HOME;
+      let sc = {}; try { sc = JSON.parse(fs.readFileSync(path.join(home, 'fake-hooks.json'), 'utf8')); } catch {}
+      if (sc.afterExecVersion) { const cache = path.join(home, 'plugins/cache/codis-agents/codis-agents'); fs.renameSync(path.join(cache, fs.readdirSync(cache)[0]), path.join(cache, sc.afterExecVersion)); }
+    }
     let a = dir ? take() : undefined;
     const startHead = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     const shas = [];

@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // The run of a task found by its key, and a plain argv for the conductor on Codex (p-codex-D2b-2, cells B1-B6 and
 // C1-C7 of the analysis of p-codex-D2b).
 // Inside the codex sandbox ps does not answer (it is refused there), so a conductor started by a command that did not
@@ -160,7 +162,7 @@ try {
 
     // T1 C3 on the real host of the finding: start --host codex inside the sandbox refuses with 69 before any run folder
     const home = path.join(W, 'codex-home-t1');
-    fs.mkdirSync(home);
+    fs.mkdirSync(home); installCodexHome(home);
     fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
     // the roles' TMPDIR apart from the state folder (a TMPDIR above sharedDir is refused earlier, exit 64)
     const RTMP = path.join(W, 'rtmp');

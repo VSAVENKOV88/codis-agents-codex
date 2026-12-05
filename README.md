@@ -246,10 +246,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      47 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      49 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        202 test files of the plugin itself (npm test)
+└── tests/        207 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -535,9 +535,24 @@ Exit 0 means every hook of the plugin is trusted and enabled; 1 names what is wr
 Codex, also for the personal `~/.codex`, since the app-server it starts writes its state files into the home it
 checks. It changes no trust itself: trust stays a decision made in `/hooks`.
 
-To update: `codex plugin marketplace upgrade` (a git source; a local folder is read as it is), then
-`codex plugin add codis-agents@codis-agents` again - until then the old copy keeps running. Codex resets the trust
-whenever any file of the installed plugin changes, so after every update open `/hooks` again and rerun the check.
+To update a git source: `CODEX_HOME=<home> codex plugin marketplace upgrade codis-agents` updates both the
+marketplace and its installed cache; `plugin add` is needed only for an installation that is missing. Codex app-server
+and exec can also synchronize git marketplaces at startup. Publish main only between waves: a push during a live
+chain can change its home and stop the next role. A local folder is read as it is.
+
+Any change to the installed copy (including `.git` or reinstalling the same version) resets hook trust. After updating
+both the run home and the coordinator home, open `CODEX_HOME=<home> codex`, use `/hooks` → codis-agents → Trusted,
+`[x]` enabled, and rerun `node <plugin>/scripts/codex-hooks-check.js --codex-home <home> --cwd <project>`.
+`node <plugin>/scripts/role-exec.js check --host codex --home <run home> --cwd <project>` checks trust and the installed
+version and revision against the conductor before any role. The coordinator home (when CODEX_HOME is set, excluding
+the personal ~/.codex) is compared by reading its cache only. Before each role the gate checks again after the hook
+probe; drift stops the role as `home-version`. Revisions are compared when both copies expose one; otherwise the
+version directory is compared. Multiple copies refuse rather than selecting one. On the coordinator home rewrite
+`rules/codis-agents.rules` for the new plugin path, verify execpolicy and start a new session.
+
+Limits: an already running role is not interrupted by cache drift. A removed conductor cache, a hook removed inside
+an exec session, and pinning marketplace refs need separate work. The managed app-server daemon of Codex 0.169.0 is
+outside this check's verified versions and is not managed here. No network forecast (`ls-remote`) runs at chain start.
 
 #### First steps on Codex (a newcomer)
 

@@ -1,4 +1,6 @@
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // Tester cells of p-codex-B1-c (the service steps under the conductor, the hook check, the outcome of the adapter), run
 // by tests/chain-run-steps.test.js as a child (its own tally and exit code), so README keeps counting test files. The
 // cells the programmer's guards do not hold:
@@ -92,6 +94,7 @@ const lineOf = (prompt, argv) => prompt.split('\n').map((l) => l.replace(/^\d\. 
   // ---- T2: hookGate answers other than 0/1/2 never let the role run
   const plan = { label: 'pre:x', cwd: W };
   const mkScript = (name, body) => { const f = path.join(W, name); fs.writeFileSync(f, body); return f; };
+  installCodexHome(W);
   let g = await CR.hookGate({ home: W, bin: FAKE_CODEX, script: mkScript('exit7.js', 'process.stdout.write("odd"); process.exit(7)'), note: () => {} })(plan);
   ok('T2 the check exits 7: hook-unverified (not a launch, not untrusted)', g && g.outcome === 'hook-unverified' && /exit 7/.test(g.error) && /odd/.test(g.error), JSON.stringify(g));
   g = await CR.hookGate({ home: W, bin: FAKE_CODEX, script: mkScript('kill.js', 'process.kill(process.pid, "SIGKILL")'), note: () => {} })(plan);
@@ -119,7 +122,7 @@ const lineOf = (prompt, argv) => prompt.split('\n').map((l) => l.replace(/^\d\. 
   fs.mkdirSync(fdir);
   process.env.FAKE_CLI_DIR = fdir;
   const hk = path.join(W, 'home-flip');
-  fs.mkdirSync(hk);
+  fs.mkdirSync(hk); installCodexHome(hk);
   fs.copyFileSync(path.join(home0, RE.CATALOG_FILE), path.join(hk, RE.CATALOG_FILE));
   fs.writeFileSync(path.join(hk, 'fake-hooks.json'), JSON.stringify({ trust: 'untrusted' }));
   m = mk(hk, CR.hookGate({ home: hk, bin: FAKE_CODEX, note: () => {} }));

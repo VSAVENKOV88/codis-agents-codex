@@ -61,7 +61,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { prompt += d; });
 process.stdin.on('end', () => {
   if (process.env.FAKE_CLI_ALLOW_SELF === '1' && process.env.KILL_ALLOW_FILE) { try { fs.appendFileSync(process.env.KILL_ALLOW_FILE, `${process.pid}\n`); } catch { /* the test's */ } }
-  trace({ ev: 'start', cwd: process.cwd(), argv, prompt });
+  trace({ ev: 'start', coordinatorThread: process.env.CODEX_THREAD_ID, coordinatorSession: process.env.CODEX_SESSION_ID, cwd: process.cwd(), argv, prompt });
   let a = take();
   if (a && a.$ignoreTerm) { process.on('SIGTERM', () => trace({ ev: 'term' })); a = Object.assign({}, a); delete a.$ignoreTerm; if (a.then !== undefined && a.$sleep === undefined) a = a.then; }
   const finish = () => {

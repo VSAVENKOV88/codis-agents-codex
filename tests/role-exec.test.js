@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // scripts/role-exec.js, part A1a of the role adapter (p-codex-A): the contract and the data, no role process and no
 // model. Cells: strict/unstrict/validate on the twelve schemas of workflows/role-chain.js taken from its source (A1-01,
 // A1-02, A1-03, A1-04, A1-30, A1-36, A1-36'), the role from the kind of the label (A1-12, A1-31, A1-32), the body of the
@@ -443,11 +445,12 @@ if (a === '--version' && process.env.FAKE_HOST === 'claude') { console.log('2.1.
 if (a === '--version') { console.log(S.version || 'codex-cli 0.166.0'); process.exit(0); }
 if (a === 'login status') { if (S.loggedOut) { console.error('Not logged in'); process.exit(1); } console.log('Logged in using ChatGPT'); process.exit(0); }
 if (a === 'debug models') { process.stdout.write(fs.readFileSync(S.models, 'utf8')); process.exit(0); }
+if (a === 'app-server') { require(${JSON.stringify(path.join(__dirname, 'fixtures/chain-run/codex-fake.js'))}); return; }
 console.error('unexpected ' + a); process.exit(9);\n`);
   const sh = (name, body) => { const f = path.join(BIN, name); fs.writeFileSync(f, body); fs.chmodSync(f, 0o755); return f; };
   const codexBin = sh('codex', `#!/bin/sh\nexec "${process.execPath}" "${fakeJs}" "$@"\n`);
   const claudeBin = sh('claude', `#!/bin/sh\nFAKE_HOST=claude exec "${process.execPath}" "${fakeJs}" "$@"\n`);
-  const HOME = path.join(TMP, 'run-home'); fs.mkdirSync(HOME);
+  const HOME = path.join(TMP, 'run-home'); fs.mkdirSync(HOME); installCodexHome(HOME); fs.writeFileSync(path.join(HOME, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
   const trace = path.join(TMP, 'trace.jsonl');
   const check = (args, fake, env = {}) => {
     const p = spawnSync(process.execPath, [SCRIPT, 'check', ...args], { encoding: 'utf8', env: Object.assign({}, process.env, { FAKE: JSON.stringify(Object.assign({ models: path.join(FIX, 'codex-models.json'), trace }, fake)) }, env) });
@@ -459,7 +462,7 @@ console.error('unexpected ' + a); process.exit(9);\n`);
   ok('A1-29 check codex: all in order -> exit 0, ok true, the version and the kind of the binary', c.rc === 0 && c.j && c.j.ok === true && /0\.166\.0/.test(c.j.version) && c.j.binKind === 'executable', c.out);
   const tr = fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   ok('A1-29 check codex: every command runs with CODEX_HOME of the run home; chatgpt mode drops the parent\'s key variables',
-    tr.length >= 3 && tr.every((x) => x.home === HOME && x.key === null && x.okey === null), JSON.stringify(tr));
+    tr.length >= 3 && tr.every((x) => fs.realpathSync(x.home) === fs.realpathSync(HOME) && x.key === null && x.okey === null), JSON.stringify(tr));
   ok('A1-29 check codex: the catalog is cached in the run home, and an adapter without cfg.codex.catalog reads it',
     fs.existsSync(path.join(HOME, 'codis-agents-models.json')));
   answer = { rc: 0, output: JSON.stringify(sample(ST.REVIEW_SCHEMA, true)) };
