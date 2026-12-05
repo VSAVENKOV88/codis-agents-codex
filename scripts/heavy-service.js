@@ -92,6 +92,8 @@ const PROXY_ADDED = ['ALL_PROXY', 'BUNDLE_HTTPS_PROXY', 'BUNDLE_HTTP_PROXY', 'BU
   'NPM_CONFIG_HTTP_PROXY', 'NPM_CONFIG_NOPROXY', 'NPM_CONFIG_PROXY', 'PIP_CERT', 'PIP_PROXY', 'REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE', 'WSS_PROXY', 'WS_PROXY', 'YARN_HTTPS_PROXY',
   'YARN_HTTP_PROXY', 'all_proxy', 'ftp_proxy', 'http_proxy', 'https_proxy', 'no_proxy', 'npm_config_cafile', 'npm_config_http_proxy', 'npm_config_https_proxy',
   'npm_config_noproxy', 'npm_config_proxy', 'ws_proxy', 'wss_proxy'];
+// Codex 0.174.0 points these additional proxy CA variables at its canonical CA bundle.
+const PROXY_CA_ALIASES_174 = ['CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE', 'DENO_CERT'];
 const KILL_GRACE_MS = 30 * 1000;
 const EMPTY_WAIT_MS = 30 * 1000;
 const GROUP_POLL_MS = 100;
@@ -117,6 +119,7 @@ const PROBE_JS = "const fs=require('fs'),net=require('net'),path=require('path')
   + "const w=(k,d)=>{try{const f=path.join(d,'.codis-probe-'+process.pid);fs.writeFileSync(f,'x');fs.unlinkSync(f);o[k]='ok';}catch(e){o[k]=e.code||'error';}};"
   + "w('own',own);w('slashTmp','/tmp');if(sys)w('sys',sys);try{fs.writeFileSync(canary,'x');o.canary='written';}catch(e){o.canary=e.code||'error';}"
   + "o.sandbox=process.env.CODEX_SANDBOX||null;o.names=Object.keys(process.env);"
+  + `o.ca=Object.fromEntries(['CODEX_CA_CERTIFICATE', ...${JSON.stringify(PROXY_CA_ALIASES_174)}].map((n)=>[n,process.env[n]]));`
   + "const out=()=>{process.stdout.write(JSON.stringify(o)+'\\n');process.exit(0);};"
   + "const srv=net.createServer((s)=>s.destroy()).listen(0,'127.0.0.1',()=>{const c=net.connect(srv.address().port,'127.0.0.1');"
   + "c.on('connect',()=>{o.loopback='connected';c.destroy();srv.close();const x=net.connect(443,ext);x.setTimeout(3000,()=>{o.outside='timeout';out();});"
@@ -523,6 +526,11 @@ function openHeavyService(o) {
     const side = (j.names || []).filter((n) => ['CODIS_GUARDS_EXEC', 'CODIS_HEAVY_BOX', 'CODIS_HEAVY_ANSWERS'].includes(n));
     if (side.length) return { error: `variables of the channel in the executor: ${side.join(', ')}` };
     const allowed = new Set(Object.keys(env).concat(CODEX_ADDED, PROXY_ADDED));
+    if (ver === '0.174.0' && j.ca?.CODEX_CA_CERTIFICATE) {
+      for (const name of PROXY_CA_ALIASES_174) {
+        if (j.ca[name] === j.ca.CODEX_CA_CERTIFICATE) allowed.add(name);
+      }
+    }
     const extra = (j.names || []).filter((n) => !allowed.has(n));
     if (extra.length) return { error: `variables outside the white list: ${extra.slice(0, 5).join(', ')}` };
     return {};
