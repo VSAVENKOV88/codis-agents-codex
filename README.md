@@ -692,8 +692,9 @@ schemas/analysis-check.schema.json` on a copy of the analysis named by its sha25
 a launch that fails is "analysis check not run", never a passed check.
 
 For an opt-in completion notification from a Codex session, run
-`node <plugin>/scripts/chain-run.js start --host codex --tasks <file> --wake`. To attach the current session to a
-supporting live run, use `node <plugin>/scripts/chain-run.js status <runId> --wake` separately from the wait command.
+`node <plugin>/scripts/chain-run.js start --host codex --tasks <file> --codex-home <run home> --wake`. Pass the absolute
+path to the roles' Codex home. To attach the current session to a supporting live run, use
+`node <plugin>/scripts/chain-run.js status <runId> --wake` separately from the wait command.
 A run started without the flag has no wake target until a session attaches. After finalization the sender makes one
 `codex queue` attempt using the recorded thread, CLI and home. Inspect `status` and the run's `wake.json` for the
 receipt. A zero queue exit confirms enqueueing. Use the run's `results.json` for the verdict. If writing the result
