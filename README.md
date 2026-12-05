@@ -691,6 +691,14 @@ schemas/analysis-check.schema.json` on a copy of the analysis named by its sha25
 `scripts/analysis-check.js` in the sandbox, so no earlier result is lost; a second `run` of a run that lives is refused;
 a launch that fails is "analysis check not run", never a passed check.
 
+For an opt-in completion notification from a Codex session, run
+`node <plugin>/scripts/chain-run.js start --host codex --tasks <file> --wake`. To attach the current session to a
+supporting live run, use `node <plugin>/scripts/chain-run.js status <runId> --wake` separately from the wait command.
+A run started without the flag has no wake target until a session attaches. After finalization the sender makes one
+`codex queue` attempt using the recorded thread, CLI and home. Inspect `status` and the run's `wake.json` for the
+receipt. A zero queue exit confirms enqueueing. Use the run's `results.json` for the verdict. If writing the result
+fails, a session attaching during finalization can miss the notification.
+
 #### Preview on Codex: verified and limits
 
 Verified:
@@ -1283,8 +1291,10 @@ the exec marker `<slot>.exec.<G>` and only then lets the gate start `codex sandb
 <argv>` with `CODIS_SLOT_HELD`, so a nested `heavy.sh` / `medium.sh` and an exclusive guard behave as for a role of
 Claude. The profile writes the worktree and the task folder, keeps `.git`, `.codex` and `/tmp` read only, gives the run
 its own `TMPDIR` in the task folder (the system one is not given) and the network of loopback only (owner 2026-11-11);
-it is measured on codex 0.167.0, the only version the channel accepts, and a probe checks it before the first run of a
-call ("environment: no safe executor" otherwise). The end: members left in G, or a stop (the role's cancel, the end of
+the channel accepts Codex 0.167.0 by default. An isolated heavy-service trial can pass
+`codexVersions: ['0.167.0', '0.174.0']`. On 0.174.0 the two additional proxy CA aliases are accepted only when each
+present value equals `CODEX_CA_CERTIFICATE`. The executor probe still checks the environment before the first run
+("environment: no safe executor" on refusal). Production version lists stay in force. The end: members left in G, or a stop (the role's cancel, the end of
 the call, a signal of the adapter) get TERM and CONT, 30 s, KILL and up to 30 s more; the marker goes and the slot is
 released only after G is gone; a group not gone is `undetermined` and its marker keeps the slot. `kill -9` of the
 adapter ends the holder; the slot stays held by the marker until G ends, and a waiter removes the dead marker. A new
