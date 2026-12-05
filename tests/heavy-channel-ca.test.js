@@ -62,6 +62,12 @@ async function check(label, version, env, state, why, probe) {
 
 (async () => {
   await check('0.174 accepts both measured proxy CA aliases', '0.174.0', ca, 'cancelled-before-start', /fixture-holder/);
+  await check('0.174 accepts Cloud SDK alone when it matches', '0.174.0', { CODEX_CA_CERTIFICATE: bundle, [cloud]: bundle },
+    'cancelled-before-start', /fixture-holder/);
+  await check('0.174 accepts Deno alone when it matches', '0.174.0', { CODEX_CA_CERTIFICATE: bundle, [deno]: bundle },
+    'cancelled-before-start', /fixture-holder/);
+  await check('0.174 refuses a different Cloud SDK CA path even if Deno matches', '0.174.0', { ...ca, [cloud]: '/other.pem' },
+    'refused', /variables outside the white list: CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE/);
   await check('0.167 accepts its existing proxy CA environment', '0.167.0', { CODEX_CA_CERTIFICATE: bundle },
     'cancelled-before-start', /fixture-holder/);
   await check('0.167 refuses 0.174-only aliases', '0.167.0', ca, 'refused', /variables outside the white list/);
