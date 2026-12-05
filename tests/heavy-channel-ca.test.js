@@ -24,13 +24,50 @@ async function request(version, certificateEnv, probeOverrides = {}) {
   fs.mkdirSync(wt);
   fs.mkdirSync(tdir);
   const codex = path.join(root, 'codex');
-  // Simulate the CLI's probe response. A stub holder marks that the probe reached the slot queue.
-  const probe = { own: 'ok', slashTmp: 'EPERM', sys: 'EPERM', canary: 'EPERM', loopback: 'connected',
-    outside: 'EPERM', sandbox: 'seatbelt', ...probeOverrides };
+  // Model the sandbox's filesystem and network results while running the worker's probe script.
   fs.writeFileSync(codex, `#!${process.execPath}
-if (process.argv[2] === '--version') console.log('codex-cli ${version}');
-else console.log(JSON.stringify({ ...${JSON.stringify(probe)}, names: Object.keys({ ...process.env, ...${JSON.stringify(certificateEnv)} }),
-  ca: ${JSON.stringify(certificateEnv)} }));
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+if (process.argv[2] === '--version') {
+  console.log('codex-cli ${version}');
+} else {
+  const [node, flag, script, own, sys, canary, outside] = process.argv.slice(process.argv.indexOf('--') + 1);
+  assert.ok(path.isAbsolute(node));
+  assert.equal(flag, '-e');
+  Object.assign(process.env, { CODEX_SANDBOX: 'seatbelt', ...${JSON.stringify(certificateEnv)} });
+  const overrides = ${JSON.stringify(probeOverrides)};
+  const denied = () => Object.assign(new Error('fixture permission denied'), { code: 'EPERM' });
+  const modules = {
+    path,
+    fs: {
+      writeFileSync(file) {
+        if (file === canary ? overrides.canary !== 'written' : path.dirname(file) !== own) throw denied();
+      },
+      unlinkSync() {},
+    },
+    net: {
+      createServer() {
+        return Object.assign(new EventEmitter(), {
+          listen(port, host, listening) { queueMicrotask(listening); return this; },
+          address() { return { port: 12345 }; },
+          close() {},
+        });
+      },
+      connect(port, host) {
+        const socket = Object.assign(new EventEmitter(), { destroy() {}, setTimeout() {} });
+        queueMicrotask(() => {
+          if (host === '127.0.0.1' || overrides.outside === 'connected') socket.emit('connect');
+          else socket.emit('error', denied());
+        });
+        return socket;
+      },
+    },
+  };
+  process.argv = [node, own, sys, canary, outside];
+  vm.runInNewContext(script, { process, require: (name) => modules[name] });
+}
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(root, 'zsh'), '#!/bin/sh\necho fixture-holder >&2\nexit 77\n', { mode: 0o755 });
   const box = path.join(tdir, 'heavy');
