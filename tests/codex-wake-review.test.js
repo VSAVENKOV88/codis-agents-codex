@@ -53,7 +53,16 @@ function checkStaleAdmission() {
   }
 }
 
-for (const check of [checkSlots, checkStaleAdmission]) {
+function checkAfterRunConsumers() {
+  const skill = fs.readFileSync(path.join(repo, 'skills/role-chain/SKILL.md'), 'utf8');
+  const after = skill.split('## 4. After the run')[1];
+  assert.ok(after, 'shared result handling must be present');
+  assert.match(after, /Before updating the progress board,[\s\S]*latest run line[\s\S]*existing board entry[\s\S]*update the existing entry/);
+  assert.match(after, /Before relaunching,[\s\S]*latest run line[\s\S]*relaunch decision[\s\S]*task lock[\s\S]*already started/);
+  assert.match(after, /queue, manual status and finished attach[\s\S]*same admission/);
+}
+
+for (const check of [checkSlots, checkStaleAdmission, checkAfterRunConsumers]) {
   try {
     check();
     console.log(`PASS ${check.name}`);
