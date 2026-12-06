@@ -681,9 +681,8 @@ folder) and `analysis-check.js run`, which starts the analysis checker (network;
 no rule lets a direct `codex exec` out. A rule matches only a plain argv with the literal path,
 so the skills write those commands that way, and `codex execpolicy check --rules <file> -- <command>` shows whether one
 matches. The `git` rule lets any git command out, as on Claude Code; the session hook refuses `git add -A`, pushes into
-protected branches and tags. The coordinator waits in slices of `chain-run.js status <runId> --wait 25` (the shell tool
-of Codex answers "still running" after about 30 s, measured on 0.167.0); Esc or closing Codex cancel only the wait, and
-a new session finds the run by the `run:` line the skill writes into the brief. A train verdict without an addressee
+protected branches and tags. The Codex TUI coordinator records the run in the brief, confirms the
+subscription and ends the launch turn. A new session finds the run by the brief's `run:` line. A train verdict without an addressee
 is watched by `train.js watch --detach`; the session's sandbox cannot see that process, so on every slice it reads
 `train.js status`, which names the detached watch alive, ended with its event, or gone without one. The analysis checker runs as `codex exec --sandbox read-only --output-schema
 schemas/analysis-check.schema.json` on a copy of the analysis named by its sha256, started only by
@@ -691,14 +690,19 @@ schemas/analysis-check.schema.json` on a copy of the analysis named by its sha25
 `scripts/analysis-check.js` in the sandbox, so no earlier result is lost; a second `run` of a run that lives is refused;
 a launch that fails is "analysis check not run", never a passed check.
 
-For an opt-in completion notification from a Codex session, run
-`node <plugin>/scripts/chain-run.js start --host codex --tasks <file> --codex-home <run home> --wake`. Pass the absolute
-path to the roles' Codex home. To attach the current session to a supporting live run, use
-`node <plugin>/scripts/chain-run.js status <runId> --wake` separately from the wait command.
-A run started without the flag has no wake target until a session attaches. After finalization the sender makes one
-`codex queue` attempt using the recorded thread, CLI and home. Inspect `status` and the run's `wake.json` for the
-receipt. A zero queue exit confirms enqueueing. Use the run's `results.json` for the verdict. If writing the result
-fails, a session attaching during finalization can miss the notification.
+For completion delivery in the originating Codex TUI, run
+`node <plugin>/scripts/chain-run.js start --host codex --tasks <file> --codex-home <run home> --wake`.
+Pass the absolute path to the roles' Codex home. Delivery uses the originating TUI's own home and thread.
+Verify the target in the start response. Use `node <plugin>/scripts/chain-run.js status <runId> --wake`
+from the intended TUI to attach or transfer delivery on a supporting live run. Status without the flag
+reads the result without changing the target.
+
+The sender makes one `codex queue` attempt after finalization. Status and `wake.json` show the receipt
+(`sending`, `failed` or `queued`). A live daemon can start the turn with the TUI closed. With the daemon stopped,
+the message can remain queued until the thread opens. Queue success confirms enqueueing. Use `results.json`
+for the verdict. If a notice reports a publication failure and status finds no result, check status once more
+and report the runId and failure if it remains unavailable. Use manual status when delivery is unavailable.
+SIGKILL and reboot can prevent automatic delivery. This path is for the Codex CLI TUI.
 
 #### Preview on Codex: verified and limits
 
@@ -734,8 +738,8 @@ Limits:
   isolation of those runs in a container is in the plugin's backlog); `train.js enqueue`/`ride --requires-isolation`
   of an older plugin is refused as an unknown option (64);
 - a role on codex has no network (except test) and no Docker for its acceptance;
-- the coordinator waits by polling in slices; a long run costs one model turn per slice, and the length of one Codex
-  turn over hours is not measured;
+- the completion subscription depends on the originating terminal profile and queue delivery; manual status is available
+  from the run recorded in the brief;
 - the cost of the coordinator's own Codex session is not counted (`chain-cost.js --journal` counts the roles);
 - nothing in the code refuses a run home equal to the coordinator home; the skill and `role-exec.js check` keep them
   apart;
@@ -918,12 +922,12 @@ Workflow({ name: "codis-agents:role-chain", args: {
 } })
 ```
 
-On Codex, or with roles on another host, the skill starts the conductor with the same tasks in a file and waits for it
+On Codex, or with roles on another host, the skill starts the conductor with the same tasks in a file
 (`--host claude` for roles on Claude Code):
 
 ```sh
-node <plugin>/scripts/chain-run.js start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home>
-node <plugin>/scripts/chain-run.js status <runId> --wait 25     # again while it exits 3; 0 finished, 4 dead
+node <plugin>/scripts/chain-run.js start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home> --wake
+node <plugin>/scripts/chain-run.js status <runId>     # on delivery or manual request
 ```
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
