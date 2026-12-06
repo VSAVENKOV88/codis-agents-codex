@@ -1291,6 +1291,8 @@ function handoff(argv) {
     }
     const parent = fs.openSync(dir, 'r');
     try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+    // The brief can change while the claim is created. Keep the claim but withhold permission.
+    if (!current(key)) return answer(4, 'unavailable');
     return answer(0, 'granted', { runId: req.runId, task: key });
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });

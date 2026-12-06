@@ -249,7 +249,7 @@ codis-agents/
  ├── scripts/      49 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        208 test files of the plugin itself (npm test)
+└── tests/        209 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -933,8 +933,10 @@ node <plugin>/scripts/chain-run.js status <runId>     # on delivery or manual re
 For a finished run in the Codex TUI, `chain-run.js handoff <runId>` selects the saved results whose task briefs
 still name that run. For a prepared, authorized action on a stopped task, check its receipt and then request
 admission with `chain-run.js handoff <runId> <task>`. Use the original launch config for both commands. Only the
-caller granted admission can act. If admission was already claimed and the action has no receipt, report the
-outcome as unknown and inspect the existing artifacts.
+caller granted admission can act. Admission rechecks the brief after creating its persistent record. Before an
+effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
+exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
+repeating the action.
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only
