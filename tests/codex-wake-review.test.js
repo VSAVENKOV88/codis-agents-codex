@@ -63,7 +63,15 @@ function checkAfterRunConsumers() {
   assert.match(after, /queue, manual status and finished attach[\s\S]*same admission/);
 }
 
-for (const check of [checkSlots, checkStaleAdmission, checkAfterRunConsumers]) {
+function checkUnknownOutcome() {
+  const skill = fs.readFileSync(path.join(repo, 'skills/role-chain/SKILL.md'), 'utf8');
+  assert.match(skill,
+    /On refusal or an\s+interrupted attempt, read the saved result and check existing artifacts\. Report an unknown outcome if there\s+is no receipt and the available artifacts do not establish the outcome, then ask the owner\./);
+  assert.match(skill,
+    /If execution was interrupted and neither the board nor the start artifacts establish the outcome, ask the owner\s+after checking the available evidence\. A held admission alone does not establish an effect\./);
+}
+
+for (const check of [checkSlots, checkStaleAdmission, checkAfterRunConsumers, checkUnknownOutcome]) {
   try {
     check();
     console.log(`PASS ${check.name}`);
