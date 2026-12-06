@@ -14,7 +14,9 @@ assert.doesNotMatch(conductor, /status <runId> --wait 25/, 'Codex TUI must end t
 assert.match(skill, /status <runId> --wait 270/, 'Claude coordinator retains its wait');
 assert.match(conductor, /wake\.thread/);
 assert.match(conductor, /results\.json/);
-assert.match(conductor, /receipt.*before.*repeat/i);
+assert.match(conductor, /receipt before any repeat/i);
+assert.match(conductor, /handoff <runId>` with the original config[\s\S]*Use only the returned `results` rows/);
+assert.match(conductor, /handoff <runId> <task>[\s\S]*Only the invocation\s+receiving exit 0 and `state: granted` executes/);
 assert.match(conductor, /one automatic recheck/);
 assert.match(conductor, /notification as a hint and match the runId against the last run line/,
   'completion handling must bind the notice to the current run in the brief');
@@ -50,7 +52,7 @@ async function handoff() {
   };
   try {
     for (const folder of [dir, alpha, beta]) fs.mkdirSync(folder, { recursive: true });
-    put(config, { sharedDir: root, worktreeRoot: root });
+    put(config, { repoDir: root, sharedDir: root, worktreeRoot: root });
     put(path.join(dir, 'request.json'), { runId: id, args: {
       config: { sharedDir: root }, tasks: [{ key: 'alpha' }, { key: 'beta', dir: beta }],
     } });
@@ -64,6 +66,7 @@ async function handoff() {
     }
     assert.notEqual(call(dir, 'beta').status, 0);
     assert.notEqual(call(dir, 'other').status, 0);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['request.json', 'results.json']);
     brief(beta, id);
     assert.equal(result(call(dir, 'beta')).state, 'granted');
     brief(beta, 'newer');
@@ -77,7 +80,7 @@ async function handoff() {
       fs.openSync = function (file, flags, ...rest) {
         if (typeof file === 'string' && file.endsWith('/handoff-alpha.json')) {
           const base = path.dirname(file);
-          open.call(fs, path.join(base, 'arrived-' + process.pid), 'w');
+          fs.closeSync(open.call(fs, path.join(base, 'arrived-' + process.pid), 'w'));
           const pause = new Int32Array(new SharedArrayBuffer(4));
           const end = Date.now() + 5000;
           while (fs.readdirSync(base).filter(name => name.startsWith('arrived-')).length < 2) {
@@ -100,7 +103,12 @@ async function handoff() {
     });
     const claims = await Promise.all([claim(id, ['--config', config]), claim(alias, [])]);
     assert.deepEqual(claims.map(p => JSON.parse(p.stdout).state).sort(), ['granted', 'held']);
-    assert.equal(claims.filter(p => p.status === 0).length, 1);
+    const effects = path.join(root, 'effects');
+    for (const p of claims) {
+      if (p.status === 0 && JSON.parse(p.stdout).state === 'granted') fs.appendFileSync(effects, 'effect\n');
+    }
+    assert.equal(fs.readFileSync(effects, 'utf8'), 'effect\n');
+    assert.equal(JSON.parse(call(dir, 'alpha').stdout).state, 'held');
     fs.writeFileSync(path.join(dir, 'handoff-alpha.json'), '');
     assert.notEqual(call(dir, 'alpha').status, 0);
     assert.equal(fs.readFileSync(path.join(dir, 'handoff-alpha.json'), 'utf8'), '');

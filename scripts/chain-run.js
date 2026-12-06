@@ -157,7 +157,7 @@ const MAX_WAIT = 270;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
   + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
-  + '       chain-run.js stop <run-id|run folder> [--config <file>]\n'
+  + '       chain-run.js handoff <run-id|run folder> [task] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
   + '       chain-run.js resolve --list [--task <key>] [--config <file>]; resolve --commits ...; status --commits <dir> --task <key>\n'
   + '       chain-run.js status --heavy <state folder> --task <key>; resolve --heavy <state folder> --task <key> --run <id> stop [--note <text>]';
@@ -1236,6 +1236,66 @@ function runDirOf(arg, configFile) {
   }
   return { error: `no run ${arg} in ${runs}; runs: ${ids.join(', ') || 'none'}` };
 }
+function handoff(argv) {
+  const [id, ...rest] = argv;
+  if (!id || id.startsWith('--')) usage('handoff <run-id|run folder> [task]');
+  const key = rest[0] && !rest[0].startsWith('--') ? rest.shift() : undefined;
+  if (key && !CJ.KEY_RE.test(key)) usage('invalid handoff task key');
+  const { a, bad } = flagsOf(rest, { '--config': 'config' });
+  if (bad) usage(bad);
+  const r = runDirOf(id, a.config);
+  if (r.error) usage(r.error);
+
+  const answer = (code, state, fields = {}) => {
+    process.stdout.write(JSON.stringify({ state, ...fields }) + '\n');
+    process.exitCode = code;
+  };
+  try {
+    const dir = fs.realpathSync(r.dir);
+    const req = readJson(path.join(dir, 'request.json'));
+    const done = readJson(path.join(dir, 'results.json'));
+    if (!req?.runId || done?.runId !== req.runId || !Array.isArray(done.results)
+        || !Array.isArray(req.args?.tasks)) return answer(4, 'unavailable');
+    const tasks = parseTasks(JSON.stringify(req.args.tasks));
+    if (tasks.error) return answer(4, 'unavailable');
+    const table = taskTable(req.args);
+    const current = (task) => {
+      if (!Object.hasOwn(table, task)) return false;
+      const named = tasks.tasks.find((t) => t.key === task);
+      if (!named.dir && !path.isAbsolute(req.args.config?.sharedDir || '')) return false;
+      const folder = table[task].dir;
+      if (typeof folder !== 'string' || !path.isAbsolute(folder)) return false;
+      try {
+        const lines = fs.readFileSync(path.join(folder, 'BRIEF.md'), 'utf8').split(/\r?\n/);
+        const last = lines.findLast((line) => /^run:/.test(line));
+        return /^run:[ \t]+(\S+)/.exec(last || '')?.[1] === req.runId;
+      } catch {
+        return false;
+      }
+    };
+    if (!key) {
+      const results = done.results.filter((row) => row && ['done', 'stopped'].includes(row.status) && current(row.task));
+      return answer(0, 'finished', { runId: req.runId, results });
+    }
+    const rows = done.results.filter((row) => row?.task === key);
+    if (rows.length !== 1 || rows[0].status !== 'stopped' || !current(key)) return answer(4, 'unavailable');
+
+    // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
+    const file = path.join(dir, `handoff-${key}.json`);
+    const fd = fs.openSync(file, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ runId: req.runId, task: key }) + '\n');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const parent = fs.openSync(dir, 'r');
+    try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+    return answer(0, 'granted', { runId: req.runId, task: key });
+  } catch (e) {
+    return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
+  }
+}
 function logState(runDir) {
   let text = '';
   try { text = CJ.readText(path.join(runDir, 'log.txt')); } catch { /* none yet */ }
@@ -1347,6 +1407,7 @@ if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'start') start(rest);
   else if (cmd === 'status') status(rest);
+  else if (cmd === 'handoff') handoff(rest);
   else if (cmd === 'stop') stopCmd(rest);
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });
   else if (cmd === 'resolve') RS.main(rest);

@@ -930,6 +930,12 @@ node <plugin>/scripts/chain-run.js start --host codex --tasks <tasks.json> --own
 node <plugin>/scripts/chain-run.js status <runId>     # on delivery or manual request
 ```
 
+For a finished run in the Codex TUI, `chain-run.js handoff <runId>` selects the saved results whose task briefs
+still name that run. For a prepared, authorized action on a stopped task, check its receipt and then request
+admission with `chain-run.js handoff <runId> <task>`. Use the original launch config for both commands. Only the
+caller granted admission can act. If admission was already claimed and the action has no receipt, report the
+outcome as unknown and inspect the existing artifacts.
+
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only
 with `--host codex`; with `--host claude` they are refused, exit 64): every model alias of the config (`roleModel`,
