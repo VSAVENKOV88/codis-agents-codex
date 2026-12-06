@@ -1,0 +1,64 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const repo = path.resolve(__dirname, '..');
+
+function checkSlots() {
+  const rules = fs.readFileSync(path.join(repo, 'rules/multi-agent.md'), 'utf8');
+  const slots = rules.split('\n').find(line => line.includes('<!-- role:slots -->'));
+  assert.ok(slots, 'the slot instructions must be present');
+  assert.doesNotMatch(slots, /on Codex the coordinator waits.*status.*--wait/i,
+    'role:slots must not direct the Codex coordinator to poll the conductor');
+}
+
+function checkStaleAdmission() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codis-stale-admission-'));
+  const dir = path.join(root, 'run');
+  const brief = path.join(root, 'BRIEF.md');
+  const claim = path.join(dir, 'handoff-alpha.json');
+  const hook = path.join(root, 'before-open.js');
+  const arrived = path.join(root, 'arrived');
+  try {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(brief, 'run: finished /old\n');
+    fs.writeFileSync(path.join(dir, 'request.json'), JSON.stringify({
+      runId: 'finished', args: { tasks: [{ key: 'alpha', dir: root }] },
+    }));
+    fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({
+      runId: 'finished', results: [{ task: 'alpha', status: 'stopped' }],
+    }));
+    fs.writeFileSync(hook, `
+      const fs = require('node:fs');
+      const open = fs.openSync;
+      fs.openSync = function (file, flags, ...rest) {
+        if (typeof file === 'string' && file.endsWith('/handoff-alpha.json') && flags === 'wx') {
+          fs.appendFileSync(${JSON.stringify(brief)}, 'run: newer /new\\n');
+          fs.writeFileSync(${JSON.stringify(arrived)}, 'before exclusive create');
+        }
+        return open.call(this, file, flags, ...rest);
+      };
+    `);
+    const child = spawnSync(process.execPath, ['-r', hook, path.join(repo, 'scripts/chain-run.js'),
+      'handoff', dir, 'alpha'], { encoding: 'utf8', timeout: 5000 });
+    assert.ifError(child.error);
+    assert.ok(fs.existsSync(arrived), 'the brief change must precede exclusive creation');
+    assert.equal(child.status, 4, `stale run received a positive admission: ${child.stdout}`);
+    assert.notEqual(JSON.parse(child.stdout).state, 'granted');
+    assert.ok(fs.existsSync(claim), 'keep the admission record after an uncertain transition');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+for (const check of [checkSlots, checkStaleAdmission]) {
+  try {
+    check();
+    console.log(`PASS ${check.name}`);
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
+  }
+}
