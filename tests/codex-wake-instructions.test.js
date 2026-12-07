@@ -74,6 +74,36 @@ async function handoff() {
     brief(beta, 'newer');
     assert.notEqual(call(dir, 'beta').status, 0);
 
+    const effect = (name, ...extra) => call(dir, 'alpha', '--effect', name, ...extra);
+    const board = result(effect('board'));
+    assert.equal(board.state, 'granted');
+    assert.equal(effect('board').status, 4);
+    const restart = result(effect('restart'));
+    assert.equal(restart.state, 'granted');
+    assert.notEqual(restart.token, board.token);
+    assert.equal(effect('restart', '--confirm', board.token).status, 4);
+    brief(alpha, 'newer');
+    assert.equal(effect('board', '--confirm', board.token).status, 4);
+    brief(alpha, id);
+    assert.equal(result(effect('restart', '--confirm', restart.token)).state, 'confirmed');
+    assert.equal(effect('restart', '--confirm', restart.token).status, 4);
+    assert.equal(effect('restart').status, 4);
+    assert.equal(effect('invented').status, 64);
+    const interrupt = path.join(root, 'interrupt.js');
+    fs.writeFileSync(interrupt, [
+      "const fs = require('fs'), open = fs.openSync;",
+      "fs.openSync = function(file, ...args) {",
+      "  const fd = open.call(fs, file, ...args);",
+      "  if (String(file).endsWith('board.confirming-alpha.json')) fs.writeFileSync(" + JSON.stringify(path.join(alpha, 'BRIEF.md')) + ", 'run: stale /stale\\n');",
+      "  return fd;",
+      "};",
+    ].join('\n'));
+    const denied = spawnSync(process.execPath, ['-r', interrupt, cli, 'handoff', dir, 'alpha',
+      '--effect', 'board', '--confirm', board.token]);
+    assert.equal(denied.status, 4);
+    assert.ok(fs.existsSync(path.join(dir, 'handoff.board.confirming-alpha.json')));
+    assert.ok(!fs.existsSync(path.join(dir, 'handoff.board.confirmed-alpha.json')));
+    brief(alpha, id);
     const barrier = path.join(root, 'barrier.js');
     fs.writeFileSync(barrier, `
       const fs = require('node:fs');

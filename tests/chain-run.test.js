@@ -154,6 +154,20 @@ function cleanup() {
         ok('Codex review: stopped before registration and roles ' + row.key, again.j.tasks[row.key] !== 'held'
           && !starts(fresh).length && /review policy/.test(again.r.why), JSON.stringify(again.r));
       }
+      const item = { ...neighbor, prior: readJson(path.join(mixed.runDir, 'tasks', 'adjacent.json')).result.counts };
+      const granted = cr(['handoff', mixed.runId, 'adjacent', '--config', CFG, '--effect', 'restart'], env);
+      const grant = JSON.parse(granted.stdout);
+      const restart = { ...item, restartOf: mixed.runId, restartToken: grant.token };
+      const later = fake({ programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
+      ok('G5: unconfirmed restart runs no role', invoke(restart, later).j.tasks.adjacent !== 'held' && !starts(later).length);
+      const confirm = cr(['handoff', mixed.runId, 'adjacent', '--config', CFG, '--effect', 'restart', '--confirm', grant.token], env);
+      const successor = invoke(restart, later);
+      const replay = invoke(restart, later);
+      ok('G5: successor bound before ready, no replay after completion and lost stdout',
+        confirm.status === 0 && successor.r.status === 'done' && replay.j.tasks.adjacent !== 'held'
+        && starts(later, 'programmer').length === 1
+        && readJson(path.join(successor.j.runDir, 'tasks', 'adjacent.json')).reconcile.restartOf === mixed.runId,
+        JSON.stringify([grant, successor.r, replay.r]));
       ok('Codex review: repeated init cannot reset the ledger', admin('init', CFG).status !== 0);
       ok('Codex review: wrong HEAD cannot authorize a run', admin('approve', CFG, t.key, first.j.runId, 'wrong', 'test').status !== 0);
       const authorized = { ...next, analystFirst: true };

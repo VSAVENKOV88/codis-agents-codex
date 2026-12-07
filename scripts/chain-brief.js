@@ -252,4 +252,4 @@ function publish(runs, receipt, lockOf) {
   return result;
 }
 
-module.exports = { admission, evidence, pointsTo, pointer, predecessors, publish, registration, requestAddress, validId };
+module.exports = { registered, admission, evidence, pointsTo, pointer, predecessors, publish, registration, requestAddress, validId };

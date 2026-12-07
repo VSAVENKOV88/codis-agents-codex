@@ -161,7 +161,7 @@ const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--w
   + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
   + '       chain-run.js find-task <key> [--config <file>]\n'
   + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
-  + '       chain-run.js handoff <run-id|run folder> [task] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
+  + '       chain-run.js handoff <run-id|run folder> [task] [--effect board|restart] [--confirm <token>] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
   + '       chain-run.js resolve --list [--task <key>] [--config <file>]; resolve --commits ...; status --commits <dir> --task <key>\n'
   + '       chain-run.js status --heavy <state folder> --task <key>; resolve --heavy <state folder> --task <key> --run <id> stop [--note <text>]';
@@ -1135,6 +1135,7 @@ async function conduct(runDirArg) {
         try { briefs[t.key] = CB.predecessors(runsDir, req.runId, t.key); }
         catch (e) { note(`[${t.key}] brief publication evidence unavailable: ${e.message}`); }
       }
+      if (gate && t.restartOf) found[t.key].restartOf = t.restartOf;
       const registration = path.join(stateDir, t.key + '.json');
       try { writeJsonAtomic(registration, { state: 'running', since: new Date().toISOString(), reconcile: found[t.key] }); }
       catch (e) {
@@ -1378,8 +1379,10 @@ function handoff(argv) {
   if (!id || id.startsWith('--')) usage('handoff <run-id|run folder> [task]');
   const key = rest[0] && !rest[0].startsWith('--') ? rest.shift() : undefined;
   if (key && !CJ.KEY_RE.test(key)) usage('invalid handoff task key');
-  const { a, bad } = flagsOf(rest, { '--config': 'config' });
+  const { a, bad } = flagsOf(rest, { '--config': 'config', '--effect': 'effect', '--confirm': 'confirm' });
   if (bad) usage(bad);
+  if ((a.effect !== undefined && (!key || !['board', 'restart'].includes(a.effect)))
+      || (a.confirm !== undefined && (!a.effect || !/^[a-f0-9]{32}$/.test(a.confirm)))) usage('invalid effect or confirmation');
   const r = runDirOf(id, a.config);
   if (r.error) usage(r.error);
 
@@ -1452,7 +1455,7 @@ function handoff(argv) {
     };
     const stopped = (snapshot, task) => {
       const rows = snapshot.rows.filter((row) => row?.task === task);
-      return rows.length === 1 && rows[0].status === 'stopped' && current(snapshot, rows[0]);
+      return rows.length === 1 && (rows[0].status === 'stopped' || (a.effect && rows[0].status === 'done')) && current(snapshot, rows[0]);
     };
     if (!key) {
       const results = [];
@@ -1469,16 +1472,26 @@ function handoff(argv) {
     if (refusal) return answer(4, refusal.state, refusal);
 
     // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
-    const file = path.join(dir, `handoff-${key}.json`);
-    const fd = fs.openSync(file, 'wx', 0o600);
-    try {
-      fs.writeFileSync(fd, JSON.stringify({ runId, task: key }) + '\n');
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+    const base = a.effect ? 'handoff.' + a.effect + '-' + key : 'handoff-' + key;
+    const claim = path.join(dir, base + '.json');
+    const token = a.confirm || (a.effect && require('crypto').randomBytes(16).toString('hex'));
+    if (a.confirm) {
+      const saved = CJ.readJsonSafe(claim);
+      if (saved?.runId !== runId || saved.task !== key || saved.effect !== a.effect || saved.token !== token)
+        return answer(4, 'unavailable');
     }
-    const parent = fs.openSync(dir, 'r');
-    try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+    const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
+    const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
+    const persist = target => {
+      const fd = fs.openSync(target, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(fields) + '\n');
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      const parent = fs.openSync(dir, 'r');
+      try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+    };
+    persist(file);
     // Recheck the request, result, registration and brief history after persisting the claim.
     const fresh = readFinished();
     if (!fresh || fresh.history !== finished.history || !stopped(fresh, key)) {
@@ -1486,7 +1499,9 @@ function handoff(argv) {
     }
     const afterClaim = refusalFor(fresh, key);
     if (afterClaim) return answer(4, afterClaim.state, afterClaim);
-    return answer(0, 'granted', { runId, task: key });
+    // An interrupted or refused confirmation leaves only the reservation, never a usable restart.
+    if (a.confirm) persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'));
+    return answer(0, a.confirm ? 'confirmed' : 'granted', fields);
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
   }

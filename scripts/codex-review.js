@@ -103,6 +103,13 @@ function open(expected, cfg, run, owner) {
         if (!r) {
           const { count, source } = history(shared, key);
           r = { key, wt, branch, count, state: 'idle' };
+          if (owner) {
+            const CB = require('./chain-brief');
+            const runs = fs.realpathSync(path.join(shared, 'runs'));
+            const current = CB.registered(runs, key, run).filter(row => CB.pointsTo(row, CB.pointer(row.brief)));
+            if (current.length > 1) fail('ambiguous previous run');
+            if (current.length) r.run = current[0].runId;
+          }
           tasks.push(r);
           if (count >= 3) {
             Object.assign(r, { run: source, head, state: 'blocked' });
@@ -117,6 +124,22 @@ function open(expected, cfg, run, owner) {
         if (r.count >= 2 && (t.analystFirst !== true || t.resumeAt || t.useCasesFirst || t.mode === 'light' || t.noAnalysis || t.analysis))
           fail('fresh analyst required');
         if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
+        if (owner && (t.restartOf !== undefined || (r.run && r.state !== 'approved'))) {
+          const source = t.restartOf;
+          const CB = require('./chain-brief');
+          if (!CB.validId(source) || source !== r.run) fail('expected restart of ' + (r.run || 'no previous run'));
+          const runs = fs.realpathSync(path.join(shared, 'runs'));
+          const prior = CB.evidence(runs, source, key);
+          if (!prior || !CB.pointsTo(prior, CB.pointer(prior.brief))
+              || prior.brief !== fs.realpathSync(path.join(ctx.dir, 'BRIEF.md'))) fail('stale restart');
+          const base = path.join(prior.runDir, 'handoff.restart-' + key);
+          const claim = JSON.parse(readText(base + '.json'));
+          const confirmation = JSON.parse(readText(path.join(prior.runDir, 'handoff.restart.confirmed-' + key + '.json')));
+          if (!/^[a-f0-9]{32}$/.test(t.restartToken) || [claim, confirmation].some(c =>
+            c.runId !== source || c.task !== key || c.effect !== 'restart' || c.token !== t.restartToken))
+            fail('restart confirmation mismatch');
+          (r.successors ||= []).push({ source, run });
+        }
         Object.assign(r, { run, head, owner, state: 'active' });
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);

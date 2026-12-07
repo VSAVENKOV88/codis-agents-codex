@@ -150,7 +150,9 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    selects saved results by the current run line in each task's own brief and verifies it against the shared run
    history. On conflicting evidence it returns a diagnostic and withholds results and admission. An empty list
    permits read-only diagnosis.
-8. For a stopped task, check the current brief and role report. Verify any prepared coordinator action's inputs,
+8. For board writes and restarts of either done or stopped tasks, use the effect-specific commands below.
+   A prepared action that does either uses that same effect slot. The unqualified claim is only for other actions.
+   For a stopped task, check the current brief and role report. Verify any prepared coordinator action's inputs,
    scope and permissions and check the existing receipt before any repeat. Request any missing permission through
    the normal approval path and relay owner questions. Once the action is authorized and has no receipt, run
    `node <plugin>/scripts/chain-run.js handoff <runId> <task>` with the original config, immediately before acting.
@@ -167,6 +169,17 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
 
 - In the Codex TUI, queue, manual status and finished attach enter this section through step 7 and use the same admission
   from step 8 for any route that performs the same prepared action. Read-only reporting can be repeated.
+  Check authorization and prior receipts separately for each operation. For a board change or restart call
+  `node <plugin>/scripts/chain-run.js handoff <runId> <task> --effect board` or
+  `node <plugin>/scripts/chain-run.js handoff <runId> <task> --effect restart` with the original config.
+  Only the invocation receiving granted continues. Recheck the owner decision, current brief and evidence of the
+  operation. Immediately before acting, repeat that command with `--confirm <token>` from the grant. Require
+  exit 0 and confirmed. A held, interrupted or corrupt claim never authorizes a retry. Check the board, saved start
+  reply and the successor registration for that exact predecessor. Unknown outcomes go to the owner.
+  For an ordinary restart set `restartOf` to the original run id and `restartToken` to the confirmed restart token
+  in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
+  conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
+  with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.
   Before updating the progress board, recheck the task's latest run line against the selected result and look up its
   existing board entry by task. If the run is still current, update the existing entry in place with the saved status
   and runId. Skip the write if those values are already recorded. Use the board's idempotent update by task key

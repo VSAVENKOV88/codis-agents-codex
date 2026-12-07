@@ -249,7 +249,7 @@ codis-agents/
  ├── scripts/      51 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        210 test files of the plugin itself (npm test)
+└── tests/        212 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -975,7 +975,12 @@ directory path. Incomplete or conflicting history withholds results and admissio
 brief pointing to a run whose task registration is missing. Handoff skips stale results and tasks refused
 before registration, even if a refused task's brief names the run. For new Codex runs the conductor records a versioned
 admission map in results.json. A held entry requires a registration. A refused entry must have none.
-Unknown or conflicting evidence stops handoff. Old results need a registration for a current pointer. Admission rereads the run and brief evidence after creating its persistent
+Unknown or conflicting evidence stops handoff.
+On Codex, handoff with a task and `--effect board` or `--effect restart` reserves one operation.
+Recheck authorization, the current brief and existing receipts. Repeat with `--confirm <token>` immediately before
+acting. Only the confirming caller may act once. A restart carries the original run id in `restartOf` and the
+token in `restartToken`. A claim alone proves no external effect. Reconcile interrupted attempts against the board
+or the saved registration and start reply. Escalate an unknown outcome to the owner. Old results need a registration for a current pointer. Admission rereads the run and brief evidence after creating its persistent
 record. Before an effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
 exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
 repeating the action.
