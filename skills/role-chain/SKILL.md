@@ -181,6 +181,16 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   operation. Immediately before acting, repeat that command with `--confirm <token>` from the grant. Require
   exit 0 and confirmed. A held, interrupted or corrupt claim never authorizes a retry. Check the board, saved start
   reply and the successor registration for that exact predecessor. Unknown outcomes go to the owner.
+  For an interrupted Codex role, inspect `recovery` in the result before a restart. Check access for
+  HTTP 401/403, respect rate limits and diagnose transport errors. Never infer a network outage from a
+  generic crash. No automatic retry. Match the recorded HEAD, branch, worktree and role. Inspect Git
+  and the commit journal first. Existing edits remain in place. Do not reset, stash, reapply over edits
+  or treat a snapshot as a verdict. If recovery is partial or incomplete, inspect the original files
+  and resolve missing evidence before proceeding. On a clean copy of the exact HEAD, inspect index.patch
+  before applying it with git apply --index, then verify the manifest SHA-256 values and compare the
+  numbered raw files and deletions by path. Never execute contents or follow links from a snapshot.
+  Review changes before a scoped recovery commit on the task branch. Preserve the counters and ordinary
+  restart admission. Supply the remaining work and evidence in start. Keep recovery data private.
   When the result includes `infrastructureReviewRequired`, stop automatic retries. Inspect the failed stage,
   establish its cause, fix it and verify the fix before claiming a restart. Add `infrastructureReview` to that task
   with `run` and `head` copied from that result, plus nonempty `cause` and `fix` strings documenting the evidence.

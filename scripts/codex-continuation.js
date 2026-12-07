@@ -43,6 +43,7 @@ function inputs(t, ctx, cfg, git) {
 function capture(result, head, before, after, count) {
   const at = result?.infrastructureStage;
   if (!before || !after?.clean || before.digest !== after.digest || !stages.includes(at)
+      || (result.recovery && result.recovery.state !== 'clean')
       || result.status !== 'stopped' || result.signal || result.decisionRequired || result.leftovers?.length
       || result.confirmedHead !== head || after.head !== head || !result.counts || result.counts.rejections !== count
       || (after.needsMatrix && !after.reports.analyst) || !after.reports.prog || !after.reports.test || (at === 'train' && (!after.reports.review

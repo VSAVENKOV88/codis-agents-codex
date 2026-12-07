@@ -1229,7 +1229,12 @@ async function conduct(runDirArg) {
   };
   const endTask = (key, r) => {
     if (!held.has(key)) return;
+    if (r) byKey[key] = r;
     const finalHead = gate && gitHeadOf(table[key].wt);
+    if (gate && req.host === 'codex' && r?.status === 'stopped') {
+      require('./codex-recovery').record(r, table[key].wt, stepDirOf(runDir, key), finalHead);
+      if (r.recovery) note('[' + key + '] recovery ' + JSON.stringify(r.recovery));
+    }
     if (gate && r?.infrastructureStage) {
       const prev = table[key].previousInfrastructure;
       r.infrastructureCount = prev?.stage === r.infrastructureStage ? prev.count + 1 : 1;
@@ -1273,7 +1278,7 @@ async function conduct(runDirArg) {
       const x = await runScript({ host: req.host, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
         codexReview: gate && gate.reject, verifyContinuation: gate && gate.verify, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
       threw = x.threw;
-      runnable.forEach((t, i) => { byKey[t.key] = x.results[i] || stopped(t.key, 'the chain gave no result'); });
+      runnable.forEach((t, i) => { byKey[t.key] ||= x.results[i] || stopped(t.key, 'the chain gave no result'); });
     }
   }
   for (const k of [...held]) endTask(k, byKey[k] || null);

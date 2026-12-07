@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.60 - 2026-12-07
+
+- Require a preliminary coordinator case matrix before implementation and an independent analyst check.
+- Record interrupted Codex work before releasing the task lock. Preserve HEAD, staged changes, ordinary
+  working files and non-ignored new files in a private recovery directory. Mark missing evidence explicitly.
+  Access errors and rate limits stop for diagnosis. A snapshot grants no restart or review approval.
+
 ## 0.4.59 - 2026-12-07
 
 - Verify the Git commit before tester handoff on Codex projects that enable codisPluginQuickChecks.
