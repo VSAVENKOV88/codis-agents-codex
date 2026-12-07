@@ -1,4 +1,5 @@
 'use strict';
+require('./lib');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const assert = require('node:assert/strict');
 const wake = require('../scripts/chain-wake'), co = require('../scripts/chain-coordinator');

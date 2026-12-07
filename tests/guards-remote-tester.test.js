@@ -9,6 +9,7 @@
 const path = require('path');
 const { spawnSync } = require('child_process');
 require('./lib'); // the fixture and its children never see the real machine file (machine.test.js H1)
+delete process.env.CODIS_AGENTS_CONFIG; // Fixture commits must use their own project hooks.
 
 const r = spawnSync(process.execPath, [path.join(__dirname, 'fixtures', 'guards-remote-tester', 'checks-run.js')], { encoding: 'utf8' });
 process.stdout.write(r.stdout || '');
