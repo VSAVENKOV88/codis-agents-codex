@@ -222,10 +222,9 @@ Larger changes run as a chain of agents, each in its own role:
   of its analysis with its Closure (below). A task never runs next to a task it continues or depends on (its next
   part, a task that waits for its result, shared files): it starts after that one ends. A chain of the process plugin
   is apart: at most one, its questions go the same way as those of the product chains.
-- **Codex check limit.** Close ordinary wave findings individually without automatic re-review.
-  For a blocked Codex-return, allow one full check and at most one focused verification of the
-  dispositions for that task and stopped run across all revisions. A second rejection stops at
-  the coordinator. Preserve the strict ready gate, evidence and one-use owner permission.
+- **Codex consultation.** One consultation per task, including blocked returns. The checker
+  recommends and the coordinator decides. Resolve each significant finding in Closure. Do not
+  ask the checker to approve those decisions. Preserve the owner’s one-use restart permission.
 - **The analysis is checked before the start.** Every analysis a task of the wave runs on (its own matrix, a diagnosis,
   the analysis of the feature it was split from), of a product task and of a plugin task alike, is read by the analysis
   checker (`codis-agents:analysis-checker`, run by the coordinator, at most the model `opus`) before the chain starts;

@@ -287,7 +287,7 @@ const doc = path.join(taskDir, 'analysis-' + run + '.md');
 const priorBody = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\nearlier analysis';
 const earlierSha = digestOf(priorBody);
 const earlierReport = '# Analysis check\nAnalysis-sha256: ' + earlierSha + '\nTasks: ' + inputs.key +
-  '\nVerdict: changes-needed\nSignificant gaps: 1\n\n## Closure\n';
+  '\nVerdict: changes-needed\nSignificant gaps: 1\n\n## Gaps\n| G2 | case | yes | fix | 2 |\n\n## Closure\n';
 const historyFile = doc.slice(0, -3) + '.check.md';
 fs.writeFileSync(doc, priorBody);
 const priorPrep = AC.main(['prepare','--shared',config.sharedDir,'--analysis',doc,'--worktree',ticketTree,'--task',inputs.key,'--model','test']);
@@ -298,27 +298,20 @@ fs.writeFileSync(priorPrefix + 'exit', '0');
 fs.writeFileSync(priorPrefix + 'json', JSON.stringify({ analysisSha256: earlierSha, tasks: [inputs.key],
   verdict: 'changes-needed', significantGaps: 1, report: earlierReport }));
 assert.equal(AC.main(['collect','--shared',config.sharedDir,'--analysis',doc,'--run','1','--append']).code, 0);
-const body = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\ncase matrix\nClosure ' + earlierSha + ' G1: fixed see case matrix';
+const body = priorBody + '\ncoordinator amendment';
 fs.writeFileSync(doc, body);
 const checkedTask = () => ({ ...reused, codexFacts: {}, wt: ticketTree, analysis: doc, prior: stoppedReview.counts, restartOf: run, restartToken: proof });
 const checkGate = policy.open(dir, config, 'checked-successor', owner);
 const allow = () => adminTest('inspect-analysis');
 assert.notEqual(allow().status, 0);
-const prep = AC.main(['prepare','--shared',config.sharedDir,'--analysis',doc,'--worktree',ticketTree,'--task',inputs.key,'--model','test']);
-assert.equal(prep.code, 0, JSON.stringify(prep));
-const checkRoot = path.join(prep.out.dir, 'runs');
-const ans = { analysisSha256: digestOf(body), tasks: [inputs.key], verdict: 'ready', significantGaps: 0,
-  report: '# Analysis check\nTasks: ' + inputs.key + '\nVerdict: ready\nSignificant gaps: 0\n\n## Closure\n' };
-const checkFile = path.join(checkRoot, '1.json');
-fs.writeFileSync(checkFile, JSON.stringify(ans));
-fs.writeFileSync(path.join(checkRoot, '1.running'), JSON.stringify({ pid: process.pid }));
-fs.writeFileSync(path.join(checkRoot, '1.exit'), '0\n');
-assert.notEqual(allow().status, 0);
-const collected = AC.main(['collect','--shared',config.sharedDir,'--analysis',doc,'--run','1','--append']);
-assert.equal(collected.code, 0, JSON.stringify(collected));
-const historyText = fs.readFileSync(historyFile, 'utf8');
+const checkRoot = path.join(priorPrep.out.dir, 'runs');
+const checkFile = priorPrefix + 'json';
+const ans = JSON.parse(fs.readFileSync(checkFile));
+const originalReport = fs.readFileSync(historyFile, 'utf8');
+const historyText = originalReport + '\n## Closure (run 1)\n- G2: fixed BRIEF.md case 2, layer 2\n';
 for (const bad of [historyText.replace(earlierSha, digestOf(body)), historyText.replace('gaps: 1', 'gaps: 2'),
-    historyText + earlierReport, historyText.slice(earlierReport.length)]) {
+    historyText + earlierReport, historyText.replace('G2:', 'G1:'), historyText.replace('fixed', 'owner'),
+    historyText + '- G2: fixed duplicate\n', historyText.replace('- G2:', '```\n- G2:')]) {
   fs.writeFileSync(historyFile, bad);
   assert.notEqual(allow().status, 0);
 }
@@ -335,7 +328,7 @@ assert.notEqual(adminTest('approve-analysis', acceptedHash).status, 0);
 for (const patch of [{ analysis: doc + '.old' }, { prior: {} }, { analystFirst: true }, { mode: 'light' },
     { resumeAt: 'tester' }, { restartOf: 'other' }, { restartToken: '0'.repeat(32) }, { security: true }])
   assert.throws(() => checkGate.begin({ ...checkedTask(), ...patch }, { ...target }, sha));
-for (const [f, content] of [[doc, body + '!'], [checkFile, JSON.stringify({ ...ans, verdict: 'changes-needed', significantGaps: 1 })],
+for (const [f, content] of [[doc, body + '!'], [checkFile, JSON.stringify({ ...ans, verdict: 'ready', significantGaps: 0 })], [historyFile, historyText + 'changed'],
     [path.join(taskDir, 'BRIEF.md'), baseBrief + 'changed'], [path.join(checkRoot, '1.exit'), '1']]) {
   const saved = fs.readFileSync(f);
   fs.writeFileSync(f, content);

@@ -243,9 +243,8 @@ before authorizing a single full run. Prefer a checked external analysis. Use th
 The following owner-only route applies to a blocked review with no continuation. Write a fresh
 analysis-<run-id>.md beside BRIEF.md starting with the single line
 `Codex-return: <key> <run-id> <full-head> <sha256-of-exact-BRIEF.md>`. Freeze the brief first.
-Check that version and append the result using the analysis checker below. Require exactly one
-successful check for that version, ready with zero gaps, and close prior findings. Preserve all
-previous reports. Follow the bounded return procedure below.
+Consult the checker once and append its report. Use coordinator Closure below for changes-needed.
+Keep the source header current after amending the brief. Preserve the full original report.
 The owner verifies the source, task, inputs, check and digest before approving it once.
 
 ```sh
@@ -427,25 +426,24 @@ whole installed directory. The replacement is preflight refusal with the owner's
 
 ### Codex limits and closure
 
-For an ordinary wave, do one independent check. Resolve each significant finding in Closure with its
-source, decision layer and evidence. Bundle unresolved owner choices once. A change to wording or a
-closed finding does not start another full review. Keep later-stage work in the acceptance plan.
-A concrete safety or correctness blocker still stops the affected stage.
+For every task including a blocked Codex-return, consult the checker once. The checker advises.
+You decide each finding, record technical decisions yourself, and bundle product choices for the
+owner. Do not repeat the check to obtain ready. Ready with zero findings needs no closure lines.
+For changes-needed, preserve the report and append decisions in its Closure, one per significant ID.
+For a return use these machine-readable lines with the actual G identifiers, for example:
 
-A blocked Codex-return has a stricter gate. Preserve its task key, stopped run, path and full report.
-After the first changes-needed, reconcile all G numbers in one pass and write one line per finding in
-the corrected analysis, outside code blocks, using the original analysis digest:
+    ## Closure (run 1)
+    - G1: fixed BRIEF.md section 3, decision layer 2, verified against the acceptance case
+    - G3: out-of-scope later stage, reason and tracked follow-up
 
-    Closure <64 lowercase hex> G1: fixed <decision and evidence location>
-    Closure <64 lowercase hex> G2: out-of-scope <reason and tracked follow-up>
-
-Number from G1. Pending owner decisions are not closures. Prepare the revised version once. Its checker
-examines these dispositions and direct regressions. Require ready with zero gaps for owner approval.
-After a second rejection, stop and report decisionRequired immediately. No third pass, new task key,
-history deletion, alternate shared directory or automatic approval. Existing over-limit cases require
-owner disposition, e.g. a separate ordinary full-run approval after redesign. Preserve all counters.
-Infrastructure failures without a verdict are diagnosed separately. Collect before retrying.
-
+The run number is the report ordinal, starting at 1. For old histories append one such block for
+each unresolved report at the end. A later ready does not cancel earlier findings. Keep pending
+questions on the preparation list until answered. Then record their decision and source as fixed.
+Update the brief and analysis as needed, retaining task, stopped run, HEAD and current brief hash.
+Do not close a concrete unresolved safety issue as an optional improvement. Inspect the final
+digest and preserve the existing one-use owner authorization policy for restarting blocked work.
+No second checker sign-off is required. A failed infrastructure run without a verdict is diagnosed
+separately. Never discard history or reset counters.
 
 Before a task of a wave starts (product or plugin), its analysis is read by the analysis checker (rule "Waves"):
 

@@ -303,49 +303,15 @@ function analysisPoint(r, config, candidate) {
   const text = readText(analysis), sha = hash(text), brief = hash(readText(src.brief));
   if (!text.startsWith('Codex-return: ' + [key, run, head, brief].join(' ') + '\n') ||
       !text.slice(text.indexOf('\n')).trim()) fail('analysis source changed');
-  const dir = path.join(config.sharedDir, 'analysis-checks', sha);
-  const runs = path.join(dir, 'runs'), answers = path.join(runs, '1.answers');
-  const exact = (folder, files) => fs.lstatSync(folder).isDirectory() && same(fs.readdirSync(folder).sort(), files.sort());
-  if (!fs.lstatSync(dir).isDirectory() || readText(path.join(dir, 'analysis-' + sha + '.md')) !== text ||
-      !exact(runs, ['1.prepared', '1.running', '1.exit', '1.json', '1.answers']) ||
-      !exact(answers, ['1.json', '1.appended'])) fail('ambiguous analysis check');
-  const prepared = json(path.join(runs, '1.prepared'));
-  const running = json(path.join(runs, '1.running'));
-  const raw = readText(path.join(runs, '1.json')), answer = JSON.parse(raw);
-  const saved = json(path.join(answers, '1.json')), mark = json(path.join(answers, '1.appended'));
-  const report = readText(analysis.slice(0, -3) + '.check.md');
-  const sections = AC.reportRuns(report);
-  if (prepared.analysis !== analysis || prepared.run !== 1 || !same(prepared.tasks, [key]) ||
-      !prepared.argv.includes('-C') || prepared.argv[prepared.argv.indexOf('-C') + 1] !== wt ||
-      !Number.isInteger(running.pid) || readText(path.join(runs, '1.exit')).trim() !== '0' ||
-      AC.invalid(answer, sha) || !same(answer.tasks, [key]) || answer.verdict !== 'ready' ||
-      !same(saved.answer, answer) || saved.sha256 !== hash(raw) || mark.sha256 !== saved.sha256 ||
-      mark.reportRun !== sections.length || sections.filter(x => x.sha === sha).length !== 1 ||
-      sections.at(-1)?.sha !== sha || sections.at(-1).textSha256 !== mark.textSha256 ||
-      sections.length > 2 || sections.slice(0, -1).some(x => !/^[a-f0-9]{64}$/.test(x.sha) ||
-        !same(x.tasks, [key]) || x.verdict !== 'changes-needed' ||
-        !AC.closedGaps(text, x.sha, Number(x.significantGaps))) ||
-      mark.textSha256 !== AC.runTextSha(AC.withHeader(answer.report, sha))) fail('analysis check is not ready');
-  if (sections.length === 2) {
-    const prior = sections[0];
-    const previous = path.join(config.sharedDir, 'analysis-checks', prior.sha);
-    const original = readText(path.join(previous, 'analysis-' + prior.sha + '.md'));
-    const journal = AC.journal(previous, prior.sha, 1);
-    const entry = journal.entries[0];
-    if (hash(original) !== prior.sha || !original.startsWith('Codex-return: ' + key + ' ' + run + ' ') ||
-        journal.entries.length !== 1 || journal.unreadable.length || entry.mark?.reportRun !== 1 ||
-        entry.mark.textSha256 !== prior.textSha256 ||
-        AC.runTextSha(AC.withHeader(entry.answer.report, prior.sha)) !== prior.textSha256)
-      fail('invalid prior analysis evidence');
-  }
+  const { report, records } = AC.closureEvidence(config.sharedDir, analysis, key, run, head, wt);
   const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
   if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
       candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||
       candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
-  return { analysis, sha, brief, count: r.count, counts: row.counts, check: hash(raw),
-    evidence: hash(JSON.stringify([prepared, running, saved, mark, report, fields.map(k => task[k]), files.map(readText)])) };
+  return { analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
+    evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
 }
 
 function approvalDigest(r, point) {
