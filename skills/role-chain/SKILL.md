@@ -29,6 +29,8 @@ coordinator verification from the coordinator skill before launching implementat
 task, HEAD and report digest. Pass the checked report as analysis so preconditions lead directly
 to programming. For a blocked review use the owner-approved inspect-analysis and approve-analysis
 route in the coordinator skill. Preserve the exact approved analysis path and prior counts.
+An analysis check with decisionRequired goes directly to the coordinator. Never start another
+check or a programmer to work around it. Follow Codex limits and closure in the coordinator skill.
 If a different restriction still requires analystFirst, stop and resolve it with the coordinator. Never use noAnalysis for new Codex work. Preserve approvals and counters.
 
 ## 2. Collect the tasks

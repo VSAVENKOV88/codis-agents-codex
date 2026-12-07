@@ -284,7 +284,21 @@ const resetLedger = () => fs.writeFileSync(ledger, JSON.stringify(blockedState))
 resetLedger();
 const baseBrief = fs.readFileSync(path.join(taskDir, 'BRIEF.md'), 'utf8');
 const doc = path.join(taskDir, 'analysis-' + run + '.md');
-const body = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\ncase matrix';
+const priorBody = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\nearlier analysis';
+const earlierSha = digestOf(priorBody);
+const earlierReport = '# Analysis check\nAnalysis-sha256: ' + earlierSha + '\nTasks: ' + inputs.key +
+  '\nVerdict: changes-needed\nSignificant gaps: 1\n\n## Closure\n';
+const historyFile = doc.slice(0, -3) + '.check.md';
+fs.writeFileSync(doc, priorBody);
+const priorPrep = AC.main(['prepare','--shared',config.sharedDir,'--analysis',doc,'--worktree',ticketTree,'--task',inputs.key,'--model','test']);
+assert.equal(priorPrep.code, 0, priorPrep.message);
+const priorPrefix = path.join(priorPrep.out.dir, 'runs', '1.');
+fs.writeFileSync(priorPrefix + 'running', JSON.stringify({ pid: process.pid }));
+fs.writeFileSync(priorPrefix + 'exit', '0');
+fs.writeFileSync(priorPrefix + 'json', JSON.stringify({ analysisSha256: earlierSha, tasks: [inputs.key],
+  verdict: 'changes-needed', significantGaps: 1, report: earlierReport }));
+assert.equal(AC.main(['collect','--shared',config.sharedDir,'--analysis',doc,'--run','1','--append']).code, 0);
+const body = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\ncase matrix\nClosure ' + earlierSha + ' G1: fixed see case matrix';
 fs.writeFileSync(doc, body);
 const checkedTask = () => ({ ...reused, codexFacts: {}, wt: ticketTree, analysis: doc, prior: stoppedReview.counts, restartOf: run, restartToken: proof });
 const checkGate = policy.open(dir, config, 'checked-successor', owner);
@@ -302,6 +316,13 @@ fs.writeFileSync(path.join(checkRoot, '1.exit'), '0\n');
 assert.notEqual(allow().status, 0);
 const collected = AC.main(['collect','--shared',config.sharedDir,'--analysis',doc,'--run','1','--append']);
 assert.equal(collected.code, 0, JSON.stringify(collected));
+const historyText = fs.readFileSync(historyFile, 'utf8');
+for (const bad of [historyText.replace(earlierSha, digestOf(body)), historyText.replace('gaps: 1', 'gaps: 2'),
+    historyText + earlierReport, historyText.slice(earlierReport.length)]) {
+  fs.writeFileSync(historyFile, bad);
+  assert.notEqual(allow().status, 0);
+}
+fs.writeFileSync(historyFile, historyText);
 const inspected = allow();
 assert.equal(inspected.status, 0, inspected.stderr);
 const acceptedHash = JSON.parse(inspected.stdout).digest;

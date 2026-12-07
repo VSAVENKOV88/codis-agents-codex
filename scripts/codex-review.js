@@ -320,8 +320,24 @@ function analysisPoint(r, config, candidate) {
       !Number.isInteger(running.pid) || readText(path.join(runs, '1.exit')).trim() !== '0' ||
       AC.invalid(answer, sha) || !same(answer.tasks, [key]) || answer.verdict !== 'ready' ||
       !same(saved.answer, answer) || saved.sha256 !== hash(raw) || mark.sha256 !== saved.sha256 ||
-      mark.reportRun !== 1 || sections.length !== 1 || sections[0].textSha256 !== mark.textSha256 ||
+      mark.reportRun !== sections.length || sections.filter(x => x.sha === sha).length !== 1 ||
+      sections.at(-1)?.sha !== sha || sections.at(-1).textSha256 !== mark.textSha256 ||
+      sections.length > 2 || sections.slice(0, -1).some(x => !/^[a-f0-9]{64}$/.test(x.sha) ||
+        !same(x.tasks, [key]) || x.verdict !== 'changes-needed' ||
+        !AC.closedGaps(text, x.sha, Number(x.significantGaps))) ||
       mark.textSha256 !== AC.runTextSha(AC.withHeader(answer.report, sha))) fail('analysis check is not ready');
+  if (sections.length === 2) {
+    const prior = sections[0];
+    const previous = path.join(config.sharedDir, 'analysis-checks', prior.sha);
+    const original = readText(path.join(previous, 'analysis-' + prior.sha + '.md'));
+    const journal = AC.journal(previous, prior.sha, 1);
+    const entry = journal.entries[0];
+    if (hash(original) !== prior.sha || !original.startsWith('Codex-return: ' + key + ' ' + run + ' ') ||
+        journal.entries.length !== 1 || journal.unreadable.length || entry.mark?.reportRun !== 1 ||
+        entry.mark.textSha256 !== prior.textSha256 ||
+        AC.runTextSha(AC.withHeader(entry.answer.report, prior.sha)) !== prior.textSha256)
+      fail('invalid prior analysis evidence');
+  }
   const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
   if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
       candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||

@@ -245,7 +245,7 @@ analysis-<run-id>.md beside BRIEF.md starting with the single line
 `Codex-return: <key> <run-id> <full-head> <sha256-of-exact-BRIEF.md>`. Freeze the brief first.
 Check that version and append the result using the analysis checker below. Require exactly one
 successful check for that version, ready with zero gaps, and close prior findings. Preserve all
-previous reports. For a new check after changes use a new version of the text.
+previous reports. Follow the bounded return procedure below.
 The owner verifies the source, task, inputs, check and digest before approving it once.
 
 ```sh
@@ -424,6 +424,28 @@ no network forecast at startup. Trust surviving an update with unchanged hooks/ 
 whole installed directory. The replacement is preflight refusal with the owner's recovery commands.
 
 ## Check the analysis
+
+### Codex limits and closure
+
+For an ordinary wave, do one independent check. Resolve each significant finding in Closure with its
+source, decision layer and evidence. Bundle unresolved owner choices once. A change to wording or a
+closed finding does not start another full review. Keep later-stage work in the acceptance plan.
+A concrete safety or correctness blocker still stops the affected stage.
+
+A blocked Codex-return has a stricter gate. Preserve its task key, stopped run, path and full report.
+After the first changes-needed, reconcile all G numbers in one pass and write one line per finding in
+the corrected analysis, outside code blocks, using the original analysis digest:
+
+    Closure <64 lowercase hex> G1: fixed <decision and evidence location>
+    Closure <64 lowercase hex> G2: out-of-scope <reason and tracked follow-up>
+
+Number from G1. Pending owner decisions are not closures. Prepare the revised version once. Its checker
+examines these dispositions and direct regressions. Require ready with zero gaps for owner approval.
+After a second rejection, stop and report decisionRequired immediately. No third pass, new task key,
+history deletion, alternate shared directory or automatic approval. Existing over-limit cases require
+owner disposition, e.g. a separate ordinary full-run approval after redesign. Preserve all counters.
+Infrastructure failures without a verdict are diagnosed separately. Collect before retrying.
+
 
 Before a task of a wave starts (product or plugin), its analysis is read by the analysis checker (rule "Waves"):
 
