@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.64 - 2026-12-07
+
+- Let the subscribed Codex chat watch an active run and surface stops while peers continue.
+- Allow up to two minutes for a watched single-task stop to receive a matching coordinator
+  report before sending a fallback notification. Record queue timing and suppression separately.
+- Require the coordinator to check pending stops and state the next decision on handoff.
+
 ## 0.4.63 - 2026-12-07
 
 - Forward host-only mutation case IDs from testers to the Codex coordinator.
