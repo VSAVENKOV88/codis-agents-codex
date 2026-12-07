@@ -297,10 +297,16 @@ function analysisPoint(r, config, candidate, head = r.head) {
   const row = done.results.find(x => x.task === key);
   const task = req.args.tasks.find(x => x.key === key);
   const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
+  // Старые запуски не ставили decisionRequired при повторном mechanism.
+  const legacyMechanism = row?.decisionRequired === undefined && row?.counts?.mechanism === true &&
+    typeof row.mechanism === 'string' && row.mechanism.trim() && !row.infrastructureStage && !row.signal &&
+    !row.leftovers?.length && !r.continuation && row.why === row.fail && typeof row.why === 'string' &&
+    /^programmer [1-9][0-9]*m?: status mechanism again after the analyst's pass( made in an earlier run \(prior\.mechanism\))? - the coordinator decides on the mechanism: $/.test(
+      row.why.slice(0, -row.mechanism.length)) && row.why.endsWith(row.mechanism);
   if (req.host !== 'codex' || req.profile !== profile(true) || done.exitCode !== 3 ||
       done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
       !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== r.head ||
-      (!advanced && !row.decisionRequired) || !row.counts || task.branch !== r.branch ||
+      (!advanced && !row.decisionRequired && !legacyMechanism) || !row.counts || task.branch !== r.branch ||
       fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
   let advance;
   if (advanced) {
@@ -335,7 +341,7 @@ function analysisPoint(r, config, candidate, head = r.head) {
       candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
-  return { ...(advance ? { advance } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
+  return { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
     evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
 }
 

@@ -132,7 +132,7 @@ const MOC = /^First answer "mechanism or cells\?"/;
   ok('M2. logged: status mechanism - analyst', x.logs.some((m) => /status mechanism[^\n]*analyst/.test(m)), x.logs.join(' | '));
   x = await run({ pre: [PRE], prog: [MECH, MECH], analyst: [AN] });
   ok('M2. a second mechanism after the pass -> stopped for the coordinator, no tester',
-    x.r.status === 'stopped' && x.trace === 'pre>prog>analyst>prog' && /mechanism/.test(x.r.why) && /coordinator/.test(x.r.why), x.trace + ' ' + JSON.stringify(x.r));
+    x.r.status === 'stopped' && x.r.decisionRequired === true && x.trace === 'pre>prog>analyst>prog' && /mechanism/.test(x.r.why) && /coordinator/.test(x.r.why), x.trace + ' ' + JSON.stringify(x.r));
   x = await run({ pre: [PRE], prog: [MECH], analyst: [Object.assign({}, AN, { questions: ['❓ owner: the probe flickers - accept?'] })] });
   ok('M2. the pass with a question (layer 3) -> stopped with the question, no second programmer',
     x.r.status === 'stopped' && x.trace === 'pre>prog>analyst' && JSON.stringify(x.r.questions || []).includes('flickers'), x.trace + ' ' + JSON.stringify(x.r));

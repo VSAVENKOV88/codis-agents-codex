@@ -316,6 +316,25 @@ for (const bad of [historyText.replace(earlierSha, digestOf(body)), historyText.
   assert.notEqual(allow().status, 0);
 }
 fs.writeFileSync(historyFile, historyText);
+{
+  const saveLegacy = row => {
+    save('results', { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [row] });
+    save('tasks/' + inputs.key, { state: 'ended', result: row });
+  };
+  const why = "programmer 1: status mechanism again after the analyst's pass made in an earlier run (prior.mechanism) - the coordinator decides on the mechanism: protocol";
+  const old = { ...stoppedReview, why, fail: why, mechanism: 'protocol' };
+  delete old.decisionRequired;
+  saveLegacy(old);
+  const legacy = allow();
+  assert.equal(legacy.status, 0, legacy.stderr);
+  for (const patch of [{ mechanism: '' }, { fail: 'other' }, { counts: { ...old.counts, mechanism: false } },
+      { decisionRequired: false }, { infrastructureStage: 'tester' }, { why: 'other', fail: 'other' }]) {
+    saveLegacy({ ...old, ...patch });
+    assert.notEqual(allow().status, 0);
+  }
+  saveLegacy(stoppedReview);
+  assert.notEqual(adminTest('approve-analysis', JSON.parse(legacy.stdout).digest).status, 0);
+}
 const inspected = allow();
 assert.equal(inspected.status, 0, inspected.stderr);
 const acceptedHash = JSON.parse(inspected.stdout).digest;

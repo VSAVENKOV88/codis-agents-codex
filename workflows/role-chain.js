@@ -1004,7 +1004,7 @@ async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
 async function progMech(t, st, task, n, fix) {
   const p = await prog(t, task, n, fix, st)
   if (!p || p.status !== 'mechanism') return { p }
-  const again = (q, r) => ({ fail: `programmer ${q}: status mechanism again after the analyst's pass${st.mechanism === PRIOR_MECH ? ' made in an earlier run (prior.mechanism)' : ''} - the coordinator decides on the mechanism: ${r.summary || '?'}`, questions: r.questions || [], mechanism: r.summary || '' })
+  const again = (q, r) => ({ decisionRequired: true, fail: `programmer ${q}: status mechanism again after the analyst's pass${st.mechanism === PRIOR_MECH ? ' made in an earlier run (prior.mechanism)' : ''} - the coordinator decides on the mechanism: ${r.summary || '?'}`, questions: r.questions || [], mechanism: r.summary || '' })
   if (st.mechanism) return again(n, p)
   st.mechanism = String(n)
   log(`${t.title}: programmer ${n} - status mechanism - analyst`)
