@@ -91,8 +91,20 @@ function evidence(runs, runId, key) {
   const held = registration(dir, runId, key);
   let req;
   try { req = jsonIfPresent(path.join(dir, 'request.json')); }
-  catch (e) { if (held) throw e; return null; }
-  if (!held && !(Array.isArray(req?.args?.tasks) && req.args.tasks.some(t => t?.key === key))) return null;
+  catch (e) { if (held) throw e; }
+  if (!held && !(Array.isArray(req?.args?.tasks) && req.args.tasks.some(t => t?.key === key))) {
+    // A damaged request cannot erase independent evidence of this key. Ignore unrelated broken runs.
+    const read = name => {
+      try { return jsonIfPresent(path.join(dir, name)); } catch { return null; }
+    };
+    const saved = read('results.json');
+    if (Object.hasOwn(saved?.admission?.tasks || {}, key)
+        || (Array.isArray(saved?.results) && saved.results.some(row => row?.task === key))
+        || Object.hasOwn(read('start-reply.json')?.tasks || {}, key)) {
+      throw new Error('invalid request for ' + runId + '/' + key);
+    }
+    return null;
+  }
   const done = jsonIfPresent(path.join(dir, 'results.json'));
   const map = done && req && admission(dir, runId, req, done);
   if (map?.tasks[key] === 'refused') return null;

@@ -100,6 +100,14 @@ for (const reverse of [false, true]) {
     fs.unlinkSync(missingFile);
     assert.equal(command('find-task', 'beta').status, 4);
     assert.throws(() => predecessors(runs, 'later', 'beta'), /missing registration/);
+    const requestFile = path.join(original.runDir, 'request.json');
+    const oldBytes = read(requestFile);
+    for (const broken of ['{', JSON.stringify({ args: { tasks: [{ key: 'alpha' }] } })]) {
+      fs.writeFileSync(requestFile, broken);
+      assert.throws(() => predecessors(runs, 'later', 'beta'), /invalid request/);
+      assert.ok(result(command('find-task', 'beta'), 4).diagnostics.some(d => d.runId === original.runId));
+    }
+    fs.writeFileSync(requestFile, oldBytes);
     fs.writeFileSync(missingFile, savedBeta);
     const candidates = command('status', 'beta');
     assert.equal(candidates.status, 64);
