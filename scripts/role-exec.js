@@ -724,6 +724,10 @@ function createAgent(cfg) {
           fin = { outcome: 'not-registered', error: `the launch could not be registered, the launcher was not run: ${e.message}` };
         }
       }
+      // The conductor's handoff check must run after the hook check and channel setup, immediately before launch.
+      if (!fin && opts && opts.verifyHandoff) {
+        try { opts.verifyHandoff(); } catch (e) { fin = { outcome: 'refused', error: e.message }; }
+      }
       if (!fin) {
         try { res = await launch(plan); fin = settle(plan, res); } catch (e) { fin = { outcome: 'crashed', error: `the launcher threw: ${e.message}` }; }
       }

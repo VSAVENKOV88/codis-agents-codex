@@ -37,8 +37,8 @@ const S = (() => {
     let i = m.index + m[0].length - 1, d = 0;
     for (; i < SRC.length; i++) { if (SRC[i] === '{') d++; else if (SRC[i] === '}' && !--d) break; }
     vm.runInContext(SRC.slice(m.index, i + 1).replace(/^const /, 'var ') + ';', ctx);
-    // the env step and the check of a full run log are the conductor's alone (exec): they never reach agent()
-    if (m[1] !== 'ENV_SCHEMA' && m[1] !== 'COPY_SCHEMA') names.push(m[1]);
+    // the env step, quick checks and the check of a full run log are the conductor's alone (exec): they never reach agent()
+    if (!['ENV_SCHEMA', 'COPY_SCHEMA', 'QUICK_SCHEMA'].includes(m[1])) names.push(m[1]);
   }
   const out = {};
   for (const n of names) out[n] = JSON.parse(JSON.stringify(ctx[n]));

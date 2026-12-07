@@ -19,6 +19,16 @@ const lockDir = (sharedDir) => path.join(sharedDir, 'train', 'lock');
 const ownerFile = (lock) => path.join(lock, 'owner.json');
 const readJ = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const alive = (pid) => { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+// The start of a process (ms), as now - etime: etime is [[dd-]hh:]mm:ss whatever the locale; null when ps cannot say.
+function procStart(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const r = spawnSync('ps', ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf8', env: Object.assign({}, process.env, { LC_ALL: 'C' }) });
+  const m = /^\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/.exec(r.stdout || '');
+  if (r.status !== 0 || !m) return null;
+  const sec = ((+(m[1] || 0) * 24 + +(m[2] || 0)) * 60 + +m[3]) * 60 + +m[4];
+  return Date.now() - sec * 1000;
+}
+const START_SLACK_MS = 2000;
 // The process group of a pid (ps -o pgid=; node has no getpgid), or 0.
 const pgidOf = (pid) => { const r = spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }); const n = Number((r.stdout || '').trim()); return Number.isInteger(n) && n > 1 ? n : 0; };
 // The reader's own group, asked once and only when needed (the hook runs on every Bash call).
@@ -38,4 +48,4 @@ function arcHolder(sharedDir) {
   return o && typeof o.base === 'string' && o.base && holderAlive(o, lockDir(sharedDir)) ? o : null;
 }
 
-module.exports = { lockDir, ownerFile, alive, pgidOf, ownPgid, groupAlive, notedGroups, holderAlive, arcHolder };
+module.exports = { lockDir, ownerFile, alive, procStart, START_SLACK_MS, pgidOf, ownPgid, groupAlive, notedGroups, holderAlive, arcHolder };

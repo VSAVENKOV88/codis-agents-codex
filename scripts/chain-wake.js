@@ -59,6 +59,11 @@ function launch(dir, exitCode) {
     child.unref();
   } catch { /* queue delivery must not change the conductor's exit */ }
 }
+function queue(target, message, cwd, stderr) {
+  return spawn(target.bin, ['queue', '--thread', target.thread, '--message', message], {
+    cwd, env: { ...childEnv(process.env), CODEX_HOME: target.codexHome }, stdio: ['ignore', 'ignore', stderr],
+  });
+}
 async function send(dir, exitCode) {
   const target = CJ.readJsonSafe(targetFile(dir));
   if (!target || target.error) return;
@@ -74,9 +79,7 @@ async function send(dir, exitCode) {
     const state = result ? 'finished' : 'results.json missing';
     const code = result && Number.isInteger(result.exitCode) ? result.exitCode : exitCode;
     const message = `codis-agents: run ${path.basename(dir)} ended (${state}, exit ${code}). Read: node ${path.join(__dirname, 'chain-run.js')} status ${path.basename(dir)}`;
-    const child = spawn(target.bin, ['queue', '--thread', target.thread, '--message', message], {
-      cwd: dir, env: { ...childEnv(process.env), CODEX_HOME: target.codexHome }, stdio: ['ignore', 'ignore', 'pipe'],
-    });
+    const child = queue(target, message, dir, 'pipe');
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
     if (child.pid) { rec.queuePid = child.pid; CJ.writeAtomic(file, rec); }
@@ -87,4 +90,4 @@ async function send(dir, exitCode) {
     CJ.writeAtomic(file, { ...rec, ...outcome, stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { childEnv, capture, attach, view, launch, send };
+module.exports = { childEnv, capture, attach, view, launch, send, queue };

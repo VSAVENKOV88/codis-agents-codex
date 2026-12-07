@@ -113,10 +113,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { randomUUID } = require('crypto');
 const TG = require('./trusted-git');
 const C = require('./config');
 const GR = require('./guards-result');
 const TL = require('./train-lock');
+const TW = require('./train-wake');
 
 const H = __dirname;
 const STALE_MS = 60000;
@@ -140,20 +142,19 @@ const writeAtomic = (f, data) => {
 };
 // The liveness of a holder - pid, child, process group (coordinator's decision for c3) - is one rule with the session
 // hook's: scripts/train-lock.js.
-const { alive, holderAlive } = TL;
+const { alive, holderAlive, procStart, START_SLACK_MS } = TL;
 const OWN_PGID = TL.ownPgid();
 const ageMs = (f) => { try { return Date.now() - fs.statSync(f).mtimeMs; } catch { return 0; } };
 const sleep = (ms) => new Promise((z) => setTimeout(z, ms));
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
 const { freshness, freshnessText } = require('./stand');
-const { createHash } = require('crypto');
+const { hash } = TW;
 // Observations are scoped to the pinned project and explicit target, never inferred from train history.
 // A notification claims its snapshot once; observing fresh rearms that target after a manual rebuild.
-function observeStand(P, target, notify = false) {
+function observeStand(P, target, notify = false, onFailure = () => {}) {
   const stand = freshness(P.c, { target, env: P.env });
   if (!stand) return null;
-  const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const scope = hash([P.c.configPath, P.c.stand.project, target || null]);
   const prefix = `stand-notified-${scope}-`;
   const key = hash([stand.targetSha, stand.imageBase, stand.state, stand.files]);
@@ -170,12 +171,13 @@ function observeStand(P, target, notify = false) {
     // Failure to save a diagnostic must not change the code verdict or silently lose a stale notification.
     console.error(`stand notification state unavailable: ${e.code || 'write failed'}`);
     event = notify && stand.state === 'stale';
+    if (event) onFailure();
   }
   return { ...stand, event };
 }
 
-function project() {
-  const file = C.find();
+function project(configPath) {
+  const file = configPath ? path.resolve(configPath) : C.find();
   if (!file) die(78, 'no project config (.claude/codis-agents.json) found');
   const r = C.load(file);
   if (!r.config || r.errors.length) die(78, `project config ${file}: ${r.errors.join('; ')}`);
@@ -200,16 +202,6 @@ const resultFile = (P, task, head) => path.join(P.RES, `${task}-${head}.json`);
 // ---- the waiters (p-verdict-orphan-a) ----
 const WAITER = /^(.+)-([0-9a-f]{40}|[0-9a-f]{64})-(\d+)\.json$/;
 const RESULT = /^(.+)-([0-9a-f]{40}|[0-9a-f]{64})\.json$/;
-// The start of a process (ms), as now - etime: etime is [[dd-]hh:]mm:ss whatever the locale; null when ps cannot say.
-function procStart(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
-  const r = spawnSync('ps', ['-o', 'etime=', '-p', String(pid)], { encoding: 'utf8', env: Object.assign({}, process.env, { LC_ALL: 'C' }) });
-  const m = /^\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/.exec(r.stdout || '');
-  if (r.status !== 0 || !m) return null;
-  const sec = ((+(m[1] || 0) * 24 + +(m[2] || 0)) * 60 + +m[3]) * 60 + +m[4];
-  return Date.now() - sec * 1000;
-}
-const START_SLACK_MS = 2000;
 function waiterLive(w) {
   if (!w || w.state !== 'waiting' || !alive(w.pid)) return false;
   if (typeof w.procStart !== 'number') return true;
@@ -266,32 +258,127 @@ function superseded(P, task, head, r) {
   return names.some((n) => { const m = RESULT.exec(n); return m && m[1] === task && m[2] !== head && later(readJ(path.join(P.RES, n))); });
 }
 // ---- the detached watches (watch --detach) ----
-// One record per detached watch, <sharedDir>/train/watches/<pid>.json {pid, procStart, log, at}. The coordinator on
-// Codex runs in a sandbox that cannot see a process outside it (kill -0 and ps answer "Operation not permitted"), so
-// status, run under its own rule, tells what became of each watch: alive (pid alive and its start within 2 s of
-// procStart), ended (the last line of its log is the JSON of its event, {orphans} or {halt}), or gone without an event.
+// Subscribed watches keep their own registration and log after exit. Numeric records remain readable for older launches.
+const WATCH_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const watchLog = (P, id) => path.join(P.LOGS, `watch-${id}.log`);
 function detachedWatches(P) {
   let names = [];
-  try { names = fs.readdirSync(P.WATCH).filter((n) => /^\d+\.json$/.test(n)); } catch { /* none yet */ }
+  try {
+    names = fs.readdirSync(P.WATCH).filter(n => n.endsWith('.json') &&
+      (/^\d+\.json$/.test(n) || WATCH_ID.test(n.slice(0, -5))));
+  } catch { /* none yet */ }
   const list = [];
   for (const n of names) {
     const w = readJ(path.join(P.WATCH, n));
     if (!w || !Number.isInteger(w.pid) || w.pid <= 1) continue;
     let event = null;
     try { event = JSON.parse(fs.readFileSync(w.log, 'utf8').trim().split('\n').pop()); } catch { /* no event line */ }
-    const state = waiterLive(Object.assign({}, w, { state: 'waiting' })) ? 'alive' : event && (event.orphans || event.halt || event.stand) ? 'ended' : 'gone';
+    const ended = event && (event.orphans || event.halt || event.stand);
+    const state = w.notification
+      ? ended ? 'ended' : TW.instanceState(w)
+      : waiterLive({ ...w, state: 'waiting' }) ? 'alive' : ended ? 'ended' : 'gone';
     list.push(Object.assign(w, { file: path.join(P.WATCH, n), state, event: state === 'ended' ? event : null }));
   }
   return list;
 }
 function watchLine(w) {
   if (w.state === 'alive') return `detached watch pid ${w.pid} alive, log ${w.log}`;
-  if (w.state === 'gone') return `detached watch pid ${w.pid} gone without an event, log ${w.log}: start it again with train.js watch --detach`;
+  if (w.state === 'uncertain') return `detached watch pid ${w.pid} uncertain, log ${w.log}: check status manually`;
+  if (w.state === 'gone') return `detached watch pid ${w.pid} gone without an event, log ${w.log}: start it again with train.js watch --detach${w.notification ? ' --notify' : ''}`;
   const e = w.event;
   const what = e.stand ? freshnessText(e.stand) : e.orphans ? `orphans ${e.orphans.map((o) => `${o.task} ${o.head}`).join(', ')}`
     : `halt ${e.halt.reason || '-'}, entries without a waiter ${(e.entriesWithoutWaiter || []).map((x) => `${x.task} ${x.head}`).join(', ') || '-'}`;
   return `detached watch pid ${w.pid} ended: ${what}, log ${w.log}`;
 }
+const watchSnapshot = P => ({ orphans: orphans(P).map(TW.orphanKey), halt: TW.haltKey(readJ(P.HALT)) });
+
+function pendingWatch(P, owner) {
+  const child = owner?.watchTransfer;
+  return child && !readJ(path.join(P.WATCH, `${child.instance}.json`)) && TW.instanceState(child) !== 'gone';
+}
+
+async function detachWatch(P, a, args, notify) {
+  // The target reservation spans publication and acknowledgement without taking the dispatcher's lock.
+  const start = { ...P, LOCK: path.join(P.D, 'watch-start-' + hash(a.target || null)), processOnly: true };
+  let acquired, log, transfer;
+  try {
+    acquired = lockTake(start).ok;
+    if (!acquired) {
+      out({ running: false, ...(notify ? { notification: 'starting' } : {}), reason: 'watch startup in progress; retry' });
+      return 0;
+    }
+    for (const name of fs.readdirSync(P.D)) {
+      if (name.startsWith(path.basename(start.LOCK) + '.dead-')) fs.rmSync(path.join(P.D, name), { recursive: true, force: true });
+    }
+    const ws = detachedWatches(P);
+    const live = ws.find(w => w.state === 'alive' && (w.target || null) === (a.target || null));
+    const uncertain = ws.find(w => w.state === 'uncertain' && (w.target || null) === (a.target || null));
+    if (uncertain) {
+      out({ pid: uncertain.pid, log: uncertain.log, running: false, notification: 'uncertain',
+        reason: 'watch instance could not be verified; check status manually' });
+      return 0;
+    }
+    const recipient = notify ? TW.capture(process.env) : null;
+    if (live) {
+      out({ pid: live.pid, log: live.log, running: true, ...(notify ? TW.reuse(live, recipient) : {}) });
+      return 0;
+    }
+    for (const w of ws) {
+      if (w.state !== 'alive' && !w.notification) fs.rmSync(w.file, { force: true });
+    }
+    fs.mkdirSync(P.LOGS, { recursive: true });
+    fs.mkdirSync(P.WATCH, { recursive: true });
+    const id = notify ? randomUUID() : null;
+    log = watchLog(P, id || `${new Date().toISOString().replace(/[-:.]/g, '')}-${process.pid}`);
+    const target = a.target || null;
+    const subscription = notify ? { id, log, recipient, snapshot: watchSnapshot(P), config: P.c.configPath, target } : null;
+    const fd = fs.openSync(log, 'a');
+    let child;
+    try {
+      const env = { ...P.env };
+      delete env.CODIS_TRAIN_WATCH_START;
+      if (subscription) env.CODIS_TRAIN_WATCH_START = '1';
+      child = spawn(process.execPath, [__filename, 'watch', ...(id ? [TW.instanceArg(id)] : []), ...args], { detached: true,
+        stdio: subscription ? ['ignore', fd, fd, 'ipc'] : ['ignore', fd, fd], env });
+    } finally { fs.closeSync(fd); }
+    child.on('error', () => {});
+    child.unref();
+    if (!child.pid) throw new Error('could not start detached watch');
+    if (subscription) {
+      await TW.handoff(child, subscription, () => {
+        // Reserve the authorized child through publication, even if the starter exits first.
+        const watchTransfer = { pid: child.pid, instance: id };
+        setOwner(start, { watchTransfer });
+        transfer = { watchTransfer };
+      });
+    } else {
+      const record = { pid: child.pid, procStart: procStart(child.pid), log, target, at: new Date().toISOString() };
+      writeAtomic(path.join(P.WATCH, `${child.pid}.json`), record);
+    }
+    out({ pid: child.pid, log, ...(notify ? TW.registration(recipient, false) : {}) });
+    return 0;
+  } catch (e) {
+    if (!notify) throw e;
+    out({ log, notification: 'failed', reason: `watch registration failed (${e.code || e.message}); check status before retrying` });
+    return 70;
+  } finally { if (acquired && !pendingWatch(start, transfer)) lockRelease(start); }
+}
+
+async function registerSubscription(P, target, instance) {
+  const request = await TW.receive();
+  if (typeof request?.id !== 'string' || !WATCH_ID.test(request.id) || instance !== TW.instanceArg(request.id) || request.config !== P.c.configPath ||
+      request.target !== target || request.log !== watchLog(P, request.id) || !TW.validSubscription(request) ||
+      !process.connected) return null;
+  const { id, config, log, recipient } = request;
+  const record = { id, instance: id, config, log, target, pid: process.pid,
+    at: new Date().toISOString(), ...TW.registration(recipient) };
+  // Only the child authorized for this UUID can publish and begin observing.
+  if (!await TW.authorized(id)) return null;
+  writeAtomic(path.join(P.WATCH, `${id}.json`), record);
+  await TW.acknowledge(id);
+  return request;
+}
+
 // The verdicts without an addressee: [{task, head, result, r}].
 function orphans(P) {
   const all = waiters(P), seen = new Set(), list = [];
@@ -351,16 +438,30 @@ const ownerFile = (P) => TL.ownerFile(P.LOCK);
 // the command of this process: a lock taken by watch says so (by: 'watch'), since a train it drives dies with it
 let CMD = '';
 function setOwner(P, extra) {
-  const o = Object.assign(readJ(ownerFile(P)) || Object.assign({ pid: process.pid, host: os.hostname(), since: new Date().toISOString() }, OWN_PGID ? { pgid: OWN_PGID } : {}), extra);
+  const o = Object.assign(readJ(ownerFile(P)) || Object.assign({ pid: process.pid, host: os.hostname(), since: new Date().toISOString() }, OWN_PGID && !P.processOnly ? { pgid: OWN_PGID } : {}), extra);
   writeAtomic(ownerFile(P), o);
 }
 function lockTake(P) {
   fs.mkdirSync(P.D, { recursive: true });
+  const live = o => P.processOnly ? (waiterLive({ ...o, state: 'waiting' }) || pendingWatch(P, o)) : holderAlive(o, P.LOCK);
   const brk = `${P.LOCK}.break`, brkOwner = path.join(brk, 'owner.json');
   for (let i = 0; i < 3; i++) {
-    try { fs.mkdirSync(P.LOCK); setOwner(P, CMD === 'watch' ? { by: 'watch' } : {}); return { ok: true }; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    let created = false;
+    try {
+      fs.mkdirSync(P.LOCK);
+      created = true;
+    } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    if (created) {
+      try {
+        setOwner(P, P.processOnly ? { procStart: procStart(process.pid) } : CMD === 'watch' ? { by: 'watch' } : {});
+      } catch (e) {
+        if (P.processOnly) fs.rmSync(P.LOCK, { recursive: true, force: true });
+        throw e;
+      }
+      return { ok: true };
+    }
     const o = readJ(ownerFile(P));
-    if (holderAlive(o, P.LOCK)) return { busy: o };
+    if (live(o)) return { busy: o };
     if (!o && ageMs(P.LOCK) < STALE_MS) return { busy: { pid: null, note: 'a lock without its owner file yet' } };
     try { fs.mkdirSync(brk); } catch (e) {
       if (e.code !== 'EEXIST') throw e;
@@ -372,7 +473,7 @@ function lockTake(P) {
     try {
       writeAtomic(brkOwner, { pid: process.pid, since: new Date().toISOString() });
       const o2 = readJ(ownerFile(P));
-      const sameDead = o2 ? (o && o2.pid === o.pid && !holderAlive(o2, P.LOCK)) : (!o && ageMs(P.LOCK) >= STALE_MS);
+      const sameDead = o2 ? (o && o2.pid === o.pid && !live(o2)) : (!o && ageMs(P.LOCK) >= STALE_MS);
       if (sameDead) {
         // a rename, not the removal of the dead train's worktree: that worktree (a cloned corpus) is removed by reapDead
         // under the breaker's own lock, so the break lock is held for milliseconds and nobody can break again meanwhile
@@ -838,32 +939,23 @@ async function awaitEntry(P, task, head, poll) {
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   CMD = cmd;
-  const USAGE = 'usage: train.js enqueue --task <t> --branch <b> --head <sha> --base <arc> [--dir <folder>] | ride (the same) | run | await --task <t> --head <sha> [--poll <s>] | status [--target <ref-or-sha>] | resume | ack --task <t> --head <sha> | watch [--detach] [--poll <s>] [--target <ref-or-sha>]';
+  const USAGE = 'usage: train.js enqueue --task <t> --branch <b> --head <sha> --base <arc> [--dir <folder>] | ride (the same) | run | await --task <t> --head <sha> [--poll <s>] | status [--config <file>] [--target <ref-or-sha>] | resume [--config <file>] | ack --task <t> --head <sha> | watch [--detach [--notify]] [--config <file>] [--poll <s>] [--target <ref-or-sha>]';
   if (!['enqueue', 'ride', 'run', 'await', 'status', 'resume', 'ack', 'watch'].includes(cmd)) die(64, USAGE);
   const detach = cmd === 'watch' && rest.includes('--detach');
+  const notify = detach && rest.includes('--notify');
+  if (!notify && rest.includes('--notify')) die(64, USAGE);
   // args() takes the word after every option as its value, so a flag without a value would eat the next option
   // (--requires-isolation --task x): the flag a caller of an older plugin may still pass is refused by name, anywhere
   // in argv, before the queue and before any result.
   if (rest.includes('--requires-isolation')) die(64, `unknown option --requires-isolation (a branch rides the same way whichever host its roles ran on)\n${USAGE}`);
-  const list = detach ? rest.filter((x) => x !== '--detach') : rest;
-  const a = args(list);
-  const P = project();
-  if (detach) {
-    // One detached watch per explicit target: reusing a watch must not silently substitute another target.
-    const ws = detachedWatches(P), live = ws.find((w) => w.state === 'alive' && (w.target || null) === (a.target || null));
-    if (live) { out({ pid: live.pid, log: live.log, running: true }); return 0; }
-    for (const w of ws) if (w.state !== 'alive') fs.rmSync(w.file, { force: true });
-    fs.mkdirSync(P.LOGS, { recursive: true });
-    fs.mkdirSync(P.WATCH, { recursive: true });
-    const log = path.join(P.LOGS, `watch-${new Date().toISOString().replace(/[-:.]/g, '')}-${process.pid}.log`);
-    const fd = fs.openSync(log, 'a');
-    const child = spawn(process.execPath, [__filename, 'watch', ...list], { detached: true, stdio: ['ignore', fd, fd], env: process.env });
-    fs.closeSync(fd);
-    child.unref();
-    writeAtomic(path.join(P.WATCH, `${child.pid}.json`), { pid: child.pid, procStart: procStart(child.pid), log, target: a.target || null, at: new Date().toISOString() });
-    out({ pid: child.pid, log });
-    return 0;
-  }
+  const list = detach ? rest.filter(x => x !== '--detach' && x !== '--notify') : rest;
+  const started = process.env.CODIS_TRAIN_WATCH_START === '1' && cmd === 'watch' && !detach;
+  delete process.env.CODIS_TRAIN_WATCH_START;
+  const a = args(started ? list.slice(1) : list);
+  const P = project(['watch', 'status', 'resume'].includes(cmd) ? a.config : null);
+  if (detach) return detachWatch(P, a, list, notify);
+  const subscription = started ? await registerSubscription(P, a.target || null, list[0]) : null;
+  if (started && !subscription) return 70;
   const poll = 1000 * (Number(a.poll || process.env.CODIS_TRAIN_POLL) || 10);
   if (cmd === 'enqueue') { out(enqueue(P, a, USAGE)); return 0; }
   if (cmd === 'ride') {
@@ -914,7 +1006,10 @@ async function main() {
       const note = !s.files ? '' : s.live.length ? ` - waiter pid ${s.live.join(', ')} alive` : ' - no live waiter: its verdict comes without an addressee';
       console.log(`  ${e.task} ${e.branch} ${e.head} -> ${e.base} (since ${e.enqueuedAt})${note}`);
     }
-    for (const w of detachedWatches(P)) console.log(watchLine(w));
+    for (const w of detachedWatches(P)) {
+      console.log(watchLine(w));
+      if (w.notification) console.log(TW.status(w));
+    }
     const os_ = orphans(P);
     if (os_.length) {
       console.log(`verdicts without an addressee: ${os_.length} (no live ride took them: relaunch the task alone - its ride takes the ready verdict - or take it by hand with train.js ack --task <t> --head <sha>)`);
@@ -946,18 +1041,32 @@ async function main() {
   if (cmd === 'watch') {
     // the coordinator's background wait: no waiter file, takes nothing; ends on a new orphan or on a new halt that
     // leaves an entry without a live waiter, or a new stale snapshot of the explicit stand target
-    const key = (o) => `${o.task} ${o.head}`;
-    const before = new Set(orphans(P).map(key));
-    const h0 = readJ(P.HALT), at0 = h0 ? h0.at : null;
+    const key = subscription ? TW.orphanKey : o => `${o.task} ${o.head}`;
+    const haltKey = subscription ? TW.haltKey : h => h ? h.at : null;
+    const baseline = subscription ? subscription.snapshot : { orphans: orphans(P).map(key), halt: haltKey(readJ(P.HALT)) };
+    const before = new Set(baseline.orphans);
+    const end = (event, eligibleKeys, standClaimFailed) => {
+      // The event remains the final log line even if the independent queue sender fails.
+      out(event);
+      if (subscription?.recipient.bin) {
+        TW.deliver(P.D, subscription, P.c.configPath, a.target, eligibleKeys?.(), standClaimFailed);
+      }
+      return 0;
+    };
     for (;;) {
-      const stand = observeStand(P, a.target, true);
-      if (stand && stand.event) { out({ stand }); return 0; }
-      const fresh = orphans(P).filter((o) => !before.has(key(o)));
-      if (fresh.length) { out({ orphans: fresh.map(orphanView) }); return 0; }
+      let standClaimFailed = false;
+      const stand = observeStand(P, a.target, true, () => { standClaimFailed = true; });
+      if (stand && stand.event) return end({ stand }, null, standClaimFailed);
+      const fresh = orphans(P).filter(o => !before.has(key(o)));
+      if (fresh.length) return end({ orphans: fresh.map(orphanView) }, () => {
+        const seen = new Set(fresh.map(key));
+        return orphans(P).map(key).filter(k => seen.has(k));
+      });
       const h = readJ(P.HALT);
-      if (h && h.at !== at0) {
+      if (h && haltKey(h) !== baseline.halt) {
         const lost = entriesWithoutWaiter(P, h.at);
-        if (lost.length) { out({ halt: h, entriesWithoutWaiter: lost }); return 0; }
+        if (lost.length) return end({ halt: h, entriesWithoutWaiter: lost }, () =>
+          haltKey(readJ(P.HALT)) === haltKey(h) && entriesWithoutWaiter(P, h.at).length ? [haltKey(h)] : []);
       }
       const d = await dispatch(P);
       if (!d.departed) await sleep(poll);

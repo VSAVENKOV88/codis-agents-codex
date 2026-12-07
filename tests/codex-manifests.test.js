@@ -12,25 +12,25 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { ok, done } = require('./lib');
 
+if (process.argv[2] === '--commit') {
+  const { commitChecks } = require('../scripts/plugin-commit-checks');
+  if (process.argv.length !== 4) throw Error('usage: codex-manifests.test.js --commit <full SHA>');
+  const [{ failures }] = commitChecks(process.cwd(), process.argv[3], ['tests/codex-manifests.test.js']);
+  if (!failures.length) ok('commit codex-manifests checks', true);
+  for (const failure of failures) ok(failure, false);
+  done();
+}
+
 const ROOT = path.join(__dirname, '..');
-const FORBIDDEN = ['.codex-plugin', 'plugin.json', '.agents/plugins/marketplace.json', '.agents/plugins/api_marketplace.json'];
 const files = execFileSync('git', ['-C', ROOT, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8' })
   .split('\0').filter(Boolean);
-for (const f of FORBIDDEN) {
-  const tracked = files.filter((x) => x === f || x.startsWith(f + '/'));
-  ok(`P4 no ${f} in the repository`, !fs.existsSync(path.join(ROOT, f)) && !tracked.length, tracked.join(', ') || f);
-}
-ok('P4 the one manifest pair is .claude-plugin/', fs.existsSync(path.join(ROOT, '.claude-plugin', 'plugin.json')) && fs.existsSync(path.join(ROOT, '.claude-plugin', 'marketplace.json')));
-
-const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
-const section = (h) => { const m = readme.match(new RegExp(`^## ${h}\\s*$[\\s\\S]*?(?=^## )`, 'm')); return m ? m[0] : ''; };
-const install = section('Install');
-ok('D-1 README Install has a Codex CLI part with CODEX_HOME, /hooks, the check and the update', /codex plugin marketplace add/.test(install)
-  && /codex plugin add codis-agents@codis-agents/.test(install) && /CODEX_HOME=/.test(install) && /\/hooks/.test(install)
-  && /scripts\/codex-hooks-check\.js --codex-home/.test(install) && /marketplace upgrade/.test(install), install.slice(0, 200));
-ok('D-1 README "What is inside" lists scripts/codex-hooks-check.js', /\| `scripts\/codex-hooks-check\.js` \|/.test(section('What is inside')));
-const scripts = fs.readdirSync(path.join(ROOT, 'scripts')).filter((f) => fs.statSync(path.join(ROOT, 'scripts', f)).isFile()).length;
-const tests = fs.readdirSync(path.join(ROOT, 'tests')).filter((f) => /\.test\.(js|sh)$/.test(f)).length;
-const inside = section("What's inside");
-ok(`D-1 README "What's inside" counts ${scripts} scripts and ${tests} test files`, inside.includes(`${scripts} scripts`) && inside.includes(`${tests} test files`), inside.match(/\d+ scripts|\d+ test files/g));
+const { manifests } = require('../scripts/plugin-checks');
+manifests({
+  files,
+  read: (f) => fs.readFileSync(path.join(ROOT, f), 'utf8'),
+  exists: (f) => fs.existsSync(path.join(ROOT, f)),
+  entries: (dir) => fs.readdirSync(path.join(ROOT, dir)).map((name) => ({
+    name, isFile: dir === 'scripts' && fs.statSync(path.join(ROOT, dir, name)).isFile(),
+  })),
+}, ok);
 done();

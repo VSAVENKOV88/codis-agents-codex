@@ -144,6 +144,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const TG = require('./trusted-git');
+const QC = require('./codex-quick-checks');
 const { createAgent, validate, realish, overlap, procOf, stopAll, DEFAULT_CODEX_MODELS, DEFAULT_CODEX_EFFORT } = require('./role-exec.js');
 const { MODEL_ALIASES } = require('./config.js');
 const RR = require('./role-roots.js');
@@ -261,11 +262,17 @@ function codexPreflight(c, t, ctx) {
   if (!fs.statSync(path.join(ctx.dir, 'BRIEF.md')).isFile()) throw Error('expected BRIEF.md');
   if (require('./main-checkout').mainCheckout(wt).main) throw Error('main checkout refused: use a linked task worktree');
   if (git(['symbolic-ref', '--short', 'HEAD']) !== t.branch) throw Error('branch differs from worktree');
-  const status = git(['status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none']);
-  if (status.split('\n').some(line => line && !line.startsWith('?? '))) throw Error('cannot verify clean tracked files');
+  let untracked;
+  if (c.codisPluginQuickChecks === true) {
+    untracked = QC.preflight(wt, c.repoDir, t.branch);
+  } else {
+    const status = git(['status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none']);
+    if (status.split('\n').some(line => line && !line.startsWith('?? '))) throw Error('cannot verify clean tracked files');
+    untracked = status.split('\n').filter(Boolean);
+  }
   const name = require('./config-smoke').logName(c, gdir);
   if (path.dirname(gdir) !== root && !/-[0-9]+$/.test(name)) throw Error('cannot calculate guard log checksum');
-  return { name, untracked: status.split('\n').filter(Boolean) };
+  return { name, untracked };
 }
 
 // The task table of the adapter: the same normalization as workflows/role-chain.js (TASKS: dir by default
@@ -460,7 +467,8 @@ function jsonOf(text) {
 // conductor's group: pgid null).
 async function realStep(step, hooks) {
   const onLaunch = (hooks && hooks.onLaunch) || (() => {});
-  const p = await runProcess(step.argv, { cwd: step.cwd, onSpawn: step.wait ? null : (pid) => onLaunch({ pid, pgid: null, lstart: lstartOf(pid) }) });
+  const p = await runProcess(step.argv, { cwd: step.cwd, env: step.env, onSpawn: step.wait ? null : (pid) => onLaunch({ pid, pgid: null, lstart: lstartOf(pid) }) });
+  if (step.kind === 'quick' && p.rc !== 0) return { error: failText(p) };
   if (step.stdoutField) {
     const line = String(p.stdout || '').trim();
     return p.rc === 0 && line ? { value: { [step.stdoutField]: line } } : { error: `${failText(p)}${line ? '' : ' (nothing printed)'}` };
@@ -916,7 +924,25 @@ async function runScript(o) {
     };
     if (steps) cfg.onLaunch = (i) => steps.launch(i.key, i.stepId, { gated: !i.substitute, pid: i.pid, pgid: i.pgid, lstart: i.lstart, callDir: i.callDir, substitute: i.substitute });
     const run = createAgent(cfg);
-    const exec = (step) => stepExec(steps, step, { runner: o.exec, note });
+    const quickEnabled = o.host === 'codex' && args.config?.codisPluginQuickChecks === true;
+    const table = quickEnabled ? taskTable(args) : null;
+    const quick = quickEnabled ? {
+      names: Object.keys(QC.CHECKS),
+      verify: (key, head) => QC.verifyHandoff(table[key].wt, args.config.repoDir, table[key].branch, head),
+    } : null;
+    const exec = (step) => {
+      if (step.kind === 'quick') {
+        const key = labelKey(step.label);
+        const t = table && table[key];
+        if (!t) throw new Error('quick checks require a configured Codex task');
+        step = Object.assign({}, step, {
+          argv: [process.execPath, path.join(__dirname, 'codex-quick-checks.js'), key, t.wt, args.config.repoDir, t.branch, step.head],
+          cwd: ROOT,
+          env: { PATH: process.env.PATH, CODIS_FORBIDDEN_WORDS: process.env.CODIS_FORBIDDEN_WORDS || '' },
+        });
+      }
+      return stepExec(steps, step, { runner: o.exec, note });
+    };
     const checkpoint = (key, getter) => { if (steps) steps.register(key, getter); };
     // The role calls of each task in flight (one settle promise per call). Two calls of a task run at once (review and
     // security review, Promise.all of role-chain.js), and Promise.all gives up on the first exception: so a role call
@@ -959,9 +985,9 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
-    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', src)(
+    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', src)(
       agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
-      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation);
+      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick);
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
     return { results, threw: null };

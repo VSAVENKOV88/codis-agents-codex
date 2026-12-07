@@ -53,9 +53,9 @@ one. For whatever the owner judges by the screen, show a mockup of all states be
 6. **Route.** With `guardSubsetCommand` the branch of a `done` task has ridden the integration train already: `green`
    - the arc branch moved, nothing to merge; `green-unmerged` - merge `refs/runs/train/<id>` (named in the task's
    `train.result`) into the arc's worktree yourself; a stop `arc-red` or `coordinator` halts the queue - fix the arc or
-   decide, then `node "${CLAUDE_PLUGIN_ROOT}/scripts/train.js" resume` (`train.js status` shows the halt, the lock and the
-   queue); a stop `environment` of the train keeps its entry: free the machine, `train.js resume` if halted, relaunch the
-   task alone. A stop on the train whose entry stays (75, 14, 15, 124; not 74 or 78, which queued nothing; a train step that could not run - the ride killed, the Mac asleep or rebooted - when `train.js status` lists its entry, else `train.js enqueue`) leaves a verdict that comes later
+   decide, then resume (`train.js status` shows the halt, the lock and the queue); a stop `environment` of the train
+   keeps its entry: free the machine, resume if halted, relaunch the task alone. On Codex follow the resume order below.
+   On Claude Code resume with `node "${CLAUDE_PLUGIN_ROOT}/scripts/train.js" resume`. A stop on the train whose entry stays (75, 14, 15, 124; not 74 or 78, which queued nothing; a train step that could not run - the ride killed, the Mac asleep or rebooted - when `train.js status` lists its entry, else `train.js enqueue`) leaves a verdict that comes later
    without an addressee: run `train.js watch` in the background (by host: "Waiting for a verdict without an addressee"
    below; it dispatches trains like any waiter and exits on a new verdict without an addressee, or on a new halt that leaves an entry without a
    live waiter); on its exit read `train.js status` ("verdicts without an addressee": task, head, verdict, train, the
@@ -92,15 +92,31 @@ background task ends; the session keeps it alive, so do not end the session whil
 
 #### On Codex
 
-There is no background task on Codex, and a command still attached to a turn dies with the turn. Start
-`node <plugin>/scripts/train.js watch --detach`: it starts the watch as a process of its own session (under the rule
-for `train.js`, outside the sandbox: it dispatches trains) and prints `{pid, log}`; while a detached watch lives, the
-same command returns that watch (`{pid, log, running: true}`) and starts none. On every slice of a wait (skill
-`codis-agents:role-chain`, step 3) run `node <plugin>/scripts/train.js status`: the sandbox of this session cannot see
-a process outside it, `status` runs under its rule and names the watch - `detached watch pid N alive`, `... ended:`
-with its event (the verdicts without an addressee, or the halt), or `... gone without an event` (start it again). The
-detached watch survives the session: a new session finds it by the same `train.js status`, its log in
-`<sharedDir>/train/logs/`.
+Start `node <plugin>/scripts/train.js watch --detach --notify` in the originating Codex chat. The command runs
+under the train rule, outside the sandbox, and returns `{pid, log, notification}`. `subscribed` confirms the
+watch acknowledged publication after receiving permission for its launch UUID and will observe from the
+starter's snapshot. If it says `starting`, retry the command. If the existing watch for the same target is
+`unsubscribed`, `owned` by another chat, `unavailable`, or `uncertain`, leave it in place and monitor through
+status manually. For a failed confirmation, check status before retrying. An authorized child can publish and
+observe after the connection closes.
+
+Without a notification subscription, a new detached watch returns `{pid, log}`. If a live watch already
+owns the same target, repeating the command returns that watch with `running: true`. During a manual wait,
+on every slice run `node <plugin>/scripts/train.js status` with the same config and target. Look for
+`detached watch pid N alive`, `ended` with its event, `uncertain`, or `gone without an event`.
+
+After deciding to resume a halted train with an entry whose waiter left, start this watch **before** running
+`node <plugin>/scripts/train.js resume`. Check the starter's response first. If you have to wait yourself, continue
+checking status after resume. Starting before resume covers a verdict written by a different dispatcher as soon
+as the halt lifts. Results already present when the watch starts are available immediately through status.
+
+A wake asks the chat to run `node <plugin>/scripts/train.js status` with the supplied JSON arguments as literal
+arguments. `--config` pins the project even from a different directory and `--target`, when present, pins the
+stand check. Status has the verdict, halt or stale stand event and the separate notification outcome.
+`queued` means Codex accepted the request. A failed or interrupted delivery may require checking status
+manually. The watch makes at most one attempt per event, including after a crash. It leaves the result for the
+coordinator to handle. During a workflow wait, status also reports whether the detached watch is alive, uncertain, ended,
+or gone without an event. Its log is in `<sharedDir>/train/logs/`.
 
 ## On Codex: homes, sandbox and rules
 
