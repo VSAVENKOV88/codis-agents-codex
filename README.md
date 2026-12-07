@@ -245,7 +245,7 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      58 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      59 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
 └── tests/        215 test files of the plugin itself (npm test)
@@ -1083,6 +1083,54 @@ an `undetermined` commit step or is damaged: the reason names the journal, and t
 <text>` (a damaged journal is repaired by hand). `start` refuses a `<sharedDir>/runs/.commit` that lies in a write root
 of a role, also through a link (exit 64). The reconciliation and every listing of runs skip names with a dot; a cleanup
 of old runs, when one comes, keeps `<sharedDir>/runs/.commit`.
+
+### Codex role models and host evidence
+
+Set defaults for the run and override individual roles with a JSON argument. For example, append these options to
+`chain-run.js codex-start --host codex`:
+
+```sh
+--codex-model gpt-6.2-sol --codex-effort low \
+--codex-role-models '{"analyst":{"model":"gpt-6.2-astra","effort":"low"},"reviewer":{"model":"gpt-6.2-sol","effort":"medium"}}'
+```
+
+Keys are `preconditions`, `analyst` (including use-case discovery), `programmer`, `tester`, `reviewer` and
+`security-reviewer`. Each override requires a model. An omitted effort keeps the role's normal effort, otherwise
+the run default. Explicit overrides take priority over workflow aliases. The run home catalog is checked before
+the first role. See `codexRoleModels` in status and the effective values in the role call journal. Claude keeps its
+own alias settings.
+
+For a full task that needs checks outside the role sandbox, the coordinator can also append
+`--codex-host-checks '{"task-key":"profile-name"}'`. Only an enrolled coordinator can use this option.
+The profile is trusted host code. Review it independently and put it in
+`$CODEX_HOME/codis-review/host-checks/profile-name.js` in the coordinator home. Keep it outside all role write
+roots. The plugin pins the file content for the run. Never install a profile from an untrusted branch.
+Only enable profiles that execute project code for branches you trust to run locally. A private archive separates
+files but does not sandbox the code. Use a disposable runner for untrusted code. The profile must arrange any
+required memory slots and isolate its resources.
+
+The conductor runs the profile with Node, in the profile directory, with a minimal environment. Use
+`process.argv.slice(1)` for the task key, full commit, absolute worktree and path of the trusted Git module.
+Validate the task and repository against your own allowlist. Write one JSON object to stdout and exit zero:
+
+```js
+const [task, head] = process.argv.slice(1);
+// Set the verdict from the actual checks and include the evidence.
+console.log(JSON.stringify({task, head, verdict: 'environment', log: 'Test fixture unavailable'}));
+```
+
+The other verdicts are `green` and `red`. A nonzero exit, missing evidence, mismatched identity or an
+environment verdict stops acceptance. Keep the JSON under 1 MiB and finish within 15 minutes. Keep secrets
+out of logs. Results are recorded in the run journal. The tester gets the exact commit, verdict, log path and
+SHA-256 digest. A red cannot be overridden by a green tester verdict. After a tester commit the conductor
+refreshes evidence before acceptance and allows one evidence-only tester call. A further commit stops the task.
+A tester product rejection already goes back to the programmer. Preserve both options on a restart.
+
+The optional [stand ticket example](examples/stand-ticket-host.js) is for the plugin's own process tests.
+To try it on a trusted checkout with those tests, install it as `ticket.js` in the above directory and put
+the absolute path of that repository in the adjacent `stand-ticket.repo` file. Select
+`--codex-host-checks '{"stand-ticket":"ticket"}'`. It tests isolated Git archives with stub commands,
+including negative controls. No profile is installed automatically.
 
 ### Stopping a run
 

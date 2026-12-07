@@ -34,7 +34,9 @@
 // usage:
 //   chain-run.js start --host claude|codex --tasks <tasks.json> [--owner <file>] [--config <codis-agents.json>]
 //                [--bin <host CLI>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>]
-//                [--codex-model <slug>] [--codex-effort <level>]
+//                [--codex-model <slug>] [--codex-effort <level>] [--codex-role-models <json>]
+//                [--codex-host-checks <json>] (enrolled codex-start only)
+//     Role overrides take priority over run defaults. Host profiles are selected by task key.
 //     --codex-model and --codex-effort (only with --host codex; with --host claude exit 64) pick the model and effort of
 //     every role of the run: each model alias of the config and "default" map to the slug, the level is the effort of a
 //     call that names none (pre names low). Without them the adapter's defaults hold (gpt-6.1-sol, low). The conductor's
@@ -145,6 +147,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const TG = require('./trusted-git');
 const QC = require('./codex-quick-checks');
+const CX = require('./codex-chain-options');
 const { createAgent, validate, realish, overlap, procOf, stopAll, DEFAULT_CODEX_MODELS, DEFAULT_CODEX_EFFORT } = require('./role-exec.js');
 const { MODEL_ALIASES } = require('./config.js');
 const RR = require('./role-roots.js');
@@ -158,7 +161,7 @@ const ROOT = path.join(__dirname, '..');
 const codexHome = require('./codex-home');
 const MAX_WAIT = 270;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
+const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>] [--codex-role-models <json>] [--codex-host-checks <json>]\n'
   + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
   + '       chain-run.js find-task <key> [--config <file>]\n'
   + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
@@ -430,9 +433,14 @@ function adapterCfg(host, args, ad, callsDir, log, runId) {
     if (ad.codexAuth) cfg.codex.auth = ad.codexAuth;
     if (ad.codexKeyFile) cfg.codex.keyFile = ad.codexKeyFile;
     if (ad.codexModel) cfg.codex.models = Object.fromEntries(MODEL_ALIASES.concat(['default']).map((k) => [k, ad.codexModel]));
+    if (ad.roleModels) cfg.codex.roleModels = CX.models(ad.roleModels);
     if (ad.codexEffort) cfg.codex.effort = ad.codexEffort;
     cfg.preconditionsByConductor = true;
-    cfg.beforeLaunch = hookGate({ home: ad.codexHome, bin: ad.bin || 'codex', note: log });
+    const checkHook = hookGate({ home: ad.codexHome, bin: ad.bin || 'codex', note: log });
+    cfg.beforeLaunch = plan => {
+      if (ad.roleModels) log('role ' + plan.label + ' model ' + plan.model + ' effort ' + plan.effort);
+      return checkHook(plan);
+    };
   } else if (ad.bin) cfg.claude = { bin: ad.bin };
   return cfg;
 }
@@ -440,13 +448,27 @@ function adapterCfg(host, args, ad, callsDir, log, runId) {
 // ---- processes of the conductor: {rc, signal, stdout, stderr, error}; never rejects.
 function runProcess(argv, o) {
   return new Promise((resolve) => {
-    let child, out = '', err = '';
+    let child, out = '', err = '', fault, timer;
     try { child = spawn(argv[0], argv.slice(1), { cwd: o && o.cwd, env: (o && o.env) || process.env, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { resolve({ rc: null, signal: null, stdout: '', stderr: '', error: e.message }); return; }
     if (o && o.onSpawn && child.pid) o.onSpawn(child.pid);
-    child.stdout.on('data', (d) => { out += d; });
+    if (o?.hostCheck) {
+      timer = setTimeout(() => { fault = 'host profile timed out'; child.kill('SIGKILL'); }, 15 * 60 * 1000);
+      child.stdout.setEncoding('utf8');
+    }
+    child.stdout.on('data', d => {
+      if (fault) return;
+      out += d;
+      if (o?.hostCheck && Buffer.byteLength(out) > 1024 * 1024) {
+        fault = 'host evidence exceeds the output limit';
+        child.kill('SIGKILL');
+      }
+    });
     child.stderr.on('data', (d) => { err = (err + d).slice(-20000); });
     child.on('error', (e) => resolve({ rc: null, signal: null, stdout: out, stderr: err, error: e.code || e.message }));
-    child.on('close', (rc, signal) => resolve({ rc, signal, stdout: out, stderr: err, error: null }));
+    child.on('close', (rc, signal) => {
+      clearTimeout(timer);
+      resolve({ rc, signal, stdout: out, stderr: err, error: fault || null });
+    });
   });
 }
 const failText = (p) => [p.error ? `cannot run: ${p.error}` : p.signal ? `killed by ${p.signal}` : `exit ${p.rc}`, (p.stderr || '').trim().slice(-600) || (p.stdout || '').trim().slice(-300)]
@@ -467,11 +489,14 @@ function jsonOf(text) {
 // conductor's group: pgid null).
 async function realStep(step, hooks) {
   const onLaunch = (hooks && hooks.onLaunch) || (() => {});
-  const p = await runProcess(step.argv, { cwd: step.cwd, env: step.env, onSpawn: step.wait ? null : (pid) => onLaunch({ pid, pgid: null, lstart: lstartOf(pid) }) });
-  if (step.kind === 'quick' && p.rc !== 0) return { error: failText(p) };
+  const p = await runProcess(step.argv, { cwd: step.cwd, env: step.env, hostCheck: step.kind === 'hostcheck', onSpawn: step.wait ? null : (pid) => onLaunch({ pid, pgid: null, lstart: lstartOf(pid) }) });
+  if ((step.kind === 'quick' || step.kind === 'hostcheck') && (p.error || p.rc !== 0)) return { error: failText(p) };
   if (step.stdoutField) {
     const line = String(p.stdout || '').trim();
     return p.rc === 0 && line ? { value: { [step.stdoutField]: line } } : { error: `${failText(p)}${line ? '' : ' (nothing printed)'}` };
+  }
+  if (step.kind === 'hostcheck') {
+    try { return { value: JSON.parse(p.stdout) }; } catch { return { error: 'host profile must emit one JSON result' }; }
   }
   const j = jsonOf(p.stdout);
   if (j === undefined) return { error: failText(p) };
@@ -943,6 +968,10 @@ async function runScript(o) {
       }
       return stepExec(steps, step, { runner: o.exec, note });
     };
+    const hostChecks = o.host === 'codex' && o.adapter?.hostChecks ? CX.service({
+      dir: o.profile, profiles: o.adapter.hostChecks, table: taskTable(args), repo: args.config.repoDir,
+      runDir: o.callsDir, execute: exec,
+    }) : null;
     const checkpoint = (key, getter) => { if (steps) steps.register(key, getter); };
     // The role calls of each task in flight (one settle promise per call). Two calls of a task run at once (review and
     // security review, Promise.all of role-chain.js), and Promise.all gives up on the first exception: so a role call
@@ -985,9 +1014,9 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
-    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', src)(
+    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', 'codexHostChecks', src)(
       agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
-      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick);
+      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick, hostChecks);
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
     return { results, threw: null };
@@ -1012,10 +1041,11 @@ function pluginVersion() {
 }
 function start(argv, required = false) {
   const { a, bad } = flagsOf(argv, { '--wake': 'wake', '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
-    '--codex-home': 'codexHome', '--codex-auth': 'codexAuth', '--codex-key-file': 'codexKeyFile', '--codex-model': 'codexModel', '--codex-effort': 'codexEffort' });
+    '--codex-home': 'codexHome', '--codex-auth': 'codexAuth', '--codex-key-file': 'codexKeyFile', '--codex-model': 'codexModel', '--codex-effort': 'codexEffort',
+    '--codex-role-models': 'roleModels', '--codex-host-checks': 'hostChecks' });
   if (bad) usage(bad);
   if (a.host !== 'claude' && a.host !== 'codex') usage(`--host claude|codex, got ${JSON.stringify(a.host)}`);
-  const codexOnly = [['--codex-model', a.codexModel], ['--codex-effort', a.codexEffort]].filter(([, v]) => v !== undefined).map(([f]) => f);
+  const codexOnly = [['--codex-role-models', a.roleModels], ['--codex-host-checks', a.hostChecks], ['--codex-model', a.codexModel], ['--codex-effort', a.codexEffort]].filter(([, v]) => v !== undefined).map(([f]) => f);
   if (a.host !== 'codex' && codexOnly.length) usage(`${codexOnly.join(' and ')}: only with --host codex`);
   const codexEmpty = [['--codex-model', a.codexModel], ['--codex-effort', a.codexEffort]].filter(([, v]) => v === '').map(([f]) => f);
   if (codexEmpty.length) usage(`${codexEmpty.join(' and ')}: must not be empty`);
@@ -1035,6 +1065,13 @@ function start(argv, required = false) {
   if (profile && a.bin !== undefined) usage('review policy: use the installed role CLI');
   const args = { owner, config: lc.config, tasks: pt.tasks };
   const ad = { bin: a.bin, codexHome: a.codexHome, codexAuth: a.codexAuth, codexKeyFile: a.codexKeyFile, codexModel: a.codexModel, codexEffort: a.codexEffort };
+  try {
+    if (a.roleModels !== undefined) ad.roleModels = CX.models(JSON.parse(a.roleModels));
+    if (a.hostChecks !== undefined) {
+      if (!required) throw Error('host checks require codex-start');
+      ad.hostChecks = CX.profiles(profile, JSON.parse(a.hostChecks), pt.tasks);
+    }
+  } catch (e) { usage(e.message); }
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const runId = `${stamp}-${require('crypto').randomBytes(3).toString('hex')}`;
   const runDir = path.join(realish(lc.config.sharedDir), 'runs', runId);
@@ -1108,12 +1145,13 @@ async function conduct(runDirArg) {
   const keys = args.tasks.map((t) => t.key);
   const me = { runId: req.runId, runDir, pid: process.pid, lstart: lstartOf(process.pid) };
   // On codex the model and effort the roles run with: the ones of start, else the adapter's defaults.
-  const roleModel = req.host === 'codex' ? { codexModel: req.adapter.codexModel || DEFAULT_CODEX_MODELS.default, codexEffort: req.adapter.codexEffort || DEFAULT_CODEX_EFFORT } : {};
+  const roleModel = req.host === 'codex' ? { codexModel: req.adapter.codexModel || DEFAULT_CODEX_MODELS.default, codexEffort: req.adapter.codexEffort || DEFAULT_CODEX_EFFORT, ...(req.adapter.roleModels ? { codexRoleModels: req.adapter.roleModels } : {}) } : {};
   writeJsonAtomic(path.join(runDir, 'run.json'), Object.assign({ runId: req.runId, pid: me.pid, lstart: me.lstart, host: req.host, tasks: keys, argv: req.argv,
     wakeProtocol: 1, pluginVersion: req.pluginVersion, startedAt: new Date().toISOString(), runDir }, roleModel));
   note(`conductor ${req.runId} pid ${me.pid} host ${req.host}${roleModel.codexModel ? ` model ${roleModel.codexModel} effort ${roleModel.codexEffort}` : ''} tasks ${keys.join(', ')}`);
   const table = taskTable(args);
-  const gate = require('./codex-review').open(req.profile, args.config, req.runId, { pid: me.pid, lstart: me.lstart });
+  const policy = req.adapter.hostChecks ? { ...args.config, codexHostProfiles: req.adapter.hostChecks } : args.config;
+  const gate = require('./codex-review').open(req.profile, policy, req.runId, { pid: me.pid, lstart: me.lstart });
   const stateDir = path.join(runDir, 'tasks');
   fs.mkdirSync(stateDir, { recursive: true });
   const runsDir = path.dirname(runDir);
@@ -1267,6 +1305,13 @@ async function conduct(runDirArg) {
     const ck = spawnSync(process.execPath, [path.join(__dirname, 'role-exec.js')].concat(flags), { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     let cj = null;
     try { cj = JSON.parse(ck.stdout); } catch { /* below */ }
+    if (cj?.ok && req.host === 'codex' && req.adapter.roleModels) {
+      try {
+        const catalog = JSON.parse(fs.readFileSync(path.join(req.adapter.codexHome, require('./role-exec').CATALOG_FILE), 'utf8'));
+        const problems = CX.catalogProblems(req.adapter.roleModels, roleModel.codexEffort, catalog);
+        if (problems.length) cj = { ok: false, problems };
+      } catch (e) { cj = { ok: false, problems: [e.message] }; }
+    }
     // (b) a signal that came during the host check
     await settle();
     if (STOP.sig) stopBeforeRoles();
@@ -1275,7 +1320,7 @@ async function conduct(runDirArg) {
       note(why);
       for (const t of runnable) { byKey[t.key] = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' }); endTask(t.key, byKey[t.key]); }
     } else {
-      const x = await runScript({ host: req.host, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
+      const x = await runScript({ host: req.host, profile: req.profile, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
         codexReview: gate && gate.reject, verifyContinuation: gate && gate.verify, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
       threw = x.threw;
       runnable.forEach((t, i) => { byKey[t.key] ||= x.results[i] || stopped(t.key, 'the chain gave no result'); });
@@ -1604,7 +1649,7 @@ function runSnapshot(runDir) {
   const keys0 = ((req.args && req.args.tasks) || []).map((t) => t.key);
   const run = readJson(path.join(runDir, 'run.json'));
   // the model and effort of the roles of a codex run, as run.json records them
-  const rm = run && run.codexModel ? { codexModel: run.codexModel, codexEffort: run.codexEffort } : {};
+  const rm = run && run.codexModel ? { codexModel: run.codexModel, codexEffort: run.codexEffort, ...(run.codexRoleModels ? { codexRoleModels: run.codexRoleModels } : {}) } : {};
   if (done) return Object.assign({ state: 'finished', runId: done.runId, exitCode: done.exitCode }, rm, { results: done.results, tasks: Object.fromEntries(keys0.map((k) => [k, decided(k)])) });
   // unknown counts as running: a conductor that cannot be told dead is not declared dead; the field why names the cause.
   const lv = run ? liveness({ pid: run.pid, lstart: run.lstart }) : null;

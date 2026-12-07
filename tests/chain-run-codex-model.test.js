@@ -89,12 +89,16 @@ const effortOf = (argv) => { const c = argv.find((x) => /^model_reasoning_effort
 function codexRun(key, flags, host) {
   const fd = path.join(W, `fake${++n}`);
   fs.mkdirSync(fd);
-  fs.writeFileSync(path.join(fd, 'answers.json'), JSON.stringify(CHAIN));
+  fs.writeFileSync(path.join(fd, 'answers.json'), JSON.stringify(key === 'mixed' ? { ...CHAIN,
+    [keyOf(schemaOf('ANALYST_SCHEMA'))]: [{ ready: true, cells: 1, subsystems: 1, questions: [], split: [], mechanismSection: true, summary: 'ready' }],
+  } : CHAIN));
   const home = path.join(W, `codex-home-${n}`);
   fs.mkdirSync(home); installCodexHome(home);
   fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
   const tf = path.join(W, `tasks-${n}.json`);
-  fs.writeFileSync(tf, JSON.stringify([task(key)]));
+  const item = task(key);
+  if (key === 'mixed') { delete item.noAnalysis; item.analystFirst = true; }
+  fs.writeFileSync(tf, JSON.stringify([item]));
   const env = Object.assign({}, process.env, { PATH: `${BIN}${path.delimiter}${process.env.PATH}`, FAKE_CLI_DIR: fd, TMPDIR: RTMP, HOME: NOID, GIT_CONFIG_NOSYSTEM: '1' });
   const p = cr(['start', '--host', host || 'codex'].concat(host === 'claude' ? [] : ['--codex-home', home], ['--tasks', tf, '--owner', OWNER, '--config', CFG], flags), env);
   let j = null;
@@ -152,6 +156,19 @@ try {
     let sj = null;
     try { sj = JSON.parse(s.stdout); } catch { /* below */ }
     ok('M5 status shows codexModel and codexEffort of the run', sj && sj.codexModel === 'gpt-6-luna' && sj.codexEffort === 'medium', s && s.stdout);
+  }
+
+  {
+    const choices = { analyst: { model: 'gpt-6-luna', effort: 'medium' }, tester: { model: 'gpt-6-luna' } };
+    const c = codexRun('mixed', ['--codex-role-models', JSON.stringify(choices)]);
+    ok('per-role argv and status preserve the fallback', c.r?.status === 'done' && c.calls.length === 5 &&
+      c.calls.every(x => x.model === (choices[x.role]?.model || 'gpt-6.1-sol') && x.effort === (choices[x.role]?.effort || 'low'))
+      && c.calls.some(x => x.role === 'analyst')
+      && c.st.codexRoleModels?.tester.model === 'gpt-6-luna', J(c.calls.map(x => [x.role,x.model,x.effort])) + c.out);
+    const bad = codexRun('catalog', ['--codex-role-models', JSON.stringify({ analyst: { model: 'unknown' } })]);
+    ok('check all role selections before preconditions', !bad.execs.length && bad.r?.why.includes('unsupported Codex selection for analyst'), J(bad.r));
+    const typo = codexRun('typo', ['--codex-role-models', '{"testre":{"model":"x"}}']);
+    ok('reject unknown role before registration', typo.p.status === 64 && !typo.j, typo.out);
   }
 
   // ---- M3, M5: the run without the flags keeps the defaults of the adapter

@@ -103,6 +103,12 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
    HEAD and review findings to the owner. Stop all retries until the owner records a decision. After approval use
    `analystFirst: true` in full mode, with the same key, worktree and branch.
+   For mixed Codex models add `--codex-role-models '{"analyst":{"model":"gpt-6.2-astra","effort":"low"}}'`.
+   Other roles inherit the usual settings. Match the owner's choices. See README, "Codex role models and host evidence".
+   When a task requires an installed owner-reviewed host profile, pass `--codex-host-checks '{"task-key":"profile-name"}'`.
+   Use full mode. Preserve both maps from the previous request on restart unless the owner changes them.
+   Check the hostcheck step and the final SHA. A tester commit triggers one fresh evidence pass.
+   Never treat an old report as evidence for a changed commit. Keep role sandboxes and review limits intact.
    Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home> --wake`
    (add `--config <codis-agents.json>` when the config is not found from the working directory). The roles run `gpt-6.1-sol` with effort `low`; for
    another model and effort of the whole run add `--codex-model <slug> --codex-effort <level>` (e.g. `gpt-6-luna` `low`

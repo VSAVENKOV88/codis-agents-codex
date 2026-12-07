@@ -121,7 +121,7 @@ function hostSection(kind, t, o) {
       '- Your answer: `head` is the last sha the adapter gave you in this call (no commit in this call: `git rev-parse HEAD` at its start); `commits`, where your answer has it, names only the shas the adapter gave you in this call, never commits of an earlier call.',
       heavy ? `- Heavy commands (tsc, a bundler, a guard with vite, anything that takes a memory slot): never run heavy.sh or medium.sh yourself (inside this sandbox they cannot take a slot). Ask the adapter: \`node ${HEAVY_CLIENT} [--kind <kind>] -- <argv>\` (cwd: the current folder, inside the worktree) runs <argv> in a memory slot, in a sandbox with your write roots and only the loopback network, and prints one JSON line {id, state, rc, log, tail}; while state is not final wait with \`node ${HEAVY_CLIENT} wait --id <id> --max 25\`, stop it with \`node ${HEAVY_CLIENT} cancel --id <id>\`. rc is the code of the command, log its whole output. One run at a time: a second request waits behind the first. A state refused, cancelled-before-start or undetermined whose why starts with "environment:" is the environment, answered as environment with that cause. ${guardRuns} guards-all.sh in an argv is refused; Docker and the stand too. A guard without a marker that is red only because this sandbox lacks what it needs (a browser, a file watcher, ps, a nested sandbox, Docker) is a red of the run, named with the guard and the line of its log as a candidate for a \`guards:needs\` marker, never a red of the product.`
         : '- Heavy commands. heavy.sh, medium.sh and guards-all.sh cannot take a memory slot inside this sandbox: their exit 77, 72 or 78 is the environment, answered as environment with the cause "needs the heavy channel (A2b)"; never run the work around the slot.',
-      '- An acceptance this sandbox cannot run (it needs the network, Docker or a stand) is the environment with its cause: never green or ready without it.',
+      '- For a conductor host profile, use the supplied verified evidence for the stated commit and covered cases. Report missing coverage. An acceptance this sandbox cannot run (it needs the network, Docker or a stand) is the environment with its cause: never green or ready without it.',
       '- A merge of the arc (a conflict round of the train) is impossible on this host (the git folder is read only): answer with status blocked and the cause.');
   }
   return lines.join('\n') + '\n';
@@ -603,13 +603,14 @@ function createAgent(cfg) {
           '-c', `sandbox_workspace_write.network_access=${lb.kind === 'test'}`, '-C', r.cwd];
       }
       const alias = o.model === undefined ? 'default' : o.model;
-      const slug = cx.models && own(cx.models, alias) ? cx.models[alias] : null;
+      const selection = cx.roleModels?.[lb.role];
+      const slug = selection?.model || (cx.models && own(cx.models, alias) ? cx.models[alias] : null);
       if (!slug) return refuse(`model ${alias} is not in the codex model table (codex.models: ${Object.keys(cx.models || {}).join(', ')})`);
       const catalog = cx.catalog || (cx.home ? readCatalog(cx.home) : null);
       if (!catalog || !Array.isArray(catalog.models)) return refuse('no codex model catalog: run role-exec.js check --host codex (it caches the catalog in the run home)');
       const entry = catalog.models.find((m) => m && m.slug === slug);
       if (!entry) return refuse(`model ${slug} (${alias}) is not in the codex catalog`);
-      const effort = o.effort === undefined ? cx.effort : o.effort;
+      const effort = selection?.effort || (o.effort === undefined ? cx.effort : o.effort);
       if (!levelsOf(entry).includes(effort)) return refuse(`effort ${effort} is not supported by ${slug} (${levelsOf(entry).join(', ')})`);
       let key = null;
       if (cx.auth === 'apiKeyFile') { const k = readKey(cx.keyFile); if (k.error) return refuse(k.error); key = k.key; }

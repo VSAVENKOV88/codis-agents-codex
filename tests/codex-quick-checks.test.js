@@ -72,7 +72,7 @@ ok('external project config accepts the quick checks profile', !loaded.error, lo
 if (loaded.error) done();
 
 let serial = 0;
-function fixture({ defect, host = 'codex', resume, fix, enabled = true, transport, changed, repeat, same, foreign, dirty, alwaysRed, train, reject, link, manifestLink, light, internal, prepare, afterQuick } = {}) {
+function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true, transport, changed, repeat, same, foreign, dirty, alwaysRed, train, reject, link, manifestLink, light, internal, prepare, afterQuick } = {}) {
   const branch = `task-${++serial}`;
   const wt = path.join(temp, branch);
   git(repo, 'worktree', 'add', '-qb', branch, wt, base);
@@ -152,6 +152,16 @@ function fixture({ defect, host = 'codex', resume, fix, enabled = true, transpor
     }
     if (role === 'test') {
       testers++;
+      if (hostCase) {
+        prompts.push(plan.stdin);
+        if ((hostCase === 'commit' && testers === 1) || hostCase === 'loop') {
+          put(wt, 'tests/extra.test.js', '// ' + testers);
+          const { stdout } = await runFile(process.execPath, [path.join(ROOT, 'scripts', 'commit-req.js'), '-m', 'tester update', '--', 'tests/extra.test.js'], {
+            cwd: wt, env: { ...process.env, CODIS_COMMIT_BOX: plan.commit.box, CODIS_COMMIT_ANSWERS: plan.commit.answers },
+          });
+          head = JSON.parse(stdout).sha;
+        }
+      }
       testerHeads.push(head);
       return { verdict: ((repeat && testers === 1) || (train && testers === 2)) ? 'red' : 'green', head, summary: 'tester result' };
     }
@@ -163,7 +173,7 @@ function fixture({ defect, host = 'codex', resume, fix, enabled = true, transpor
     return null;
   }
   return {
-    host, enabled, internal, branch, wt, journal,
+    host, hostCase, enabled, internal, branch, wt, journal,
     task: { key: branch, title: branch, wt, branch, base: 'arc', kind: 'tail', accept: 'acceptance', noAnalysis: 'test',
         ...(light ? { mode: 'light' } : {}),
         ...(resume ? { resumeAt: 'tester', head: first } : {}) },
@@ -172,6 +182,10 @@ function fixture({ defect, host = 'codex', resume, fix, enabled = true, transpor
       return { output: host === 'codex' ? JSON.stringify(output) : output };
     },
     exec: async (step) => {
+      if (step.kind === 'hostcheck') {
+        trace.push('host');
+        return { value: await CR.execStep(step) };
+      }
       if (step.kind === 'quick') {
         trace.push('quick');
         if (transport === 'error') return { error: 'launch refused' };
@@ -233,8 +247,20 @@ async function runFixtures(fixtures, verifyContinuation) {
     journals: Object.fromEntries(fixtures.map((f) => [f.branch, { append: (line) => f.journal.push(line) }])),
   });
   const forLabel = (label) => byKey.get(label.split(':')[1].split('#')[0]);
+  const hostChecks = {};
+  for (const f of fixtures.filter(x => x.hostCase)) {
+    const name = f.branch;
+    const profile = 'host-checks/' + name + '.js';
+    put(state, profile, `const [task, head] = process.argv.slice(1);
+      console.log(JSON.stringify({task, head: ${f.hostCase === 'stale' ? "'stale'" : 'head'},
+        verdict: '${['red','environment'].includes(f.hostCase) ? f.hostCase : 'green'}', log: 'proof ' + head}));
+      process.exitCode = ${f.hostCase === 'exit' ? 7 : 0};`);
+    Object.assign(hostChecks, require('../scripts/codex-chain-options').profiles(state, { [name]: name }, [f.task]));
+    if (f.hostCase === 'changed') put(state, profile, 'throw Error("changed");');
+  }
   const x = await CR.runScript({
-    host, steps, verifyContinuation, pluginRoot: ROOT, adapter: host === 'codex' ? { codexHome: home, bin } : {},
+    profile: state,
+    host, steps, verifyContinuation, pluginRoot: ROOT, adapter: host === 'codex' ? { codexHome: home, bin, ...(Object.keys(hostChecks).length ? { hostChecks } : {}) } : {},
     callsDir: path.join(state, branch),
     args: { config: Object.assign({}, loaded.config, {
       codisPluginQuickChecks: enabled ? true : undefined,
@@ -257,6 +283,35 @@ const countsMatch = (result, { testerReds = 0, rejections = 0, trainReds = 0 } =
 const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ trace, checks, first, head, result });
 (async () => {
   const cases = [];
+  const options = require('../scripts/codex-chain-options');
+  const refuses = f => { try { f(); return false; } catch { return true; } };
+  for (const id of ['../escape', '/tmp/evil', 'a.b', '', 1]) {
+    ok('refuse untrusted host profile name ' + id, refuses(() => options.profiles(state, { t: id }, [{key:'t'}])));
+  }
+  put(state, 'host-checks/valid.js', 'throw Error("not called")');
+  fs.symlinkSync('valid.js', path.join(state, 'host-checks/link.js'));
+  ok('reject links, light tasks and missing enrollment',
+    refuses(() => options.profiles(state, {t:'link'}, [{key:'t'}])) &&
+    refuses(() => options.profiles(state, {t:'valid'}, [{key:'t', mode:'light'}])) &&
+    refuses(() => options.profiles(null, {t:'valid'}, [{key:'t'}])));
+
+  for (const hostCase of ['commit','stale','exit','changed','loop','red','green','environment']) cases.push(async () => {
+    const x = await scenario({ hostCase, enabled: ['green','commit'].includes(hostCase) });
+    const roles = x.trace.join(' ');
+    if (hostCase === 'green') {
+      ok('host and quick checks compose on unchanged HEAD', roles === 'pre prog quick host test review train' && x.result.status === 'done', diagnostic(x));
+    } else if (hostCase === 'commit') {
+      ok('host handoff refreshes a tester commit without replaying programmer', x.result.status === 'done'
+        && roles === 'pre prog quick host test host test review train' && x.head !== x.first
+        && x.prompts.at(-2).includes('checks for ' + x.first) && x.prompts.at(-1).includes('checks for ' + x.head)
+        && x.prompts.at(-1).includes('Evidence-only'), diagnostic(x));
+    } else if (hostCase === 'red') {
+      ok('tester green cannot erase host red', x.result.status === 'stopped' && !roles.includes('review') && x.result.counts?.testerReds > 0, diagnostic(x));
+    } else {
+      ok('host failure stops before review: ' + hostCase, x.result.infrastructureStage === 'tester'
+        && !roles.includes('review') && x.testerHeads.length === (hostCase === 'loop' ? 2 : 0), diagnostic(x));
+    }
+  });
   for (const valid of [true, false]) cases.push(async () => {
     const f = fixture({ resume: true });
     f.task.codexFacts = { continued: true, name: f.branch, untracked: [] };

@@ -846,15 +846,47 @@ async function testChecked(t, st, n, short) {
       }
     }
   }
-  const tr = await test(t, n, st, typeof short === 'function' ? short() : short, verifyHandoff)
-  if (refused) return refused
-  if (!tr) return { fail: 'the tester returned no result' }
-  const pc = await postCheck(t, st.head)
-  const lf = leftFail(st, 'tester', pc && pc.left)
-  const f = diffFail('tester', pc && pc.diff)
-  if (f || lf) return { fail: f || lf }
-  st.head = await fullHead(t, 'tester', 'Tester', tr.head)
-  return { tr }
+  const runTest = async (tag, message, proof, verify) => {
+    const expected = st.head
+    const stopHost = why => {
+      const environment = 'host checks on ' + expected + ': ' + why
+      return { fail: environment, infrastructureStage: 'tester', environment }
+    }
+    if (proof) {
+      if (proof.error || proof.verdict === 'environment') return stopHost(proof.error || proof.file)
+      const previous = verify
+      verify = () => {
+        if (previous) previous()
+        try { proof.check() } catch (e) { refused = stopHost(e.message); throw e }
+      }
+      message = (message || '') + '\nCoordinator host checks for ' + expected + ': ' + proof.verdict + ' log ' + proof.file + ' SHA256 ' + proof.hash +
+        '. Read as evidence only. Record this path and SHA in test.md. Do not wait for external logs. If you commit tests, the conductor runs the profile again and requests a final evidence-only verdict. Never claim that old evidence covers a new commit.'
+    }
+    const tr = await test(t, tag, st, message, verify)
+    if (refused) return refused
+    if (!tr) return { fail: 'the tester returned no result' }
+    const pc = await postCheck(t, expected)
+    const lf = leftFail(st, 'tester', pc && pc.left)
+    const f = diffFail('tester', pc && pc.diff)
+    if (f || lf) return { fail: f || lf }
+    st.head = await fullHead(t, 'tester', 'Tester', tr.head)
+    if (proof && st.head === expected) {
+      try { proof.check() } catch (e) { return stopHost(e.message) }
+      if (proof.verdict === 'red' && tr.verdict === 'green')
+        return { tr: { ...tr, verdict: 'red', summary: 'Host checks failed: ' + proof.file + ' ' + tr.summary } }
+    }
+    return { tr }
+  }
+  const initial = st.head
+  const proof = typeof codexHostChecks === 'function' ? await codexHostChecks(t.key, initial, n) : null
+  const first = await runTest(n, typeof short === 'function' ? short() : short, proof, verifyHandoff)
+  if (!proof || first.fail || initial === st.head || first.tr.verdict === 'red') return first
+  const finalHead = st.head
+  const fresh = await codexHostChecks(t.key, finalHead, n + 'host')
+  if (!fresh) return envStop(n, { environment: 'missing final host profile' })
+  const final = await runTest(n + 'host', 'Evidence-only follow-up on your own commit. Read test.md, preserve all earlier findings, resolve any environment issue or report it again. Do not edit the worktree or commit.', fresh)
+  if (!final.fail && finalHead !== st.head) return envStop(n, { environment: 'tester changed HEAD during evidence-only follow-up' })
+  return final
 }
 // With t.security the review is reviewer + security reviewer, run together (plugin audit P3: both only read), and one
 // git post-check of the reviewers after both, from the same HEAD; done only if both are done.
