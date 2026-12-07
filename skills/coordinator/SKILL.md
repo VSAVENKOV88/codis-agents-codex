@@ -25,6 +25,10 @@ Inspect errors as well as rows. A completion notification is a hint. Read truste
 config, check the run, task, recorded HEAD, current branch, brief and worktree. A command refused before it
 has a run ID is already in your hands. Diagnose its stderr immediately. Never launch again to obtain an ID.
 
+If asked to wait in this chat, follow the role-chain --watch procedure. Report the stage and next
+action at each stop. When routing to the owner ask the concrete decision in the same response.
+A queued wake confirms queue acceptance only. Check pending peers even for a repeated notice.
+
 For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
 network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.
 Respect a user pause or cancellation. Keep pending work for the next authorized session. A missing result

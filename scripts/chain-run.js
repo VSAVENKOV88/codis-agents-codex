@@ -57,7 +57,7 @@
 //     Missing codex in PATH reports wake.error and still starts the run. Descendants inherit no session identifiers.
 //     Exit: 0 started; 64 arguments, tasks file, owner file, a refusal of the adapter or the place of the state; 65 the
 //     config is not found or invalid; 70 the conductor died before it was ready (the tail of its output on stderr).
-//   chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]
+//   chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s>] [--config <file>]
 //     Prints JSON {state: running|finished|dead, ...} (on codex with codexModel and codexEffort of run.json); while the run is not finished each task has its open steps (open:
 //     stepId, label, since, effect, pid, text as openStepText gives it) and journal {seq, snapshot, segments, torn, error}; a
 //     dead run also its unrecordedCalls, and unrecordedCallsError when calls.jsonl cannot be read.
@@ -166,7 +166,7 @@ const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--w
   + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
   + '       chain-run.js find-task <key> [--config <file>]\n'
   + '       chain-run.js status --inbox [--config <file>] [--run <id>]\n       chain-run.js handoff --report <json-file> --run <id> [--config <file>]\n'
-  + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
+  + '       chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s>] [--config <file>]\n'
   + '       chain-run.js handoff <run-id|run folder> [task] [--effect board|restart] [--confirm <token>] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
   + '       chain-run.js resolve --list [--task <key>] [--config <file>]; resolve --commits ...; status --commits <dir> --task <key>\n'
@@ -1732,8 +1732,12 @@ function status(argv) {
   if (id === '--commits') return RS.statusCommits(argv);
   if (id === '--heavy') return statusHeavy(argv);
   if (!id || id.startsWith('--')) usage('status <run-id|run folder>');
-  const { a, bad } = flagsOf(argv.slice(1), { '--wake': 'wake', '--wait': 'wait', '--config': 'config' });
+  const { a, bad } = flagsOf(argv.slice(1), { '--watch': 'watch', '--wake': 'wake', '--wait': 'wait', '--config': 'config' });
   if (bad) usage(bad);
+  if (a.watch !== undefined) {
+    if (a.wake || a.wait !== undefined || !/^[1-9][0-9]*$/.test(a.watch)) usage('--watch requires positive seconds and excludes --wake and --wait');
+    a.wait = a.watch;
+  }
   if (a.wake && a.wait !== undefined) usage('--wake cannot be combined with --wait');
   const target = a.wake ? CW.capture(process.env) : null;
   if (a.wake && !target) usage('no Codex session to wake');
@@ -1757,12 +1761,14 @@ function status(argv) {
     }
   }
   const t0 = Date.now();
+  if (a.watch && snapshot(r.dir).state === 'running' && !CW.watch(r.dir, process.env.CODEX_THREAD_ID, max))
+    usage('--watch requires the subscribed chat');
   const CODES = { finished: 0, running: 3, dead: 4 };
   (function tick() {
     const s = snapshot(r.dir);
     if (wakeError && s.state === 'running') s.wake = wakeError;
     const waited = Math.round((Date.now() - t0) / 1000);
-    if (s.state !== 'running' || Date.now() - t0 >= max * 1000) {
+    if (s.state !== 'running' || (a.watch && s.coordinator?.some(row => row.stage === 'analysis')) || Date.now() - t0 >= max * 1000) {
       process.stdout.write(JSON.stringify(Object.assign({ max, waited }, s)) + '\n');
       process.exit(CODES[s.state]);
     }

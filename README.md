@@ -248,7 +248,7 @@ codis-agents/
  ├── scripts/      60 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        216 test files of the plugin itself (npm test)
+└── tests/        217 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -1887,3 +1887,11 @@ Cyrillic text, home paths or e-mail addresses, and that a run without zsh skips 
 ## License
 
 MIT
+
+### Active monitoring in the subscribed Codex chat
+
+Use `chain-run.js status <runId> --watch 120 --config <file>` for a bounded wait that returns early
+for pending stops, including while peers run. Repeat while monitoring. Ordinary status and --wait
+remain read-only. Only a watched single-task stop gets a reporting window of up to two minutes.
+A matching coordinator report suppresses the pending send. Missing evidence falls back to the queue.
+Already queued messages cannot be recalled. Wake timestamps describe the sender, never display time.

@@ -144,9 +144,14 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    use `node <plugin>/scripts/chain-run.js status <runId> --wake` once from the intended TUI, with the original config,
    and verify the resulting target. A finished response goes straight to result handling. To move delivery to another
    TUI, use the same explicit attach from that TUI. The last target published before the sender reads it wins.
-   Tell the owner the runId and whether the subscription was confirmed, then end the turn. Use a manual status
+   Tell the owner the runId and whether the subscription was confirmed, then end the turn unless the owner requested active monitoring. Use a manual status
    request if delivery is unavailable. The detached run survives Esc and closing Codex. Stop it explicitly with
    `node <plugin>/scripts/chain-run.js stop <runId>`.
+   When asked to wait in this chat, use `node <plugin>/scripts/chain-run.js status <runId> --watch 120 --config <original-config>`
+   in bounded slices until completion. Check coordinator rows on every return, including exit 3. If the
+   subscription is unavailable use --wait and inspect the inbox between slices. Report meaningful changes.
+   A watched single stop allows up to 120 seconds for the coordinator report before queue fallback.
+   Never equate queued with displayed. An already queued hint cannot be recalled.
 5. On delivery or a manual request, use the installed plugin and the config of the original launch. Treat the
    notification as a hint and match the runId against the last run line in each relevant brief. In a new
    session with only the task key and original config, run
@@ -158,7 +163,9 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    report the diagnostic and ask for clarification before any processing or relaunch. Earlier lines are history.
 6. Read `node <plugin>/scripts/chain-run.js status <runId>` once without attach or wait. Exit 0 reads
    `results.json` and its saved verdicts, exit 4 follows the existing resolve procedure, and exit 3 reports the
-   current state and ends the turn. If the notification says `results.json missing` and the result is still
+   current state. Before returning, check status --inbox with the original config even while peers run.
+   Diagnose pending stops immediately. Continue an explicit watch after handling them. For a duplicate
+   give the current decision and the concrete next action without claiming a delivery delay. If the notification says `results.json missing` and the result is still
    unavailable, make one automatic recheck. If it is still missing, report the publication failure and runId.
 7. After a successful status, run `node <plugin>/scripts/chain-run.js handoff <runId>` with the original config.
    Use only the returned `results` rows in "After the run", including for relaunches and board updates. The command

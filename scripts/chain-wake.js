@@ -44,9 +44,39 @@ function attach(dir, target) {
   if (target && !target.error) CJ.writeAtomic(targetFile(dir), target);
   return target;
 }
+// Only the subscribed chat can request a reporting window.
+function watch(dir, thread, seconds) {
+  const target = CJ.readJsonSafe(targetFile(dir));
+  if (!thread || target?.thread !== thread || target.error) return false;
+  CJ.writeAtomic(path.join(dir, 'watch.json'), { thread, until: Date.now() + seconds * 1000 + 5000 });
+  return true;
+}
+async function handled(dir, target, req, result, task, pause = ms => new Promise(r => setTimeout(r, ms))) {
+  // Mixed outcomes and incomplete publication need their own signal.
+  if (task || req?.host !== 'codex' || req.args?.tasks?.length !== 1 ||
+      result?.runId !== path.basename(dir) || result.exitCode !== 3 ||
+      result.results?.length !== 1 || result.results[0]?.status !== 'stopped' ||
+      result.results[0].task !== req.args.tasks[0].key) return false;
+  const lease = CJ.readJsonSafe(path.join(dir, 'watch.json'));
+  const waiting = lease?.thread === target.thread && Number.isSafeInteger(lease.until) && lease.until > Date.now();
+  const state = { ...result, state: 'finished' };
+  // Receipt checks do not need the review ledger lock.
+  const identity = { host: req.host, args: req.args };
+  for (let i = 0; ; i++) {
+    const [row] = require('./chain-coordinator').actions(dir, identity, state);
+    if (!row || !row.task) return false;
+    if (row.stage !== 'analysis') {
+      const current = CJ.readJsonSafe(path.join(dir, 'results.json'));
+      return JSON.stringify(current) === JSON.stringify(result) &&
+        CJ.readJsonSafe(targetFile(dir))?.thread === target.thread;
+    }
+    if (!waiting || i >= 60) return false;
+    await pause(2000);
+  }
+}
 function view(dir) {
   const rec = CJ.readJsonSafe(recordFile(dir));
-  if (rec) return { ...rec, state: rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
+  if (rec) return { ...rec, state: rec.suppressed ? 'suppressed' : rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
   return CJ.readJsonSafe(targetFile(dir));
 }
 function launch(dir, exitCode, task) {
@@ -104,6 +134,11 @@ async function send(dir, exitCode, task) {
     const action = req?.host === 'codex' && (task || code !== 0) ? ' Coordinator: inspect pending stops now. Do not retry automatically.' : '';
     const message = 'codis-agents: run ' + id + ' ' + event + '.' + action + ' Read: node ' +
       quote(path.join(__dirname, 'chain-run.js')) + ' status ' + quote(id) + context;
+    let skip = false;
+    try { skip = await handled(dir, target, req, result, task); }
+    catch { /* Always notify on uncertain evidence. */ }
+    if (skip) return CJ.writeAtomic(file, { ...rec, suppressed: true, reason: 'stop reported', checkedAt: new Date().toISOString() });
+    rec.queueStartedAt = new Date().toISOString();
     const child = queue(target, message, dir, 'pipe');
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
@@ -112,7 +147,7 @@ async function send(dir, exitCode, task) {
       child.on('error', (e) => resolve({ rc: null, error: e.message }));
       child.on('close', (rc, signal) => resolve({ rc, ...(signal ? { signal } : {}) }));
     });
-    CJ.writeAtomic(file, { ...rec, ...outcome, stderr });
+    CJ.writeAtomic(file, { ...rec, ...outcome, completedAt: new Date().toISOString(), stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { childEnv, capture, attach, view, launch, send, queue, observe };
+module.exports = { watch, handled, childEnv, capture, attach, view, launch, send, queue, observe };

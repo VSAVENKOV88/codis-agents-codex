@@ -353,7 +353,11 @@ try {
   const mixed = started(second, cr(second.args, second.env));
   awaitHeld(mixed);
   const earlyNotice = until(() => queueCalls(mixed)[0]);
-  const interim = response(mixed);
+  const wrongChat = cr(['status', mixed.runDir, '--watch', '5'], { ...env, CODEX_THREAD_ID: 'wrong' });
+  ok('Foreign watch cannot claim the subscribed thread', wrongChat.status === 64 && !read(path.join(mixed.runDir, 'watch.json')));
+  const interim = response(mixed, ['--watch', '20']);
+  ok('Watch returns pending stop before timeout', interim.body.waited < 20 &&
+    read(path.join(mixed.runDir, 'watch.json'))?.thread === env.CODEX_THREAD_ID);
   ok('Codex refusal reaches coordinator while peer is running', interim.rc === 3 &&
     interim.body.coordinator?.length === 1 && interim.body.coordinator[0].task === first.key &&
     earlyNotice?.argv[4].includes('Coordinator:') && !read(path.join(mixed.runDir, 'wake.json')));
