@@ -959,9 +959,9 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
-    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', src)(
+    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', src)(
       agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
-      parallel, log, phase, args, exec, checkpoint, o.codexReview);
+      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation);
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
     return { results, threw: null };
@@ -1145,6 +1145,10 @@ async function conduct(runDirArg) {
         try {
           if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key]);
           gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
+          if (table[t.key].continued) {
+            found[t.key].continued = { from: t.restartOf, at: t.resumeAt, head: t.head };
+            note('[' + t.key + '] verified continuation from ' + t.restartOf + ' at ' + t.resumeAt + ' on ' + t.head);
+          }
         }
         catch (e) {
           releaseLock(lockFile, me);
@@ -1241,7 +1245,7 @@ async function conduct(runDirArg) {
       for (const t of runnable) { byKey[t.key] = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' }); endTask(t.key, byKey[t.key]); }
     } else {
       const x = await runScript({ host: req.host, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
-        codexReview: gate && gate.reject, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
+        codexReview: gate && gate.reject, verifyContinuation: gate && gate.verify, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
       threw = x.threw;
       runnable.forEach((t, i) => { byKey[t.key] = x.results[i] || stopped(t.key, 'the chain gave no result'); });
     }

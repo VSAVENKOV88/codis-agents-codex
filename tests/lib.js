@@ -10,6 +10,9 @@ const path = require('path');
 const XDG = fs.mkdtempSync(path.join(os.tmpdir(), 'codis-xdg-'));
 process.env.XDG_CONFIG_HOME = XDG;
 delete process.env.CODIS_AGENTS_MACHINE;
+// Fixture conductors must never inherit the caller's real review ledger.
+// Tests exercising enrollment provide their own temporary profile explicitly.
+delete process.env.CODEX_HOME;
 process.on('exit', () => { try { fs.rmSync(XDG, { recursive: true, force: true }); } catch { /* best effort */ } });
 let pass = 0, fail = 0;
 const skips = new Map();

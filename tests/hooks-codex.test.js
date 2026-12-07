@@ -10,7 +10,7 @@
 //   H1  git add -A / --all / . / :/ refused, git add <path> allowed
 //   H2  a push to a protected branch or of a protected tag refused, to a task branch allowed, ALLOW_PROTECTED_PUSH=1 allowed
 //   H3  a commit in the arc's worktree under a live train lock refused, without the lock allowed
-//   H4  Claude Code is unchanged: hooks/hooks.json and .claude-plugin/marketplace.json byte for byte as at the base 8c291fe
+//   H4  Keep the original hooks and the exact marketplace description change of the Codex split.
 //   H5  the Codex environment: the project config is found from the input's cwd; CODIS_AGENTS_CONFIG still names it
 //   H6  the real process, started by the command line of hooks/hooks.json through sh -c: the deny JSON, exit 0
 //   H7  the input's cwd is judged, not the hook process's working directory
@@ -89,14 +89,17 @@ try {
   lock(false);
   ok('H3 allowed: git commit -m x in the arc worktree, no lock', bash('git commit -m x', wArc) === null, short(bash('git commit -m x', wArc)));
 
-  console.log('H4. Claude Code unchanged: the wiring files as at the base');
+  console.log('H4. Original hooks and Codex marketplace wiring');
   const at = (f) => spawnSync('git', ['-C', ROOT, 'show', `${BASE}:${f}`], { encoding: 'buffer' });
   if (spawnSync('git', ['-C', ROOT, 'cat-file', '-e', `${BASE}^{commit}`]).status !== 0) {
     skip('H4 hooks/hooks.json and .claude-plugin/marketplace.json as at the base', `the base ${BASE} is not in this clone`);
   } else {
     for (const f of ['hooks/hooks.json', '.claude-plugin/marketplace.json']) {
       const r = at(f);
-      ok(`H4 ${f} byte for byte as at ${BASE}`, r.status === 0 && Buffer.compare(r.stdout, fs.readFileSync(path.join(ROOT, f))) === 0);
+      const expected = r.status === 0 && (f === 'hooks/hooks.json' ? r.stdout
+        : Buffer.from(r.stdout.toString('utf8').replace('as a Claude Code plugin.', 'as a Codex plugin.')));
+      ok(`H4 ${f} matches ${BASE} with only the Codex description change`,
+        !!expected && expected.equals(fs.readFileSync(path.join(ROOT, f))));
     }
   }
 

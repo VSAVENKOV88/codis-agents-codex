@@ -720,9 +720,9 @@ Check: ${t.dir}/BRIEF.md exists and contains an acceptance scenario in the real 
 // analyst of a second red wrote more cells of the same mechanism, the reviewer judged the code against the brief. In
 // cvm-wheel-b a probe with a 1500 ms timer took 7 rounds and 30M, and its flicker was seen by the owner an hour after the
 // acceptance. Whether a task has a mechanism to choose is judged by its sense, never by a field or the preconditions.
-const MECH_SECTION = 'Mechanism: when the task brings a new channel (a message, an event), protocol, timing or state - judged by its sense in the brief and the analysis, no field marks it - write a section "Mechanism" before the matrix: 2-3 mechanisms with their cost, the invariant of the new state (when it holds and what every event does to it), the visible limits (engine, memory, timing) and a recommendation. A choice that is seen on the screen or rests on time (a timer, a threshold, a race) goes into questions as "❓ owner: ..." - layer 3, not the coordinator\'s layer 2; build the cells on the chosen mechanism.'
+const MECH_SECTION = 'Mechanism: when the task brings a new channel (a message, an event), protocol, timing or state - judged by its sense in the brief and the analysis, no field marks it - write a section "Mechanism" before the matrix: 2-3 mechanisms with their cost, the invariant of the new state (when it holds and what every event does to it), the visible limits (engine, memory, timing) and a recommendation. A choice that is seen on the screen or rests on time (a timer, a threshold, a race) goes into questions as "❓ owner: ..." - layer 3, not the coordinator\'s layer 2; build the cells on the chosen mechanism. Before adding a mechanism, identify what you can reuse from the existing implementation. If you cannot reuse an existing path, cite the requirement it fails to meet.'
 const KEEP_SECTIONS = (t) => `Keep the earlier sections of ${t.dir}/analyst.md, every section "Mechanism" among them: on "cells" add the matrix to them; on "mechanism" write a new section "Mechanism" that names the one it replaces.`
-const MECH_OR_CELLS = (t, st) => `First answer "mechanism or cells?" (mechanismOrCells): do these reds open new cells of the same mechanism, or do they show that the mechanism is wrong (it needs timers, thresholds, races or a provenance it cannot get)? In the second case you may replace the mechanism: a new section "Mechanism" in analyst.md (2-3 mechanisms with their cost, the invariant, the visible limits, the choice; a choice seen on the screen or resting on time goes into questions as "❓ owner: ...") and the matrix of cases on the new mechanism. ${st && st.mechSection ? `The mechanism now: ${mechAuthor(t, st)}. ` : ''}${KEEP_SECTIONS(t)} Then: `
+const MECH_OR_CELLS = (t, st) => `First answer "mechanism or cells?" (mechanismOrCells): do these reds open new cells of the same mechanism, or do they show that the mechanism is wrong (it needs timers, thresholds, races or a provenance it cannot get)? In the second case you may replace the mechanism: a new section "Mechanism" in analyst.md (2-3 mechanisms with their cost, the invariant, the visible limits, the choice; a choice seen on the screen or resting on time goes into questions as "❓ owner: ...") and the matrix of cases on the new mechanism. ${st && st.mechSection ? `The mechanism now: ${mechAuthor(t, st)}. ` : ''}${KEEP_SECTIONS(t)} In analyst.md, group the findings by shared cause or explain why they are independent. Give a distinguishing check with expected and observed results that separates a missing case from a flawed assumption. Compare a local fix with a simplification that removes duplicated logic or state. Explain which option preserves the acceptance scenarios at lower cost. Choose "cells" only if the evidence supports the current mechanism. If evidence is missing, name the check still needed and do not declare ready. Then: `
 // A later analyst's answer "mechanism" makes it the author of the section (st.mechSection); "cells" leaves the author.
 const mechBy = (st, a, who) => { if (a && a.mechanismOrCells === 'mechanism') st.mechSection = `the analyst of the second ${who}` }
 const REWORK = (t, a) => (a && a.mechanismOrCells === 'mechanism' ? ` The analyst replaced the mechanism (section "Mechanism" of ${t.dir}/analyst.md): rework the code by it, and rewrite the guards of the old mechanism that no longer hold instead of patching them.` : '')
@@ -783,9 +783,14 @@ green - only if the brief's acceptance is met in full. red - the product fails a
 environment - red that the product did not cause, so a programmer has nothing to fix: ${FULL ? 'a guard run of yours' : "your or the programmer's full run"} cut off before its tally (killed, timed out, out of memory), the slot queue refused your heavy job (heavy.sh or guards-all.sh exited 77 or 78) or your waiting process vanished without an exit code - while your heavy.sh, started with run_in_background, is alive in the queue, keep waiting with a blocking Bash loop (a turn without a tool call ends your role): a long queue is not the environment -, disk or swap exhausted (node ${SCRIPTS}/env-check.js --path ${sq(t.wt)} --min-disk-gb ${ENV.minFreeDiskGB} --min-swap-mb ${ENV.swapMinMB}), Docker or your stack down for a reason outside the task's code. Put the cause and its evidence into environment; the task stops for the coordinator. Never use it for a red that the product causes.${note('tester')}`,
   Object.assign({ label: `test:${t.key}#${n}`, phase: 'Tester', schema: TEST_SCHEMA, agentType: roleType('tester') }, modelOf('tester')))
 
+// Only an explicit evidence-only rejection can return directly to the tester.
+const reviewSchema = t => !t.codexFacts || t.light || t.security ? REVIEW_SCHEMA : {
+  ...REVIEW_SCHEMA, properties: { ...REVIEW_SCHEMA.properties, testsOnly: { type: 'boolean',
+    description: 'True only on rejection solely for missing tests or evidence within tester permissions. False for any implementation, design, documentation or security issue.' } }
+}
 const review = (t, n, scope, st) => agent(`You are the REVIEWER (read only; you may rerun guards). ${RULES(t)} Report: ${t.dir}/review.md (round ${n}).${FULL ? `\nThe full guard run of the task was run by the workflow (${fullSeen(st)}): do not repeat it; check that its HEAD is the HEAD you review.` : ''}
-Read BRIEF.md, analyst.md (if any), prog.md, test.md, git log/diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}. Try to refute "done": cells of the matrix,${t.uc ? ` the alternative flows and errors of the use cases ${t.uc} (closed, not only the main flow),` : ''} guesses instead of data (thresholds, name lists), guards without mutations, the tester's evidence against the acceptance scenario (do not rerun the scenario). Write a section "What is not in the diff" in review.md: the sources of each new channel, state or data path (input events, existing data and old frames, nesting, parallel paths) that have no handling or no guard; such a finding is not docsOnly. One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for what the task does - name it, or "no".${t.light ? ` This task runs in the light mode: there is no tester role; the programmer-checker ran the acceptance - check its evidence in ${t.dir}/test.md against the acceptance scenario and its mutation table in prog.md.` : ''}${AGENTS_MD_REVIEW(t)} Verdict with file:line.${note('reviewer')}`,
-  Object.assign({ label: `review:${t.key}#${n}`, phase: 'Reviewer', schema: REVIEW_SCHEMA, agentType: roleType('reviewer') }, modelOf('reviewer')))
+Read BRIEF.md, analyst.md (if any), prog.md, test.md, git log/diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}. Try to refute "done": cells of the matrix,${t.uc ? ` the alternative flows and errors of the use cases ${t.uc} (closed, not only the main flow),` : ''} guesses instead of data (thresholds, name lists), guards without mutations, the tester's evidence against the acceptance scenario (do not rerun the scenario). Write a section "What is not in the diff" in review.md: the sources of each new channel, state or data path (input events, existing data and old frames, nesting, parallel paths) that have no handling or no guard; such a finding is not docsOnly. One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for what the task does - name it, or "no". When reviewing a repeated failure, challenge the diagnosis against the distinguishing check and the original acceptance scenarios. A design preference alone does not justify rejection.${t.light ? ` This task runs in the light mode: there is no tester role; the programmer-checker ran the acceptance - check its evidence in ${t.dir}/test.md against the acceptance scenario and its mutation table in prog.md.` : ''}${AGENTS_MD_REVIEW(t)} Verdict with file:line.${note('reviewer')}`,
+  Object.assign({ label: `review:${t.key}#${n}`, phase: 'Reviewer', schema: reviewSchema(t), agentType: roleType('reviewer') }, modelOf('reviewer')))
 
 const secReview = (t, n, scope) => agent(`You are the SECURITY REVIEWER (read only; you may rerun guards). ${RULES(t)} Report: ${t.dir}/review-sec.md (round ${n}).
 The brief marks the task as security work. Read BRIEF.md, ${CFG.threatModel ? `the threat model ${t.wt}/${CFG.threatModel}, ` : ''}git diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}, test.md. Look with an attacker's eyes: access by a guest and by another owner, swapped ids, malformed input, secrets (model keys, passes) leaking into responses, logs, postMessage, UI; does the tester have refusal guards for every input, and are they mutation-tested. Write a section "What is not in the diff" in review-sec.md: the sources of each new channel, state or data path (input events, existing data, nesting, parallel paths) that have no handling or no refusal guard; such a finding is not docsOnly. Verdict with file:line; docsOnly - only if the findings concern docs, guard wording or comments alone.${note('security-reviewer')}`,
@@ -823,6 +828,10 @@ async function reviewChecked(t, st, n, scope) {
   if (rejected && (limit || f)) st.rejections = (st.rejections || 0) + 1
   if (limit) return { fail: 'review limit: coordinator decision required', decisionRequired: true,
     review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).concat(f || []).join('\n') }
+  if (f && !rejected && t.codexFacts && (!rv || (t.security && !sv)) && !t.light && !scope && n === '1') {
+    const dirty = diffFail('reviewer', await diffCheck(t, 'reviewer', st.head))
+    if (!dirty) return { fail: f, infrastructureStage: 'review', environment: f }
+  }
   if (f) return { fail: f }
   if (!t.security) return { rv }
   const bad = [rv, sv].filter((v) => v.verdict !== 'done')
@@ -934,7 +943,7 @@ async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
     if (s1.fail) return s1
   }
   for (let r = 1; r <= maxRounds; r++) {
-    const x = await testChecked(t, st, `${tag}${r}`)
+    const x = await testChecked(t, st, `${tag}${r}`, skipFirst && r === 1 && t.codexFacts ? `Continue from test.md on ${st.head}. Verify earlier evidence, run missing checks and check affected dependencies. Coordinator handoff: ${t.start || ''}` : undefined)
     if (x.fail) return x
     const tr = x.tr
     log(`${t.title}: tester ${tag}${r} - ${tr.verdict}`)
@@ -961,7 +970,8 @@ async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
 // in product code), the second review confirms fixBehaviourUnchanged, and only an unconfirmed fix gets a tester round.
 // A rejection for code: tester, then the second review.
 async function reviewLoop(t, st, tag) {
-  const x1 = await reviewChecked(t, st, `${tag}1`)
+  const focus = t.codexFacts && st.rejections ? 'Recheck previous findings in review.md, changed paths and their dependencies against test.md. Reopen accepted items only with new evidence. Keep all security checks.' : ''
+  const x1 = await reviewChecked(t, st, `${tag}1`, focus)
   if (x1.fail) return x1
   const r1 = x1.rv
   log(`${t.title}: review ${tag}1 - ${r1.verdict}`)
@@ -971,11 +981,12 @@ async function reviewLoop(t, st, tag) {
   st.rejections = (st.rejections || 0) + 1
   if (st.rejections >= 2) return { fail: 'second review rejection', second: true, docsOnly: r1.docsOnly, review: r1.summary }
   const before = st.head
-  const sp = await progStep(t, st, `Review ${tag}1 - rejected${r1.docsOnly ? ' for docs only: fix the docs, guard wording or comments it names and change no behaviour' : ''}. Fix according to ${t.dir}/review.md:\n${r1.summary}`, `${tag}r`, `${t.dir}/review.md`)
+  const evidenceOnly = t.codexFacts && !t.security && !r1.docsOnly && r1.testsOnly === true
+  const sp = evidenceOnly ? { p: {} } : await progStep(t, st, `Review ${tag}1 - rejected${r1.docsOnly ? ' for docs only: fix the docs, guard wording or comments it names and change no behaviour' : ''}. Fix according to ${t.dir}/review.md:\n${r1.summary}`, `${tag}r`, `${t.dir}/review.md`)
   if (sp.fail) return sp
   const p = sp.p
   const testAfter = async () => {
-    const xt = await testChecked(t, st, `${tag}after-review`)
+    const xt = await testChecked(t, st, `${tag}after-review`, t.codexFacts ? `Read review.md. ${evidenceOnly ? "Address missing tests or evidence only. Return red for a product defect." : ""} Target the review findings and cases affected by git diff ${before}..${st.head}, including dependencies. Reuse only documented, still applicable evidence for unchanged cases. Run every missing acceptance check.` : undefined)
     if (xt.fail) return xt
     const tr = xt.tr
     if (tr.verdict === 'environment') return Object.assign(envStop(`${tag}after-review`, tr), { review: r1.summary })
@@ -995,7 +1006,7 @@ async function reviewLoop(t, st, tag) {
     const xt = await testAfter()
     if (xt.fail || xt.redAnalyst) return xt
   }
-  const scope = !r1.docsOnly ? ''
+  const scope = !r1.docsOnly ? (t.codexFacts ? `Recheck review.md findings, git diff ${before}..${st.head}, evidence in test.md and affected dependencies. Reopen accepted findings only for changed dependencies or new evidence. Report new defects with evidence. Keep all security checks.` : '')
     : `only the diff of the fix after review 1 (git diff ${before}..${st.head})${byPaths ? '' : `; it touches files outside docs and guards (${other.join(', ') || 'none reported'}): set fixBehaviourUnchanged=true only if that diff changes comments, wording or docs alone and no behaviour`}`
   const x2 = await reviewChecked(t, st, `${tag}2`, scope)
   if (x2.fail) return x2
@@ -1058,6 +1069,8 @@ async function chain(t0) {
   if (!pc.ok || pc.blockingQuestions.length) return withAn(stop(t, 'preconditions', { problems: pc.problems, questions: pc.blockingQuestions }))
   const r = await work(t, st)
   const lf = leftFail(st, 'end', await leftCheck(t, 'end'))
+  if (!lf && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)
+      && st.head && !t.light && !st.leftovers.length) r.confirmedHead = st.head
   const out = lf ? (r.status === 'stopped' ? Object.assign({}, r, { why: `${r.why}; ${lf}` }) : stop(t, lf, { review: r.review })) : r
   return withAn(st.leftovers.length ? Object.assign({}, out, { leftovers: st.leftovers }) : out)
 }
@@ -1120,8 +1133,10 @@ async function work(t, st) {
 const RESUMED = 'resumed at the train by a decision of resolve (the review of the earlier run was done)'
 async function resumeEntry(t, st) {
   const R = t.resume
+  if (t.codexFacts?.continued && (typeof verifyContinuation !== 'function' || !verifyContinuation(t.key)))
+    return stop(t, 'continuation evidence changed during preconditions')
   st.head = R.head
-  log(`${t.title}: resumed at ${R.at} on ${R.head} (a decision of resolve)`)
+  log(`${t.title}: resumed at ${R.at} on ${R.head} (${t.codexFacts && t.codexFacts.continued ? 'verified checkpoint' : 'a decision of resolve'})`)
   if (R.at === 'review' && R.since && !t.light) {
     const pc = await postCheck(t, R.since)
     const f = diffFail('tester', pc && pc.diff) || leftFail(st, 'tester', pc && pc.left)

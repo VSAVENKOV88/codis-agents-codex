@@ -101,6 +101,14 @@ const MOC = /^First answer "mechanism or cells\?"/;
   ok('M1. analystFirst: the chain runs pre>analyst>prog>test>review', x.r.status === 'done' && x.trace === 'pre>analyst>prog>test>review', x.trace + ' ' + JSON.stringify(x.r));
   ok('M1. the analyst prompt (its own part): a section "Mechanism" for a new channel, protocol, timing or state - 2-3 mechanisms with cost, invariant, visible limits, recommendation; screen or time -> "❓ owner", layer 3; judged by sense',
     mechSection(own(pOf(x, 'analyst'))), own(pOf(x, 'analyst')));
+  const reuse = s => s.includes('reuse an existing') && s.includes('requirement');
+  const reassess = s => ['shared cause', 'distinguishing check', 'local fix', 'simplification', 'acceptance scenarios', 'cells'].every(x => s.includes(x));
+  const reviewEvidence = s => s.includes('challenge the diagnosis') && s.includes('preference alone');
+  ok('Initial analyst considers reuse before proposing a new mechanism', reuse(own(pOf(x, 'analyst'))));
+  ok('Reviewer challenges the diagnosis against evidence', reviewEvidence(own(pOf(x, 'review'))));
+  ok('Role files and process rule carry the same obligations',
+    reuse(flat('agents/analyst.md')) && reassess(flat('agents/analyst.md')) && reviewEvidence(flat('agents/reviewer.md'))
+    && reassess(flat('rules/multi-agent.md')));
   ok('M1. agents/analyst.md: the same section "Mechanism"', mechSection(flat('agents/analyst.md')), flat('agents/analyst.md'));
   ok('M3. agents/analyst.md: after a second red or rejection first "mechanism or cells?", may replace the mechanism; the pass after status mechanism',
     /first answer "mechanism or cells\?"/.test(flat('agents/analyst.md')) && /may replace it/.test(flat('agents/analyst.md')) && /status `mechanism`/.test(flat('agents/analyst.md')), flat('agents/analyst.md'));
@@ -163,6 +171,7 @@ const MOC = /^First answer "mechanism or cells\?"/;
     JSON.stringify((AS.properties.mechanismOrCells || {}).enum) === '["mechanism","cells"]' && !AS.required.includes('mechanismOrCells'), JSON.stringify(AS.properties.mechanismOrCells));
   x = await run({ pre: [PRE], prog: [PROG, P2, P3], test: [RED('r1'), RED('r2'), GREEN], analyst: [Object.assign({}, AN, { mechanismOrCells: 'mechanism' })], review: [D] });
   let rs = reasonOf(pOf(x, 'analyst'));
+  ok('Reassess evidence after the second tester failure', reassess(rs), rs);
   ok('M3. the analyst of the second red tester round first answers "mechanism or cells?" and may replace the mechanism',
     MOC.test(rs) && /may replace the mechanism/.test(rs) && /section "Mechanism"/.test(rs) && /matrix of cases/.test(rs) && pOf(x, 'analyst').includes('r2'), rs);
   ok('M3. its answer "mechanism" reaches the programmer: rework by the new section "Mechanism", not only cells',
@@ -171,9 +180,11 @@ const MOC = /^First answer "mechanism or cells\?"/;
   ok('M3. answer "cells": the programmer gets the matrix, no rework of the mechanism', !/replaced the mechanism/.test(pOf(x, 'prog', 2)) && /matrix of cases/.test(pOf(x, 'prog', 2)), pOf(x, 'prog', 2));
   x = await run({ pre: [PRE], prog: [PROG, P2, P3], test: [GREEN, GREEN, GREEN], analyst: [AN], review: [REJ, REJ, D] });
   rs = reasonOf(pOf(x, 'analyst'));
+  ok('Reassess evidence after the second review failure', reassess(rs), rs);
   ok('M3. the analyst of the second rejection first answers "mechanism or cells?"', x.trace.includes('analyst') && MOC.test(rs) && /may replace the mechanism/.test(rs), x.trace + ' ' + rs);
   x = await run({ pre: [PRE], prog: [PROG, P2, P3], test: [GREEN], review: [D, D, D], analyst: [Object.assign({}, AN, { mechanismOrCells: 'mechanism' })], train: [ride(11), ride(11), ride(0)] }, TB, ONE);
   rs = reasonOf(pOf(x, 'analyst'));
+  ok('Reassess evidence after the second train failure', reassess(rs), rs);
   ok('M3. the analyst of the second red train first answers "mechanism or cells?"', x.r.status === 'done' && MOC.test(rs) && /may replace the mechanism/.test(rs) && /\/s\/train\/result\//.test(rs), x.trace + ' ' + rs);
   ok('M3. after the train analyst\'s "mechanism" the programmer reworks by the new section', /replaced the mechanism/.test(pOf(x, 'prog', 2)), pOf(x, 'prog', 2));
 

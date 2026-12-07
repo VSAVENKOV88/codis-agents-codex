@@ -17,7 +17,7 @@ const T = { key: 'x', title: 'X', dir: '/d', wt: '/w', branch: 'b', gdir: 'w', a
 const PRE = { ok: true, problems: [], blockingQuestions: [] };
 const PROG = { status: 'ready', changedFiles: ['src/a.js'], commits: ['c'], head: HP, mutations: 'm', fullRun: 'r', questions: [], summary: 's' };
 
-async function run(script, task, cfg = CFG, withExec = true) {
+async function run(script, task, cfg = CFG, withExec = true, verify) {
   const trace = [], since = [];
   const q = {}; for (const [k, v] of Object.entries(script)) q[k] = v.slice();
   const answer = (opts) => {
@@ -40,8 +40,8 @@ async function run(script, task, cfg = CFG, withExec = true) {
   };
   const pipeline = async (items, fn) => Promise.all(items.map((it) => fn(it)));
   const a = { owner: 'o', config: cfg, tasks: [task] };
-  const res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', SRC)(
-    agent, pipeline, null, () => {}, () => {}, a, withExec ? exec : undefined, withExec ? () => {} : undefined);
+  const res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'verifyContinuation', SRC)(
+    agent, pipeline, null, () => {}, () => {}, a, withExec ? exec : undefined, withExec ? () => {} : undefined, verify);
   return { r: res[0], trace: trace.join('>'), since };
 }
 
@@ -73,6 +73,17 @@ async function run(script, task, cfg = CFG, withExec = true) {
   x = await run({ pre: [PRE], diff: [{ ok: false, offending: ['src/a.js'] }, { ok: false, offending: ['src/a.js'] }] }, Object.assign({}, T, { resumeAt: 'train', head: HB, resumeSince: HB, base: 'arc' }), ONE);
   ok('Z5: a red reviewer post-check at the train entry -> stopped, no ride', x.r.status === 'stopped' && !/train-1/.test(x.trace), x.trace);
 
+  for (const at of ['tester', 'review', 'train']) {
+    const task = { ...T, base: 'arc', resumeAt: at, head: HB, resumeSince: HB, codexFacts: { name: 'w', continued: true } };
+    const script = { pre: [PRE], test: [{ verdict: 'green', head: HB, summary: '' }], review: [{ verdict: 'done', docsOnly: false, summary: '' }] };
+    x = await run(script, task, ONE, true, key => key === 'x');
+    ok('Codex: verified ' + at + ' runs only remaining roles', x.r.status === 'done' && !x.trace.includes('prog')
+      && x.trace.split('>').includes('test') === (at === 'tester') && x.trace.split('>').includes('review') === (at !== 'train')
+      && x.trace.includes('run:x:train-1'), x.trace);
+    x = await run(script, task, ONE, true, () => false);
+    ok('Codex: changed proof blocks ' + at, x.r.status === 'stopped' && x.r.why.includes('evidence changed')
+      && !/>(test|review|prog|run:)/.test(x.trace), x.trace);
+  }
   const refused = [
     [{ resumeAt: 'analyst', head: HP }, CFG, 'an unknown resumeAt'],
     [{ resumeAt: 'tester' }, CFG, 'no head'],

@@ -185,6 +185,13 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
   with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.
+  Codex 0.4.58+. After a tester environment stop, a missing first review verdict or a train environment
+  stop, repair the cause and use the ordinary confirmed restart above. Keep the accepted inputs unchanged.
+  Refer to a completed first analysis with `analysis` pointing at the task's analyst.md. Put new log paths
+  in `start`. Never supply resumeAt, resumeSince or head yourself for this route. Only an explicit resolve
+  decision allows caller-supplied resumeAt and head. The conductor verifies a private checkpoint under lock,
+  then verifies again after preconditions. Check log.txt for "verified continuation" and the actual role.
+  A mismatch falls back to ordinary gates or stops. Never bypass a fresh analyst, ledger block or diagnosis.
   Before updating the progress board, recheck the task's latest run line against the selected result and look up its
   existing board entry by task. If the run is still current, update the existing entry in place with the saved status
   and runId. Skip the write if those values are already recorded. Use the board's idempotent update by task key

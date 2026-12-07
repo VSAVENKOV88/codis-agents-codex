@@ -506,7 +506,8 @@ function cleanup() {
     fd = fake({ 'programmer@ts': [{ $sleep: 90, then: PROG }], default: Object.assign({}, DEFAULTS, { programmer: PROG, tester: GREEN, reviewer: DONE }) });
     s = start([task('tf'), task('ts')], fd);
     const tfState = path.join(s.j.runDir, 'tasks', 'tf.json');
-    until(() => (readJson(tfState) || {}).state === 'ended', 60000);
+    // Publishing the result precedes lock release. Observe both events.
+    until(() => (readJson(tfState) || {}).state === 'ended' && !fs.existsSync(lockOf('tf')), 60000);
     const tsRole = until(() => starts(fd, 'programmer').find((e) => e.cwd === path.join(SHARED, 'ts')));
     ok('T1 a task ended while its neighbour runs: its lock is removed at once, the neighbour keeps its lock, the conductor lives',
       (readJson(tfState) || {}).state === 'ended' && !fs.existsSync(lockOf('tf')) && fs.existsSync(lockOf('ts'))

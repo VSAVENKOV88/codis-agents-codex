@@ -84,6 +84,8 @@ function open(expected, cfg, run, owner) {
   if (!dir) return null;
   const update = project(dir, cfg);
   const uncertain = new Set();
+  const pending = new Map();
+  const continuation = require('./codex-continuation');
   const active = (key, fn) => update(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
     if (!r || r.run !== run || r.state !== 'active') fail('no active reservation');
@@ -151,9 +153,25 @@ function open(expected, cfg, run, owner) {
             fail('restart confirmation mismatch');
           (r.successors ||= []).push({ source, run });
         }
+        if (owner && t.codexFacts) {
+          const proof = continuation.inputs(t, ctx, cfg, git);
+          const next = continuation.choose(r, t, head, proof);
+          if (next) {
+            Object.assign(t, next);
+            ctx.continued = next.resumeAt;
+          }
+          pending.set(key, { t, ctx, proof });
+        }
+        delete r.continuation;
         Object.assign(r, { run, head, owner, state: 'active' });
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);
+    },
+    verify(key) {
+      const source = pending.get(key);
+      if (!source?.ctx.continued) return false;
+      const current = continuation.inputs(source.t, source.ctx, cfg, git);
+      return !!current && JSON.stringify(current) === JSON.stringify(source.proof);
     },
     reject(key) {
       // A workflow failure can still call finish. Never release a reservation after a lost verdict.
@@ -172,6 +190,13 @@ function open(expected, cfg, run, owner) {
       } else if (result?.status === 'done' || (result && !result.signal)) {
         delete r.infrastructure;
       }
+      const source = pending.get(key);
+      if (source && result?.confirmedHead && r.count < 2) {
+        const proof = continuation.inputs(source.t, source.ctx, cfg, git);
+        const point = continuation.capture(result, head, source.proof, proof, r.count);
+        if (point) r.continuation = point;
+      }
+      pending.delete(key);
       r.head = head;
       r.state = result && result.status === 'done' ? 'done' : r.count >= 3 ? 'blocked' : 'idle';
     }),

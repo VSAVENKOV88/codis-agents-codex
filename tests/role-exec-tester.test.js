@@ -79,12 +79,21 @@ ok('T1 the raw answers with optional nulls do not pass the original schema (vali
 // ---- the call sites of role-chain.js: kind, agentType, effort, schema
 const defCheck = /const checkOpts = [^\n]*/.exec(SRC)[0];
 const SITES = [];
+const schemaSource = SRC.slice(SRC.indexOf('const reviewSchema ='), SRC.indexOf('const review = (t, n, scope, st)'));
+const reviewFor = vm.runInNewContext(schemaSource + '\nreviewSchema', { REVIEW_SCHEMA: S.REVIEW_SCHEMA });
+const codexReview = reviewFor({ codexFacts: {} });
+ok('T2 Codex evidence verdict is optional and unavailable to security and light reviews',
+  reviewFor({}) === S.REVIEW_SCHEMA && reviewFor({ codexFacts: {}, security: true }) === S.REVIEW_SCHEMA
+  && reviewFor({ codexFacts: {}, light: true }) === S.REVIEW_SCHEMA
+  && !RX.schemaProblems(codexReview).length && strict(codexReview).properties.testsOnly.type.includes('null')
+  && validate({ ...U.REVIEW_SCHEMA, testsOnly: 'yes' }, codexReview).length > 0);
 for (const line of SRC.split('\n')) {
   let m = /label: `([a-z]+):\$\{t\.key\}[^`]*`/.exec(line);
   if (m && m[1] !== 'env' && !/const checkOpts/.test(line)) {
     const at = /agentType: (?:roleType\('([a-z-]+)'\)|'(general-purpose)')/.exec(line);
     const ef = /effort: '([a-z]+)'/.exec(line);
-    const sc = /schema: ([A-Z_]+_SCHEMA)/.exec(line);
+    const sc = m[1] === 'review' && line.includes('schema: reviewSchema(t)') ? [null, 'REVIEW_SCHEMA']
+      : /schema: ([A-Z_]+_SCHEMA)/.exec(line);
     SITES.push({ kind: m[1], role: at && at[1], gp: !!(at && at[2]), effort: ef ? ef[1] : undefined, schema: sc && sc[1], line: line.trim().slice(0, 80) });
   }
   m = /checkOpts\(`([a-z]+):\$\{t\.key\}[^`]*`, [^,]+, ([A-Z_]+_SCHEMA), retry\)/.exec(line);
@@ -140,12 +149,15 @@ ok('T3 strict(): no object or array of the output is an object of the input, at 
       ok(`T2 C prefix "${prefix}" ${opts.label} (${agentType}): launched and ok`, pc.length === 1 && rc && validate(rc, S[s.schema]).length === 0
         && (agentType === 'general-purpose' ? !pc[0].argv.includes('--agent') : pc[0].argv[pc[0].argv.indexOf('--agent') + 1] === agentType), JSON.stringify({ rc, logs: logs.slice(-1) }));
       const n1 = launched.length;
-      answer = { rc: 0, output: G6[s.schema] };
+      const isReview = s.kind === 'review';
+      if (isReview) opts.schema = codexReview;
+      answer = { rc: 0, output: isReview ? JSON.stringify({ ...JSON.parse(G6[s.schema]), verdict: 'rejected', docsOnly: false, testsOnly: true }) : G6[s.schema] };
       const rx = await X('task\n', opts);
+      if (isReview) ok('T2 Codex adapter retains explicit testsOnly', rx?.testsOnly === true);
       const px = launched.slice(n1);
       if (CODEX_RUNS.has(s.kind)) {
         ok(`T2 X prefix "${prefix}" ${opts.label}: launched and ok (${px[0] ? px[0].argv.join(' ').slice(0, 60) : 'not launched'})`,
-          px.length === 1 && rx && validate(rx, S[s.schema]).length === 0 && px[0].stdin.startsWith(agentType === 'general-purpose' ? 'task' : fs.readFileSync(path.join(ROOT, 'agents', `${s.role}.md`), 'utf8').replace(/^---[\s\S]*?\n---\n/, '').trim()),
+          px.length === 1 && rx && validate(rx, opts.schema).length === 0 && px[0].stdin.startsWith(agentType === 'general-purpose' ? 'task' : fs.readFileSync(path.join(ROOT, 'agents', `${s.role}.md`), 'utf8').replace(/^---[\s\S]*?\n---\n/, '').trim()),
           JSON.stringify({ rx, logs: logs.slice(-1) }));
       } else {
         ok(`T2 X prefix "${prefix}" ${opts.label}: refused, nothing launched`, px.length === 0 && rx === null && records(TASKS.K.dir).slice(-1)[0].outcome === 'refused');

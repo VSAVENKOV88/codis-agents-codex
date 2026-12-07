@@ -80,6 +80,20 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
 
 (async () => {
   let x;
+  const facts = { ...T, codexFacts: { name: 'w', untracked: [] } };
+  const evidence = { ...REJ, testsOnly: true };
+  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN, GREEN], review: [evidence, D] }, facts);
+  ok('Codex: evidence-only rejection goes directly to tester and focused review', x.r.status === 'done'
+    && x.trace === 'pre>prog>test>review>test>review' && pOf(x, 'review', 1).includes('affected dependencies'), J(x));
+  x = await run({ pre: [PRE], prog: [PROG, P2], test: [GREEN, GREEN], review: [REJ, D] }, facts);
+  ok('Codex: product rejection retains programmer and tester', x.r.status === 'done'
+    && x.trace === 'pre>prog>test>review>prog>test>review', J(x));
+  x = await run({ pre: [PRE], prog: [PROG], test: [{ verdict: 'environment', environment: 'host', head: 'P' }] }, facts);
+  ok('Codex: tester environment records checked head', x.r.infrastructureStage === 'tester' && x.r.confirmedHead === 'P', J(x));
+  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN], review: [null] }, facts);
+  ok('Codex: missing review records checked head', x.r.infrastructureStage === 'review' && x.r.confirmedHead === 'T', J(x));
+  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN], review: [D], train: [ride(75)] }, { ...facts, base: 'arc' }, ONLY);
+  ok('Codex: train infrastructure stop records verified head', x.r.infrastructureStage === 'train' && x.r.confirmedHead === 'T', J(x));
   // The coordinator supplies the gate. Role host, task JSON and project config cannot select it.
   const cycle = { pre: [PRE], prog: [PROG, P2, P3, P4], test: [GREEN, GREEN, GREEN, GREEN],
     review: [REJ, REJ, REJ, D], analyst: [AN] };
@@ -283,7 +297,7 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
   ok('D3. coordinator skill: a relaunch passes prior from the reports of the earlier run', /`prior`/.test(co) && /testerReds/.test(co) && !/say so in `start`/.test(co), '');
   const cl = read('CHANGELOG.md');
   ok('D4. CHANGELOG: 0.4.17 names prior', /## 0\.4\.17\b[\s\S]*?`prior`[\s\S]*?## 0\.4\.16\b/.test(cl), '');
-  ok('D4. version 0.4.57 in package.json and plugin.json (the one pin of the version, moved at each bump)', /"version": "0\.4\.57"/.test(read('package.json')) && /"version": "0\.4\.57"/.test(read('.claude-plugin/plugin.json')), '');
+  ok('D4. version 0.4.58 in package.json and plugin.json (the one pin of the version, moved at each bump)', /"version": "0\.4\.58"/.test(read('package.json')) && /"version": "0\.4\.58"/.test(read('.claude-plugin/plugin.json')), '');
   ok('D5. rule role:testerred and both skills: copy the counts of the run results (counts), the field rejections',
     /`counts`/.test(rule('testerred')) && /rejections/.test(rule('testerred')) && /`counts`/.test(co) && /`counts`/.test(rc), rule('testerred'));
   const prow = (read('skills/role-chain/SKILL.md').match(/^\| `prior` \|.*$/m) || [''])[0];

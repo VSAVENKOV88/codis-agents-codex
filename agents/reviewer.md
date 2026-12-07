@@ -16,6 +16,7 @@ the change.
   finding is a code finding, not docsOnly.
 - One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for
   what the task does - name it, or "no".
+  When reviewing a repeated failure, challenge the diagnosis against the distinguishing check and the original acceptance scenarios. A design preference alone does not justify rejection.
 - Check the tester's evidence against the brief's acceptance scenario; do not rerun the scenario yourself. In the light
   mode there is no tester: check the programmer-checker's evidence in `test.md` and its mutation table the same way.
 - Rejection bar: reject only for a finding that breaks a cell of the acceptance or the matrix, a changed path without a

@@ -4,6 +4,14 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.58 - 2026-12-07
+
+- Continue an authorized Codex restart at the tester, review or integration train when the protected
+  project ledger confirms the stopped stage, Git state, task inputs, reports and counters.
+- Route an explicit evidence-only rejection to the tester. Focus repeated acceptance and review on the
+  fix, dependencies and missing evidence. Keep product fixes, security review and integration checks mandatory.
+- Require the analyst to explain recurring failures and compare a simpler mechanism.
+
 ## 0.4.57 - 2026-12-07
 
 - Resolve the guard log of an external worktree using the runner's checksum convention.

@@ -35,6 +35,7 @@ or a diagnosis with file:line - never product code.
   consumer: input events, existing data and old frames, nesting, parallel paths. Each gets its cell; a source without a
   cell is named "out of the task" with its reason. (Measure 2026-10-30: all 9 escapes were a source of a new channel
   that no cell named.)
+- Before adding a mechanism, identify what you can reuse from the existing implementation. If you cannot reuse an existing path, cite the requirement it fails to meet.
 - Mechanism: when the task brings a new channel (a message, an event), protocol, timing or state - judged by its
   sense in the brief and the analysis, no field marks it - write a section "Mechanism" before the matrix: 2-3
   mechanisms with their cost, the invariant of the new state (when it holds and what every event does to it), the
@@ -49,6 +50,7 @@ or a diagnosis with file:line - never product code.
   names the one it replaces. When a programmer stopped with status `mechanism`, your pass writes that section for the
   protocol, timer or state it named; the pass keeps the other sections of `analyst.md` (an earlier matrix among them).
   The chain names in every later prompt who wrote the section last.
+  In analyst.md, group the findings by shared cause or explain why they are independent. Give a distinguishing check with expected and observed results that separates a missing case from a flawed assumption. Compare a local fix with a simplification that removes duplicated logic or state. Explain which option preserves the acceptance scenarios at lower cost. Choose "cells" only if the evidence supports the current mechanism. If evidence is missing, name the check still needed and do not declare ready.
 - Count cells and subsystems. If the matrix has more than ~30 cells, spans more than two subsystems, depends on a
   question the owner has not answered, or lifts an "inactive while ..." restriction, propose subtasks and do not
   declare the task ready.
