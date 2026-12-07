@@ -346,3 +346,75 @@ fs.writeFileSync(doc, body);
 assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha), /unsettled/);
 assert.equal(inbox().ledger.count, 5);
 checkGate.finish(inputs.key, { status: 'done' }, sha);
+
+// A coordinator answered a programmer on a strictly newer commit. The old stop is immutable.
+{
+  const id = 'answer-coordinator', origin2 = path.join(config.sharedDir, 'runs', id);
+  fs.mkdirSync(path.join(origin2, 'tasks'), { recursive: true });
+  const put = (name, data) => fs.writeFileSync(path.join(origin2, name + '.json'), JSON.stringify(data));
+  const stop = { ...stoppedReview, why: 'programmer: an answer is needed', questions: ['coordinator: verify host checks'] };
+  delete stop.decisionRequired;
+  const saveStop = row => {
+    put('results', {runId: id, exitCode: 3, admission: {version: 1, tasks: {[inputs.key]: 'held'}}, results: [row]});
+    put('tasks/' + inputs.key, {state: 'ended', result: row});
+  };
+  saveStop(stop);
+  put('request', {...request, runId: id});
+  put('handoff.restart-' + inputs.key, {...claim, runId: id});
+  put('handoff.restart.confirmed-' + inputs.key, {...claim, runId: id, digest: digestOf(proof)});
+  blockedRow.run = id;
+  resetLedger();
+  const brief = 'stage two\nrun: ' + id + ' ' + origin2 + ' pid 123 host codex 2026-12-08\n';
+  report('BRIEF', brief);
+  git(ticketTree, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'answer');
+  const next = git(ticketTree, 'rev-parse', 'HEAD');
+  const evidence = ['Codex-advance:', inputs.key, id, sha, next].join(' ') + '\nVerified isolated host checks.';
+  const doc2 = path.join(taskDir, 'analysis-' + id + '.md');
+  const text = ['Codex-return:', inputs.key, id, next, digestOf(brief)].join(' ') + '\nupdated matrix';
+  fs.writeFileSync(doc2, text);
+  const args = ['--shared', config.sharedDir, '--analysis', doc2];
+  const prepare = effort => AC.main(['prepare', ...args, '--worktree', ticketTree, '--task', inputs.key,
+    '--model', 'gpt-6.2-astra', '--effort', effort]);
+  assert.equal(prepare('low;unsafe').code, 64);
+  const ready = prepare('low');
+  assert.equal(ready.code, 0, ready.message);
+  const base = path.join(ready.out.dir, 'runs', '1.');
+  assert.ok(JSON.parse(fs.readFileSync(base + 'prepared')).argv.includes('model_reasoning_effort="low"'));
+  fs.writeFileSync(base + 'running', JSON.stringify({ pid: process.pid }));
+  fs.writeFileSync(base + 'exit', '0');
+  fs.writeFileSync(base + 'json', JSON.stringify({analysisSha256: digestOf(text), tasks: [inputs.key],
+    verdict: 'ready', significantGaps: 0, report: '# Analysis check\nTasks: ' + inputs.key + '\nVerdict: ready\nSignificant gaps: 0\n\n## Closure\n'}));
+  assert.equal(AC.main(['collect', ...args, '--run', '1', '--append']).code, 0);
+  const action = (cmd, digest = 'bad', targetHead = next) => spawnSync(process.execPath, [require.resolve('../scripts/codex-review'),
+    cmd, file, inputs.key, id, targetHead, 'reviewed answer', digest], {encoding:'utf8'});
+  assert.notEqual(action('inspect-advance').status, 0);
+  report('advance-' + id, evidence);
+  assert.notEqual(action('inspect-analysis').status, 0);
+  assert.notEqual(action('inspect-advance', 'bad', sha).status, 0);
+  saveStop({...stop, why:'review limit: coordinator decision required'});
+  assert.notEqual(action('inspect-advance').status, 0);
+  saveStop(stop);
+  const result = action('inspect-advance');
+  assert.equal(result.status, 0, result.stderr);
+  const point = JSON.parse(result.stdout);
+  assert.deepEqual(point.advance.commits, [next]);
+  assert.equal(point.advance.sourceHead, sha);
+  assert.notEqual(action('approve-advance').status, 0);
+  report('advance-' + id, evidence + 'changed');
+  assert.notEqual(action('approve-advance', point.digest).status, 0);
+  report('advance-' + id, evidence);
+  assert.equal(action('approve-advance', point.digest).status, 0);
+  assert.notEqual(action('approve-advance', point.digest).status, 0);
+  const gate = policy.open(dir, config, 'after-answer', owner);
+  const nextTask = () => ({...checkedTask(), analysis:doc2, restartOf:id});
+  assert.throws(() => gate.begin(nextTask(), {...target}, sha), /decision HEAD changed/);
+  report('advance-' + id, evidence + 'changed');
+  assert.throws(() => gate.begin(nextTask(), {...target}, next), /checked analysis changed/);
+  report('advance-' + id, evidence);
+  const row = nextTask();
+  gate.begin(row, {...target}, next);
+  assert.equal(row.codexFacts.checkedAnalysis, true);
+  assert.equal(gate.verify(inputs.key), true);
+  assert.equal(JSON.parse(fs.readFileSync(ledger)).tasks.find(x => x.key === inputs.key).count, 5);
+  gate.finish(inputs.key, {status:'done'}, next);
+}

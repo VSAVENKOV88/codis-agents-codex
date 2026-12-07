@@ -148,12 +148,14 @@ function open(expected, cfg, run, owner) {
             fail('coordinator diagnosis required for ' + r.run + ' at ' + r.infrastructure.stage);
           (r.diagnoses ||= []).push({ ...d, stage: r.infrastructure.stage, successor: run });
         }
-        if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
+        const decision = r.state === 'approved' && r.decisions.at(-1);
+        if (decision && (decision.targetHead || r.head) !== head) fail('decision HEAD changed');
+        if (decision?.targetHead && !decision.analysisDigest) fail('missing advance evidence');
         const testerOnly = r.state === 'approved' && !!r.testerApproval;
         const checked = r.state === 'approved' && r.decisions.at(-1).analysisDigest;
         if (checked) {
           if (!owner || !t.codexFacts || testerOnly || r.continuation ||
-              checked !== approvalDigest(r, analysisPoint(r, cfg, t))) fail('checked analysis changed');
+              checked !== approvalDigest(r, analysisPoint(r, cfg, t, head))) fail('checked analysis changed');
           t.codexFacts.checkedAnalysis = true;
         }
         const fresh = !!checked || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
@@ -276,10 +278,11 @@ function testerPoint(r, config) {
 }
 
 // The owner attests a single, independently checked return. No task flag grants this permission.
-function analysisPoint(r, config, candidate) {
+function analysisPoint(r, config, candidate, head = r.head) {
   const CB = require('./chain-brief');
   const AC = require('./analysis-check');
-  const { key, run, head, wt } = r;
+  const { key, run, wt } = r;
+  const advanced = head !== r.head;
   const hash = raw => createHash('sha256').update(raw).digest('hex');
   const same = require('util').isDeepStrictEqual;
   const json = file => JSON.parse(readText(file));
@@ -296,9 +299,31 @@ function analysisPoint(r, config, candidate) {
   const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
   if (req.host !== 'codex' || req.profile !== profile(true) || done.exitCode !== 3 ||
       done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
-      !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== head ||
-      !row.decisionRequired || !row.counts || task.branch !== r.branch ||
+      !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== r.head ||
+      (!advanced && !row.decisionRequired) || !row.counts || task.branch !== r.branch ||
       fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
+  let advance;
+  if (advanced) {
+    if (!/^[a-f0-9]{40}$/.test(head) || !/^[a-f0-9]{40}$/.test(r.head) || r.continuation ||
+        row.why !== 'programmer: an answer is needed' || !Array.isArray(row.questions) ||
+        !row.questions.some(q => typeof q === 'string' && q.includes('coordinator:')))
+      fail('expected a programmer handoff to the coordinator');
+    // Walk actual commit parents, excluding unrelated histories, merges and replacement refs.
+    const lines = git(wt, '--no-replace-objects', 'rev-list', '--parents', r.head + '..' + head).split('\n');
+    let cursor = head;
+    const commits = [];
+    for (const line of lines) {
+      const parts = line.split(' ');
+      if (parts.length !== 2 || parts[0] !== cursor) fail('expected a linear advance');
+      commits.unshift(cursor);
+      cursor = parts[1];
+    }
+    if (cursor !== r.head || !commits.length) fail('advance does not descend from stopped HEAD');
+    const evidence = readText(path.join(path.dirname(src.brief), 'advance-' + run + '.md'));
+    const header = ['Codex-advance:', key, run, r.head, ...commits].join(' ') + '\n';
+    if (!evidence.startsWith(header) || !evidence.slice(header.length).trim()) fail('missing coordinator evidence');
+    advance = { sourceHead: r.head, targetHead: head, commits, evidence: hash(evidence), stop: hash(JSON.stringify(row)) };
+  }
   const analysis = path.join(path.dirname(src.brief), 'analysis-' + run + '.md');
   const text = readText(analysis), sha = hash(text), brief = hash(readText(src.brief));
   if (!text.startsWith('Codex-return: ' + [key, run, head, brief].join(' ') + '\n') ||
@@ -310,7 +335,7 @@ function analysisPoint(r, config, candidate) {
       candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
-  return { analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
+  return { ...(advance ? { advance } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
     evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
 }
 
@@ -328,10 +353,10 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
   }
-  if (cmd === 'inspect-analysis') {
+  if (cmd === 'inspect-analysis' || cmd === 'inspect-advance') {
     const row = project(profile(true), config, true)(({ tasks }) => tasks.find(x => x.key === key));
-    if (!row || row.state !== 'blocked' || row.run !== run || row.head !== head) fail('no matching blocked run');
-    const point = analysisPoint(row, config);
+    if (!row || row.state !== 'blocked' || row.run !== run || !head || (row.head !== head) !== (cmd === 'inspect-advance')) fail('no matching blocked run');
+    const point = analysisPoint(row, config, undefined, head);
     console.log(JSON.stringify({ ...point, digest: approvalDigest(row, point) }));
     return;
   }
@@ -342,7 +367,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     console.log(JSON.stringify({ ...point, digest: approvalDigest(row, point) }));
     return;
   }
-  if (!['approve', 'approve-analysis', 'approve-tester', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|approve-analysis|approve-tester|recover CONFIG KEY RUN HEAD REASON [DIGEST]');
+  if (!['approve', 'approve-analysis', 'approve-advance', 'approve-tester', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|approve-analysis|approve-advance|approve-tester|recover CONFIG KEY RUN HEAD REASON [DIGEST]');
   project(profile(true), config)(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
     if (cmd === 'recover') {
@@ -354,9 +379,9 @@ function admin([cmd, file, key, run, head, reason, digest]) {
       Object.assign(r, { state: 'blocked', count: Math.max(3, r.count), head });
       return;
     }
-    if (!r || r.state !== 'blocked' || r.run !== run || r.head !== head) fail('no matching blocked run');
-    if (cmd === 'approve-analysis') {
-      if (r.continuation || digest !== approvalDigest(r, analysisPoint(r, config))) fail('analysis approval digest changed');
+    if (!r || r.state !== 'blocked' || r.run !== run || !head || (r.head !== head) !== (cmd === 'approve-advance')) fail('no matching blocked run');
+    if (cmd === 'approve-analysis' || cmd === 'approve-advance') {
+      if (r.continuation || digest !== approvalDigest(r, analysisPoint(r, config, undefined, head))) fail('analysis approval digest changed');
     }
     if (cmd === 'approve-tester') {
       const point = testerPoint(r, config);
@@ -365,7 +390,9 @@ function admin([cmd, file, key, run, head, reason, digest]) {
       r.testerApproval = point.digest;
     }
     r.state = 'approved';
-    (r.decisions ||= []).push({ run, head, reason, ...(cmd === 'approve-analysis' ? { analysisDigest: digest } : {}), ...(r.testerApproval ? { testerDigest: digest } : {}), at: new Date().toISOString() });
+    (r.decisions ||= []).push({ run, head: r.head, reason,
+      ...(cmd === 'approve-advance' ? { targetHead: head, analysisDigest: digest } : {}),
+      ...(cmd === 'approve-analysis' ? { analysisDigest: digest } : {}), ...(r.testerApproval ? { testerDigest: digest } : {}), at: new Date().toISOString() });
   });
 }
 

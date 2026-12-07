@@ -422,6 +422,19 @@ an exec session; managed app-server daemon 0.169.0 in the homes. The latter is o
 no network forecast at startup. Trust surviving an update with unchanged hooks/ is unavailable: Codex hashes the
 whole installed directory. The replacement is preflight refusal with the owner's recovery commands.
 
+### Coordinator commits after a programmer question
+
+Only for a blocked programmer question addressed to the coordinator, with no continuation.
+Keep the original stop, branch, counts and task. Verify a clean linear history from the stop
+and check each commit. Save advance-<run-id>.md beside BRIEF.md with the exact first line
+`Codex-advance: <key> <run-id> <stop-head> <commit-1> ... <target-head>` (full hashes,
+oldest first), followed by the verified evidence. Use the target HEAD for the return analysis
+and the usual single consultation and Closure. For a distinct owner decision use
+`inspect-advance <config> <key> <run-id> <target-head>` and then owner-only
+`approve-advance <config> <key> <run-id> <target-head> "<reason>" <digest>` via codex-review.js.
+Recheck the exact source, history, evidence and digest. No automatic approval or retry.
+The ordinary restart handoff and one-use confirmation are still required.
+
 ## Check the analysis
 
 ### Codex limits and closure
@@ -492,7 +505,7 @@ task and feature folders; no result of an earlier run is removed or overwritten,
 `run` runs under the fourth rule and is the only start of the checker. Never run `codex exec` directly: no rule lets it
 out, and on a window that asks for it the owner refuses.
 
-1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> --model <model> --brief <brief>`
+1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> --model <model> [--effort low|medium|high|xhigh] --brief <brief>`
    (`--task` once per key the check is for; `--use-cases` and `--spec` when the task has them; `<model>`: `codex.models`
    of the project config for `roleModel`, never above the model of `opus`). It copies the analysis as
    `analysis-<sha256>.md`, writes `task-<n>.md` (the checker's text without its frontmatter, then the task: the copy,

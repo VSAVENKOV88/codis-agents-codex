@@ -4,6 +4,12 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.67 - 2026-12-08
+
+- Support an owner-approved return after a programmer question and verified coordinator commits.
+  Bind the linear history, evidence, consultation and current task to one restart.
+- Allow an explicit reasoning effort for the read-only analysis consultation.
+
 ## 0.4.66 - 2026-12-08
 
 - Make the Codex analysis checker an adviser. The coordinator records decisions

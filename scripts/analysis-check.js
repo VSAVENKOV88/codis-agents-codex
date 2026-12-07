@@ -208,8 +208,10 @@ function runNumbers(runsDir) {
 const answersDir = (dir, n) => path.join(dir, 'runs', `${n}.answers`);
 const runFile = (dir, n, suffix) => path.join(dir, 'runs', `${n}.${suffix}`);
 // The argv of the checker of run n: the template of this copy of the plugin, with the worktree and the model.
-const checkerArgv = (dir, n, worktree, model) => ['codex', 'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
-  '--output-schema', SCHEMA, '-o', runFile(dir, n, 'json'), '-C', worktree, '-m', model, `Read ${path.join(dir, `task-${n}.md`)} and do what it says.`];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const checkerArgv = (dir, n, worktree, model, effort) => ['codex', 'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check',
+  '--output-schema', SCHEMA, '-o', runFile(dir, n, 'json'), '-C', worktree, '-m', model,
+  ...(effort ? ['-c', 'model_reasoning_effort="' + effort + '"'] : []), `Read ${path.join(dir, `task-${n}.md`)} and do what it says.`];
 
 // The journal of run n: its readable entries in order, the numbers of entries that cannot be read (being written by
 // another command, or damaged), the append markers and unknown files.
@@ -429,7 +431,7 @@ const quote = (a) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/([
 function parse(argv) {
   const [cmd, ...rest] = argv;
   const o = { cmd, task: [], given: [] };
-  const one = ['--shared', '--analysis', '--worktree', '--model', '--brief', '--use-cases', '--spec', '--again', '--abandon', '--reason', '--sha', '--run', '--exit'];
+  const one = ['--shared', '--analysis', '--worktree', '--model', '--effort', '--brief', '--use-cases', '--spec', '--again', '--abandon', '--reason', '--sha', '--run', '--exit'];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '--task') { if (rest[i + 1] == null) throw new Exit(64, '--task needs a value'); o.task.push(rest[++i]); }
@@ -566,6 +568,7 @@ function prepare(o) {
   if (o.task.some((t) => !KEY.test(t))) throw new Exit(64, `a task key is [A-Za-z0-9._-]+: ${o.task.join(', ')}`);
   if (o.abandon != null && (!/^\d+$/.test(o.abandon) || !o.reason)) throw new Exit(64, '--abandon <n> needs a run number and --reason <text>');
   if (o.again === '') throw new Exit(64, '--again needs a reason');
+  if (o.effort !== undefined && !EFFORTS.includes(o.effort)) throw new Exit(64, 'invalid checker effort');
   if (!MODEL.test(o.model)) throw new Exit(64, `--model is [A-Za-z0-9][A-Za-z0-9._-]*: ${o.model}`);
   const shared = path.resolve(o.shared);
   const analysis = path.resolve(o.analysis);
@@ -612,7 +615,7 @@ function prepare(o) {
   checkCopy(dir, sha);
   const n = (s.runs.length ? Math.max(...s.runs.map((r) => r.run)) : 0) + 1;
   const task = path.join(dir, `task-${n}.md`);
-  const argv = checkerArgv(dir, n, path.resolve(o.worktree), o.model);
+  const argv = checkerArgv(dir, n, path.resolve(o.worktree), o.model, o.effort);
   const mark = { tasks: o.task, analysis, at: new Date().toISOString(), argv };
   if (o.again) mark.again = o.again;
   if (!claimRun(runsDir, n, mark)) throw new Exit(3, PENDING(n, cmdOf(n)), view(survey(shared, analysis, sha), o.task));
@@ -710,7 +713,8 @@ function checkedArgv(dir, n) {
   try { isDir = typeof w === 'string' && fs.statSync(w).isDirectory(); } catch { /* not there */ }
   if (typeof w !== 'string' || !path.isAbsolute(w) || w.startsWith('-') || !isDir) throw bad(`the worktree -C ${JSON.stringify(w)} is not the absolute path of a folder`);
   if (typeof m !== 'string' || !MODEL.test(m)) throw bad(`the model -m ${JSON.stringify(m)} is not [A-Za-z0-9][A-Za-z0-9._-]*`);
-  const want = checkerArgv(dir, n, w, m);
+  const effort = EFFORTS.find(e => at('-c') === 'model_reasoning_effort="' + e + '"');
+  const want = checkerArgv(dir, n, w, m, effort);
   if (JSON.stringify(a) !== JSON.stringify(want)) {
     const i = want.findIndex((x, k) => a[k] !== x);
     throw bad(`it differs from the template at argument ${i < 0 ? want.length : i} (${JSON.stringify(a[i < 0 ? want.length : i])}, the template has ${JSON.stringify(i < 0 ? null : want[i])})`);
