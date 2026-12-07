@@ -135,8 +135,10 @@ function open(expected, cfg, run, owner) {
           const base = path.join(prior.runDir, 'handoff.restart-' + key);
           const claim = JSON.parse(readText(base + '.json'));
           const confirmation = JSON.parse(readText(path.join(prior.runDir, 'handoff.restart.confirmed-' + key + '.json')));
-          if (!/^[a-f0-9]{32}$/.test(t.restartToken) || [claim, confirmation].some(c =>
-            c.runId !== source || c.task !== key || c.effect !== 'restart' || c.token !== t.restartToken))
+          if (typeof t.restartToken !== 'string' || !/^[a-f0-9]{32}$/.test(t.restartToken)
+              || confirmation.digest !== createHash('sha256').update(t.restartToken).digest('hex')
+              || !/^[a-f0-9]{32}$/.test(claim.token) || confirmation.token !== claim.token
+              || [claim, confirmation].some(c => c.runId !== source || c.task !== key || c.effect !== 'restart'))
             fail('restart confirmation mismatch');
           (r.successors ||= []).push({ source, run });
         }

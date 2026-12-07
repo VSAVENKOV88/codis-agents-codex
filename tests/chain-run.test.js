@@ -161,6 +161,9 @@ function cleanup() {
       const later = fake({ programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
       ok('G5: unconfirmed restart runs no role', invoke(restart, later).j.tasks.adjacent !== 'held' && !starts(later).length);
       const confirm = cr(['handoff', mixed.runId, 'adjacent', '--config', CFG, '--effect', 'restart', '--confirm', grant.token], env);
+      ok('G5: a visible confirmation file and the original claim cannot start a role',
+        invoke(restart, later).j.tasks.adjacent !== 'held' && !starts(later).length);
+      restart.restartToken = JSON.parse(confirm.stdout).token;
       const successor = invoke(restart, later);
       const replay = invoke(restart, later);
       ok('G5: successor bound before ready, no replay after completion and lost stdout',

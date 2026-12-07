@@ -176,7 +176,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   operation. Immediately before acting, repeat that command with `--confirm <token>` from the grant. Require
   exit 0 and confirmed. A held, interrupted or corrupt claim never authorizes a retry. Check the board, saved start
   reply and the successor registration for that exact predecessor. Unknown outcomes go to the owner.
-  For an ordinary restart set `restartOf` to the original run id and `restartToken` to the confirmed restart token
+  For an ordinary restart set `restartOf` to the original run id and `restartToken` to the new token returned by confirmed (never the grant token)
   in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
   with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.

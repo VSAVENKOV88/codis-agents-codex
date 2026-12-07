@@ -1482,10 +1482,10 @@ function handoff(argv) {
     }
     const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
     const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
-    const persist = target => {
+    const persist = (target, record = fields) => {
       const fd = fs.openSync(target, 'wx', 0o600);
       try {
-        fs.writeFileSync(fd, JSON.stringify(fields) + '\n');
+        fs.writeFileSync(fd, JSON.stringify(record) + '\n');
         fs.fsyncSync(fd);
       } finally { fs.closeSync(fd); }
       const parent = fs.openSync(dir, 'r');
@@ -1500,8 +1500,13 @@ function handoff(argv) {
     const afterClaim = refusalFor(fresh, key);
     if (afterClaim) return answer(4, afterClaim.state, afterClaim);
     // An interrupted or refused confirmation leaves only the reservation, never a usable restart.
-    if (a.confirm) persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'));
-    return answer(0, a.confirm ? 'confirmed' : 'granted', fields);
+    if (!a.confirm) return answer(0, 'granted', fields);
+    // Only the successful response discloses the restart token. A visible record after failed fsync is insufficient.
+    const crypto = require('crypto');
+    const proof = crypto.randomBytes(16).toString('hex');
+    const digest = crypto.createHash('sha256').update(proof).digest('hex');
+    persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'), { ...fields, digest });
+    return answer(0, 'confirmed', { ...fields, token: proof });
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
   }

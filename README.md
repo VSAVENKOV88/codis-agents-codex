@@ -979,7 +979,7 @@ Unknown or conflicting evidence stops handoff.
 On Codex, handoff with a task and `--effect board` or `--effect restart` reserves one operation.
 Recheck authorization, the current brief and existing receipts. Repeat with `--confirm <token>` immediately before
 acting. Only the confirming caller may act once. A restart carries the original run id in `restartOf` and the
-token in `restartToken`. A claim alone proves no external effect. Reconcile interrupted attempts against the board
+new token from the confirmed reply in `restartToken`. The grant token cannot start a successor. A claim alone proves no external effect. Reconcile interrupted attempts against the board
 or the saved registration and start reply. Escalate an unknown outcome to the owner. Old results need a registration for a current pointer. Admission rereads the run and brief evidence after creating its persistent
 record. Before an effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
 exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
