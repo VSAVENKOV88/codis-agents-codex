@@ -4,6 +4,15 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.63 - 2026-12-07
+
+- Forward host-only mutation case IDs from testers to the Codex coordinator.
+  Add C23a and C28b negative controls to the optional ticket profile.
+- Read approval state from the enrolled review ledger and report unverifiable state as unknown.
+- Support a one-use owner-approved continuation at the tester after an environment stop.
+  Preserve lifetime rejection counts and verify the task, commit, reports and restart proof.
+  An eligible 0.4.62 stop requires explicit attestation of the existing evidence.
+
 ## 0.4.62 - 2026-12-07
 
 - Route Codex stops to the coordinator and recover pending diagnoses with status --inbox.
