@@ -22,10 +22,17 @@ for (const mode of ['sender-first','holder-first','delayed-reader']) {
   await until('release cleanup',()=>starts(f)===2);
   const force=f.cli('release','--force','--wt',f.dir);
   await until('pending',()=>read(name)==='pending\n');
-  force.kill('SIGSTOP');
   try {
-    await until('paused requester',()=>execFileSync('/bin/ps',['-p',String(force.pid),'-o','state=']).toString().includes('T'));
-    execFileSync('/bin/zsh',['-fc','zmodload zsh/system; zsystem flock -t 1 -f fd "$1"','probe',path.join(f.slots,'admit.lock')]);
+    // Pause only while the probe owns admission. Stopping the requester first
+    // can freeze it inside its own critical section and deadlock the fixture.
+    const pause = [
+      'zmodload zsh/system || exit 1',
+      'zsystem flock -t 5 -i 0.01 -f fd "$1" || exit 2',
+      'kill -STOP "$2" || exit 3',
+      'repeat 100; do [[ $(/bin/ps -p "$2" -o state=) == *T* ]] && exit 0; sleep 0.01; done',
+      'exit 4',
+    ].join('\n');
+    execFileSync('/bin/zsh', ['-fc', pause, 'probe', path.join(f.slots, 'admit.lock'), String(force.pid)], { timeout: 10000 });
     if(mode==='sender-first') {force.kill('SIGKILL');await force.done;}
     if(mode!=='delayed-reader'){
       process.kill(pid,'SIGKILL');
