@@ -450,8 +450,8 @@ function readAnalysis(p) {
   try { return fs.readFileSync(p); } catch (e) { throw new Exit(65, `cannot read the analysis ${p}: ${e.code || e.message}`); }
 }
 
-// Сверяем исходные ответы отдельно от дописанных координатором решений.
-// Старый отчёт с несколькими проверками сохраняется целиком.
+// Verify the original advice separately from the coordinator decisions appended later.
+// Keep all previous consultations in the report.
 function closureEvidence(shared, analysis, key, run, head, wt) {
   const { readText } = require('./chain-journal');
   const report = readText(reportPath(analysis));
