@@ -4,7 +4,19 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
-## Unreleased
+## 0.4.54 - 2026-12-07
+
+- Codex-only release branch. Enroll a dedicated coordinator home, replace the old broad conductor rule and use
+  `codex-start`. A third review rejection blocks the task across restarts. Owner approval allows one full run.
+- The coordinator can recover a lost start reply and publish only registered tasks to their original briefs.
+  Board updates and restarts use separate single-use confirmations. A registered successor records its source run.
+
+- A conductor run can subscribe the originating Codex CLI thread to a single completion message with `--wake`.
+  Check the saved result with `status` if delivery fails. An older run without a subscription still needs a watcher.
+- Codex role startup checks the installed plugin revision and hook trust before work begins. After upgrading both
+  homes, update the coordinator rules to the new installation path and confirm hook trust in each home.
+- Isolated heavy-service trials can test Codex CLI 0.174.0 through `codexVersions`. The heavy channel checks its proxy CA
+  aliases. This does not change the default verified CLI versions.
 
 - The Codex TUI coordinator confirms a completion subscription before ending the launch turn. Delivery brings the
   coordinator back to the original thread to read the saved result and carry out any authorized follow-up in the brief.

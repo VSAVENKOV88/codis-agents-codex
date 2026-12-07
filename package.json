@@ -1,6 +1,6 @@
 {
   "name": "codis-agents",
-  "version": "0.4.53",
+  "version": "0.4.54",
   "private": true,
   "description": "A multi-agent delivery process for Claude Code, packaged as a plugin.",
   "license": "MIT",
