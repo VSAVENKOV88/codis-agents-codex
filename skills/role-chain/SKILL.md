@@ -24,6 +24,10 @@ example is `${CLAUDE_PLUGIN_ROOT}/examples/codis-agents.example.json` and the sc
 
 ## 2. Collect the tasks
 
+On Codex, check the coordinator case matrix before implementation, including light tasks and reused
+analysis. A linked matrix with stable IDs or a single inline case is valid. For useCasesFirst, collect
+the flows first. Complete missing rows yourself before launching implementation.
+
 Only tasks the owner asked for in this conversation. For each task:
 
 | field | meaning |

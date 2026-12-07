@@ -81,6 +81,17 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
 (async () => {
   let x;
   const facts = { ...T, codexFacts: { name: 'w', untracked: [] } };
+  const blockedMatrix = { ok: false, problems: ['missing evidence owner'], blockingQuestions: [] };
+  x = await run({ pre: [blockedMatrix] }, facts);
+  ok('Codex: missing matrix evidence stops before coding', x.trace === 'pre' && x.r.status === 'stopped'
+    && pOf(x, 'pre').includes('coordinator case matrix') && pOf(x, 'pre').includes('evidence owners'), J(x));
+  const matrixTask = { ...facts, analystFirst: true };
+  delete matrixTask.noAnalysis;
+  x = await run({ pre: [PRE], analyst: [{ ...AN, ready: false, questions: ['unresolved case'] }] }, matrixTask);
+  ok('Codex: analyst reconciles the matrix independently before coding', x.trace === 'pre>analyst'
+    && pOf(x, 'analyst').includes('Derive cases independently') && pOf(x, 'analyst').includes('reconcile stable IDs'), J(x));
+  x = await run({ pre: [blockedMatrix] }, { ...matrixTask, kind: 'feature', useCasesFirst: true });
+  ok('Codex: use cases precede the matrix', x.trace === 'pre' && !pOf(x, 'pre').includes('coordinator case matrix'), J(x));
   const evidence = { ...REJ, testsOnly: true };
   x = await run({ pre: [PRE], prog: [PROG], test: [GREEN, GREEN], review: [evidence, D] }, facts);
   ok('Codex: evidence-only rejection goes directly to tester and focused review', x.r.status === 'done'

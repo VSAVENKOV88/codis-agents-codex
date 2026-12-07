@@ -25,7 +25,11 @@ Worktree <worktreeRoot>/<name>, branch <branch> from <base>. Sources to read: <f
 
 ## Requirements
 1. ...
-Matrix of cases (if more than one dimension): states x events x environments, each cell with expected result and basis.
+## Coordinator case matrix
+Scope: <axes, applicable combinations, number of distinct cases and subsystems, split decision>.
+| ID | Starting state and actor | Action or boundary | Expected result and forbidden effects | Basis | Evidence, environment and responsible role |
+| --- | --- | --- | --- | --- | --- |
+| B1 | ... | ... | ... | ... | ... |
 
 ## Not in the task
 - ... (neighbouring work the roles must refuse)
@@ -36,6 +40,26 @@ Matrix of cases (if more than one dimension): states x events x environments, ea
 ## Open questions
 - ❓ <question for the owner> (acceptance depends on it: yes/no)
 ```
+
+## Coordinator pass on Codex
+
+Before implementation, write the preliminary matrix yourself in BRIEF.md. For a feature, collect use cases
+first and derive rows from their agreed main, alternative and error flows. Before use-case discovery list
+the known risks and open questions only. For a defect include the observed reproduction and a working
+control. A single-path task can use one inline row with the same facts. An existing matrix can be linked
+by stable case IDs with a short summary of the expected outcomes and verification responsibilities.
+
+Walk each applicable boundary in both directions. Check who produces the input, who consumes it and what
+survives a failure. Consider missing or invalid input, repeated operations, concurrent actors, cancellation,
+interruption and recovery, compatibility and cleanup. Pick only relevant cases. Explain excluded combinations
+that could change acceptance. Cite an owner decision, specification, observation or code location for each
+expectation. Record unknown outcomes as questions. Count distinct cases and subsystems before choosing a split.
+
+Name the evidence and who can collect it in the required environment. When another role needs host access,
+plan the handoff and tie the result to the tested revision. A missing result stays unverified. On a return,
+update affected rows and their dependencies, keep stable IDs and link the finding to its evidence.
+The analyst independently derives cases, reconciles them with the coordinator IDs and reports gaps or
+contradictions before coding. Keep decisions in the brief and implementation details in the analysis.
 
 ## Rules
 

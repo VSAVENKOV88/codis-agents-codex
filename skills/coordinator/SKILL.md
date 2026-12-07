@@ -39,6 +39,8 @@ one. For whatever the owner judges by the screen, show a mockup of all states be
    questions, write the answers into `use-cases.md`, then relaunch with `useCases: <path>` and `analystFirst`.
 3. **Brief.** One folder per task under `sharedDir` with `BRIEF.md` (skill `codis-agents:brief`); the owner's words
    verbatim and dated; the acceptance as a scenario in the real environment.
+   On Codex, own the preliminary case matrix in BRIEF.md before implementation. Follow the brief skill
+   after use-case discovery. Check coverage, evidence owners and the split decision before handing off.
 4. **Worktree.** `${CLAUDE_PLUGIN_ROOT}/scripts/wt-setup.sh <name> <branch> [base]` (on Codex it writes into the git
    folder of the repository, which the sandbox of the session refuses: it runs only with the owner's approval in the
    window, no rule covers it). Then, before the chain starts,
