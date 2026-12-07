@@ -22,6 +22,14 @@ and prints the resolved config with `scriptsDir` added. If it fails, show its er
 example is `${CLAUDE_PLUGIN_ROOT}/examples/codis-agents.example.json` and the schema
 `${CLAUDE_PLUGIN_ROOT}/schemas/codis-agents.schema.json`.
 
+### Codex coordinator preflight
+
+For new work or a changed diagnosis require the completed brief, separate Astra low analysis and
+coordinator verification from the coordinator skill before launching implementation. Check the
+task, HEAD and report digest. Pass the checked report as analysis so preconditions lead directly
+to programming. When the ledger requires analystFirst, keep that mandatory pass and supply the
+checked report in spec. Never use noAnalysis for new Codex work. Preserve approvals and counters.
+
 ## 2. Collect the tasks
 
 On Codex, check the coordinator case matrix before implementation, including light tasks and reused

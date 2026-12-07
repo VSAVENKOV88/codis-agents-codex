@@ -17,6 +17,15 @@ that `scripts/agents-md.js` generates when the project config sets `agentsMd` (R
 otherwise read the file at the plugin root. The setup of a coordinator on Codex is the section "On Codex: homes,
 sandbox and rules" below.
 
+### Codex: analysis before the implementation chain
+
+For every product and plugin task, finish the brief and its preliminary cases first. Run a separate
+read-only analyst on gpt-6.2-astra with low reasoning effort unless the owner selects another model.
+Before starting implementation, check the report against source, use cases, failure and recovery paths
+and the acceptance evidence. Follow "Check the analysis" below. Record the verdict, task, revision and
+report digest. Resolve material gaps before starting the chain. Repeat for changed scope or diagnosis.
+A verified continuation with no new implementation preserves its existing analysis.
+
 ### On Codex: every stop belongs to the coordinator
 
 At session entry, after an interruption and before starting another chain, run
