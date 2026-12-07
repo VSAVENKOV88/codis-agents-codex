@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+// guards:needs ps — starts real conductors and checks their identities
 // The full run step of the conductor across a stop and a restart (p-codex-fullrun-a1, cells F21' and F23): a real
 // conductor (scripts/chain-run.js start, the roles answered by the fake claude CLI of tests/fixtures/chain-run/bin) runs
 // a task whose project has no guardSubsetCommand; after the programmer it starts the full run as a wait step. The plugin

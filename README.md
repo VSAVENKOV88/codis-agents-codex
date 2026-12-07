@@ -246,10 +246,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      47 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      49 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        201 test files of the plugin itself (npm test)
+└── tests/        209 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -535,9 +535,24 @@ Exit 0 means every hook of the plugin is trusted and enabled; 1 names what is wr
 Codex, also for the personal `~/.codex`, since the app-server it starts writes its state files into the home it
 checks. It changes no trust itself: trust stays a decision made in `/hooks`.
 
-To update: `codex plugin marketplace upgrade` (a git source; a local folder is read as it is), then
-`codex plugin add codis-agents@codis-agents` again - until then the old copy keeps running. Codex resets the trust
-whenever any file of the installed plugin changes, so after every update open `/hooks` again and rerun the check.
+To update a git source: `CODEX_HOME=<home> codex plugin marketplace upgrade codis-agents` updates both the
+marketplace and its installed cache; `plugin add` is needed only for an installation that is missing. Codex app-server
+and exec can also synchronize git marketplaces at startup. Publish main only between waves: a push during a live
+chain can change its home and stop the next role. A local folder is read as it is.
+
+Any change to the installed copy (including `.git` or reinstalling the same version) resets hook trust. After updating
+both the run home and the coordinator home, open `CODEX_HOME=<home> codex`, use `/hooks` → codis-agents → Trusted,
+`[x]` enabled, and rerun `node <plugin>/scripts/codex-hooks-check.js --codex-home <home> --cwd <project>`.
+`node <plugin>/scripts/role-exec.js check --host codex --home <run home> --cwd <project>` checks trust and the installed
+version and revision against the conductor before any role. The coordinator home (when CODEX_HOME is set, excluding
+the personal ~/.codex) is compared by reading its cache only. Before each role the gate checks again after the hook
+probe; drift stops the role as `home-version`. Revisions are compared when both copies expose one; otherwise the
+version directory is compared. Multiple copies refuse rather than selecting one. On the coordinator home rewrite
+`rules/codis-agents.rules` for the new plugin path, verify execpolicy and start a new session.
+
+Limits: an already running role is not interrupted by cache drift. A removed conductor cache, a hook removed inside
+an exec session, and pinning marketplace refs need separate work. The managed app-server daemon of Codex 0.169.0 is
+outside this check's verified versions and is not managed here. No network forecast (`ls-remote`) runs at chain start.
 
 #### First steps on Codex (a newcomer)
 
@@ -661,6 +676,7 @@ prefix_rule(pattern=["node", "<plugin>/scripts/analysis-check.js", "run"], decis
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "status"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "stop"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "resolve"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "handoff"], decision="allow")
 ```
 
 Replace the old unrestricted conductor rule on upgrade. Only the owner runs the following commands in a Terminal
@@ -679,24 +695,39 @@ node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<r
 ```
 
 Approval is spent at registration. A failed approved run needs another decision. An unfinished registration or
-a stale ledger lock requires manual inspection. Do not reset the ledger or switch homes. Historical counts are
+a stale ledger lock requires manual inspection. After confirming a dead conductor and checking its worktree,
+the owner can run `node <plugin>/scripts/codex-review.js recover <config> <key> <run-id> <head> "<reason>"` to
+move an interrupted reservation to blocked. Approval remains a separate step. Do not reset the ledger or switch homes. Historical counts are
 a lower bound if older runs lost evidence. Independent homes and unmanaged launchers do not share this protection.
 
 Everything else of the session runs in the sandbox (no network, writes only in the project and `writable_roots`). The
-seven rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
+eight rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
 folder) and `analysis-check.js run`, which starts the analysis checker (network; the rule is a prefix, see Known gaps);
 no rule lets a direct `codex exec` out. A rule matches only a plain argv with the literal path,
 so the skills write those commands that way, and `codex execpolicy check --rules <file> -- <command>` shows whether one
 matches. The `git` rule lets any git command out, as on Claude Code; the session hook refuses `git add -A`, pushes into
-protected branches and tags. The coordinator waits in slices of `chain-run.js status <runId> --wait 25` (the shell tool
-of Codex answers "still running" after about 30 s, measured on 0.167.0); Esc or closing Codex cancel only the wait, and
-a new session finds the run by the `run:` line the skill writes into the brief. A train verdict without an addressee
+protected branches and tags. The Codex TUI coordinator records the run in the brief, confirms the
+subscription and ends the launch turn. A new session finds the run by the brief's `run:` line. A train verdict without an addressee
 is watched by `train.js watch --detach`; the session's sandbox cannot see that process, so on every slice it reads
 `train.js status`, which names the detached watch alive, ended with its event, or gone without one. The analysis checker runs as `codex exec --sandbox read-only --output-schema
 schemas/analysis-check.schema.json` on a copy of the analysis named by its sha256, started only by
 `analysis-check.js run` under the fourth rule; every launch is a run of its own, prepared and collected by
 `scripts/analysis-check.js` in the sandbox, so no earlier result is lost; a second `run` of a run that lives is refused;
 a launch that fails is "analysis check not run", never a passed check.
+
+For completion delivery in the originating Codex TUI, run
+`node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <file> --codex-home <run home> --wake`.
+Pass the absolute path to the roles' Codex home. Delivery uses the originating TUI's own home and thread.
+Verify the target in the start response. Use `node <plugin>/scripts/chain-run.js status <runId> --wake`
+from the intended TUI to attach or transfer delivery on a supporting live run. Status without the flag
+reads the result without changing the target.
+
+The sender makes one `codex queue` attempt after finalization. Status and `wake.json` show the receipt
+(`sending`, `failed` or `queued`). A live daemon can start the turn with the TUI closed. With the daemon stopped,
+the message can remain queued until the thread opens. Queue success confirms enqueueing. Use `results.json`
+for the verdict. If a notice reports a publication failure and status finds no result, check status once more
+and report the runId and failure if it remains unavailable. Use manual status when delivery is unavailable.
+SIGKILL and reboot can prevent automatic delivery. This path is for the Codex CLI TUI.
 
 #### Preview on Codex: verified and limits
 
@@ -710,7 +741,7 @@ Verified:
   input, `codex plugin` (p-codex-v167); the verified versions are one list, `VERIFIED_CODEX_VERSIONS` of
   `scripts/commit-service.js`, which `role-exec.js check` takes as its allowed list, and both 0.166.0 and 0.167.0 are
   in it;
-- the coordinator's sandbox with the seven rules: an allowed command runs outside the sandbox without a window, its
+- the coordinator's sandbox with the eight rules: an allowed command runs outside the sandbox without a window, its
   detached child keeps the network and writes outside the project; a command without a rule stays in the sandbox
   (p-codex-D2, measured 2026-11-09 on 0.167.0);
 - the slice of 25 s: the shell tool of `codex exec` answers "still running" after about 30 s, and a command still
@@ -732,8 +763,8 @@ Limits:
   isolation of those runs in a container is in the plugin's backlog); `train.js enqueue`/`ride --requires-isolation`
   of an older plugin is refused as an unknown option (64);
 - a role on codex has no network (except test) and no Docker for its acceptance;
-- the coordinator waits by polling in slices; a long run costs one model turn per slice, and the length of one Codex
-  turn over hours is not measured;
+- the completion subscription depends on the originating terminal profile and queue delivery; manual status is available
+  from the run recorded in the brief;
 - the cost of the coordinator's own Codex session is not counted (`chain-cost.js --journal` counts the roles);
 - nothing in the code refuses a run home equal to the coordinator home; the skill and `role-exec.js check` keep them
   apart;
@@ -916,13 +947,21 @@ Workflow({ name: "codis-agents:role-chain", args: {
 } })
 ```
 
-On Codex, or with roles on another host, the skill starts the conductor with the same tasks in a file and waits for it
+On Codex, or with roles on another host, the skill starts the conductor with the same tasks in a file
 (`--host claude` for roles on Claude Code):
 
 ```sh
-node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home>
-node <plugin>/scripts/chain-run.js status <runId> --wait 25     # again while it exits 3; 0 finished, 4 dead
+node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home> --wake
+node <plugin>/scripts/chain-run.js status <runId>     # on delivery or manual request
 ```
+
+For a finished run in the Codex TUI, `chain-run.js handoff <runId>` selects the saved results whose task briefs
+still name that run. For a prepared, authorized action on a stopped task, check its receipt and then request
+admission with `chain-run.js handoff <runId> <task>`. Use the original launch config for both commands. Only the
+caller granted admission can act. Admission rechecks the brief after creating its persistent record. Before an
+effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
+exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
+repeating the action.
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only
@@ -1290,8 +1329,10 @@ the exec marker `<slot>.exec.<G>` and only then lets the gate start `codex sandb
 <argv>` with `CODIS_SLOT_HELD`, so a nested `heavy.sh` / `medium.sh` and an exclusive guard behave as for a role of
 Claude. The profile writes the worktree and the task folder, keeps `.git`, `.codex` and `/tmp` read only, gives the run
 its own `TMPDIR` in the task folder (the system one is not given) and the network of loopback only (owner 2026-11-11);
-it is measured on codex 0.167.0, the only version the channel accepts, and a probe checks it before the first run of a
-call ("environment: no safe executor" otherwise). The end: members left in G, or a stop (the role's cancel, the end of
+the channel accepts Codex 0.167.0 by default. An isolated heavy-service trial can pass
+`codexVersions: ['0.167.0', '0.174.0']`. On 0.174.0 the two additional proxy CA aliases are accepted only when each
+present value equals `CODEX_CA_CERTIFICATE`. The executor probe still checks the environment before the first run
+("environment: no safe executor" on refusal). Production version lists stay in force. The end: members left in G, or a stop (the role's cancel, the end of
 the call, a signal of the adapter) get TERM and CONT, 30 s, KILL and up to 30 s more; the marker goes and the slot is
 released only after G is gone; a group not gone is `undetermined` and its marker keeps the slot. `kill -9` of the
 adapter ends the holder; the slot stays held by the marker until G ends, and a waiter removes the dead marker. A new
@@ -1560,7 +1601,7 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   `PATH`, its timeout of 10 s or an exception lets the command run. The git `pre-push` hook stays the second layer
   for pushes.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the
-  sandbox and the seven rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
+  sandbox and the eight rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
   Codex"). The `git` rule lets every git command out of the sandbox, as on Claude Code, and a hint planted in a file the
   session reads could call one. The rule `node <plugin>/scripts/analysis-check.js run` is a prefix: it lets out the
   command with any further arguments (`codex execpolicy check`: allow), and the script refuses every argument but

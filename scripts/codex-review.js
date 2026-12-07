@@ -18,12 +18,18 @@ function profile(required) {
   return null;
 }
 
+function git(wt, ...args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  return require('./trusted-git').out(['-C', wt, ...args], { encoding: 'utf8', timeout: 10000, env }).trim();
+}
+const common = wt => fs.realpathSync(git(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+
 function project(dir, cfg) {
   const parent = path.dirname(cfg.configPath);
   const base = path.basename(parent) === '.claude' ? path.dirname(parent) : process.cwd();
   const repo = fs.realpathSync(path.resolve(base, cfg.repoDir));
   const shared = fs.realpathSync(cfg.sharedDir);
-  const file = path.join(dir, createHash('sha256').update(repo).digest('hex') + '.json');
+  const file = path.join(dir, createHash('sha256').update(common(repo)).digest('hex') + '.json');
   // No lock is held while a role runs. A stale writer lock requires inspection.
   return (change, init = false) => {
     const lock = file + '.lock';
@@ -70,7 +76,7 @@ function history(shared, key) {
   return { count, source };
 }
 
-function open(expected, cfg, run) {
+function open(expected, cfg, run, owner) {
   const dir = profile(!!expected);
   if (expected && dir !== expected) fail('coordinator profile changed');
   if (!dir) return null;
@@ -86,7 +92,11 @@ function open(expected, cfg, run) {
       const wt = fs.realpathSync(ctx.wt);
       const { key, branch } = t;
       if (!head || !branch) fail('missing HEAD or branch');
-      const legacy = update(({ tasks, shared }) => {
+      const legacy = update(({ tasks, shared, repo }) => {
+        if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt)
+          fail('worktree does not belong to the enrolled repository');
+        const ref = git(wt, 'rev-parse', '--abbrev-ref', 'HEAD');
+        if (ref !== 'HEAD' && ref !== branch) fail('branch differs from worktree');
         let r = tasks.find(x => x.key === key);
         if (tasks.some(x => x !== r && x.state !== 'done' && (x.wt === wt || x.branch === branch)))
           fail('another task owns this worktree or branch');
@@ -106,8 +116,8 @@ function open(expected, cfg, run) {
         if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
         if (r.count >= 2 && (t.analystFirst !== true || t.resumeAt || t.useCasesFirst || t.mode === 'light' || t.noAnalysis || t.analysis))
           fail('fresh analyst required');
-        if (r.count === 1 && !(t.prior && t.prior.rejections >= 1)) fail('missing earlier rejection');
-        Object.assign(r, { run, head, state: 'active' });
+        if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
+        Object.assign(r, { run, head, owner, state: 'active' });
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);
     },
@@ -137,9 +147,18 @@ function admin([cmd, file, key, run, head, reason]) {
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
   }
-  if (cmd !== 'approve' || !reason || !reason.trim()) fail('expected approve CONFIG KEY RUN HEAD REASON');
+  if (!['approve', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|recover CONFIG KEY RUN HEAD REASON');
   project(profile(true), config)(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
+    if (cmd === 'recover') {
+      if (!r || r.state !== 'active' || r.run !== run || git(r.wt, 'rev-parse', 'HEAD') !== head)
+        fail('no matching interrupted run');
+      if (require('./chain-run').liveness(r.owner).state !== 'gone') fail('conductor not confirmed dead');
+      (r.recoveries ||= []).push({ run, head, reason, count: r.count, at: new Date().toISOString() });
+      // Lost verdicts are possible. Recovery never grants another run.
+      Object.assign(r, { state: 'blocked', count: Math.max(3, r.count), head });
+      return;
+    }
     if (!r || r.state !== 'blocked' || r.run !== run || r.head !== head) fail('no matching blocked run');
     r.state = 'approved';
     (r.decisions ||= []).push({ run, head, reason, at: new Date().toISOString() });

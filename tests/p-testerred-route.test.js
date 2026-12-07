@@ -51,7 +51,7 @@ async function run(script, task = T, cfg = CFG, codexReview) {
     const role = opts.label.split(':')[0];
     prompts.push({ role, label: opts.label, prompt, opts });
     full.push(['diff', 'left', 'post', 'run'].includes(role) ? opts.label : role);
-    if (role === 'diff') return { ok: true, offending: [] };
+    if (role === 'diff') return q.diff?.length ? q.diff.shift() : { ok: true, offending: [] };
     if (role === 'left') return { ok: true, found: [], removed: [], remaining: [] };
     if (role === 'post') return { ok: true, diff: { ok: true, offending: [] }, left: { ok: true, found: [], removed: [], remaining: [] } };
     if (role === 'run') {
@@ -95,6 +95,11 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
     withP({ analyst: 'rejection' }), CFG, () => true);
   ok('Codex: the first review after a resumed analyst is final',
     x.r.decisionRequired && x.trace === 'pre>prog>test>review', J(x));
+  let saved = 0;
+  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN], review: [REJ],
+    diff: Array(2).fill({ ok: false, offending: ['unexpected'] }) }, T, CFG, () => ++saved >= 3);
+  ok('Codex: a failed post-check preserves the rejection', x.r.status === 'stopped' && saved === 1
+    && x.r.counts?.rejections === 1, J(x));
   // ---- V. the field prior, before any agent ----
   x = await run({ pre: [PRE], prog: [PROG, PROG], test: [RED(), GREEN], review: [D] });
   ok('V1. no prior: red -> programmer (the behaviour of 0.4.16)', x.r.status === 'done' && x.trace === 'pre>prog>test>prog>test>review', J(x));

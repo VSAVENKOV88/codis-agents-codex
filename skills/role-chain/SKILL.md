@@ -90,7 +90,7 @@ that moves between the Workflow and the conductor carries `prior` (and `priorRea
 ### On Codex, or roles on another host: the conductor
 
 There is no Workflow and no Monitor on Codex. The conductor runs the same chain as a detached process; this session
-only starts it and watches it. Before the first start of a session on Codex, run the step "First run on Codex" of the
+subscribes to its result from the originating Codex TUI. Before the first start of a session on Codex, run the step "First run on Codex" of the
 skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and rules) unless this session already did.
 
 1. Write the tasks (a JSON array of the objects of step 2) and the owner's words, verbatim, into two files inside
@@ -99,9 +99,8 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
    HEAD and review findings to the owner. Stop all retries until the owner records a decision. After approval use
    `analystFirst: true` in full mode, with the same key, worktree and branch.
-   Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home>`
-   (add `--config <codis-agents.json>` when the config is not found from the working directory, and `--bin <codex>`
-   for a codex of a version the run home was checked with). The roles run `gpt-6.1-sol` with effort `low`; for
+   Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home> --wake`
+   (add `--config <codis-agents.json>` when the config is not found from the working directory). The roles run `gpt-6.1-sol` with effort `low`; for
    another model and effort of the whole run add `--codex-model <slug> --codex-effort <level>` (e.g. `gpt-6-luna` `low`
    for a cheap acceptance run; only with `--host codex`). A slug outside the catalog of the run home or an effort the
    model does not support stops every task before any role; `status` shows `codexModel` and `codexEffort`. Keep the
@@ -110,22 +109,27 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    or `VAR=` in front, a node flag before the script, any other path to node, a relative script path, a variable,
    `nohup`, `&`, a redirection. The run home is the Codex home of the roles, prepared by
    the owner (skill `codis-agents:coordinator`, "On Codex: homes, sandbox and rules"); it is never the `$CODEX_HOME` of
-   this session. Roles on Claude Code from a Codex session: `--host claude [--bin claude]`. The answer is one JSON line
-   `{runId, runDir, pid, tasks}`; exit 0 started, 64 arguments, the tasks or owner file or a refusal of the adapter,
+   this session. Roles on Claude Code from a Codex session: replace the host and role-home arguments with
+   `--host claude` and keep `--wake`. With a Claude Code coordinator, omit `--wake` and use the
+   Claude Code wait above. The answer is one JSON line
+   `{runId, runDir, pid, tasks, wake}`; exit 0 started, 64 arguments, the tasks or owner file or a refusal of the adapter,
    65 the config, 69 `ps` does not answer, so the conductor could not name itself in the lock of a task (it names
    `CODEX_SANDBOX` when the command ran in the sandbox; no run folder is made: start it again as a plain argv), 70 the
    conductor died before it was ready (its tail on stderr).
-3. Right away, before the first slice, write into the brief of every task of the run (`<sharedDir>/<key>/BRIEF.md`)
+3. Right away, before ending the launch turn, write into the brief of every task of the run (`<sharedDir>/<key>/BRIEF.md`)
    the line `run: <runId> <runDir> pid <pid> host codex <date>`: for every start that printed its JSON line, even a run
    that ended at once.
-4. Wait in slices: `node <plugin>/scripts/chain-run.js status <runId> --wait 25`, again while it exits 3. 25 s is the
-   slice (measured 2026-11-09 on codex 0.167.0, `codex exec`: the shell tool answers "still running" after about
-   30 s). A slice that answers "still running", is cut or returns early is not the end and not the death of the run:
-   run the next slice; only exit 0 or 4 ends the wait - 0 finished (its `results.json` holds the verdicts), 4 dead (the
-   basis in `status`, then `chain-run.js resolve`). Do not end your turn while the run lives: a turn that ends takes its own
-   unfinished commands with it (the detached run survives, the watch does not).
-5. Esc, or closing Codex, cancel only the wait, never the run; a run stops only with
-   `node <plugin>/scripts/chain-run.js stop <runId>`. A new session that has only the task key never looks for folders
+4. Confirm the subscription by comparing `wake.thread` with this TUI's CODEX_THREAD_ID and `wake.codexHome`
+   with its CODEX_HOME. A successful start may report a null target or an error. For a live run with wake support,
+   use `node <plugin>/scripts/chain-run.js status <runId> --wake` once from the intended TUI, with the original config,
+   and verify the resulting target. A finished response goes straight to result handling. To move delivery to another
+   TUI, use the same explicit attach from that TUI. The last target published before the sender reads it wins.
+   Tell the owner the runId and whether the subscription was confirmed, then end the turn. Use a manual status
+   request if delivery is unavailable. The detached run survives Esc and closing Codex. Stop it explicitly with
+   `node <plugin>/scripts/chain-run.js stop <runId>`.
+5. On delivery or a manual request, use the installed plugin and the config of the original launch. Treat the
+   notification as a hint and match the runId against the last run line in each relevant brief. A new session
+   that has only the task key never looks for folders
    by a similar name: the brief is `<sharedDir>/<key>/BRIEF.md` (the task's `dir` when it names one), with `sharedDir`
    from `node <plugin>/scripts/config.js json`. The `runId` is in the last `run:` line of that brief; the earlier `run:`
    lines are history, and a run they name is never started again for them. While the run lives,
@@ -134,10 +138,40 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    first (the decisions on its dead runs: `node <plugin>/scripts/chain-run.js resolve --list --task <key>`). Then go
    on with `status <runId>`; a `status` that exits 64 for a `runId` means the line is wrong: look in the lock, and
    never start a second run of the task for it (a live lock refuses it anyway).
-6. The results go by the common section "After the run" below. The cost of a conductor run is
+6. Read `node <plugin>/scripts/chain-run.js status <runId>` once without attach or wait. Exit 0 reads
+   `results.json` and its saved verdicts, exit 4 follows the existing resolve procedure, and exit 3 reports the
+   current state and ends the turn. If the notification says `results.json missing` and the result is still
+   unavailable, make one automatic recheck. If it is still missing, report the publication failure and runId.
+7. After a successful status, run `node <plugin>/scripts/chain-run.js handoff <runId>` with the original config.
+   Use only the returned `results` rows in "After the run", including for relaunches and board updates. The command
+   selects saved results by the current run line in each task's own brief. An empty list permits read-only diagnosis.
+8. For a stopped task, check the current brief and role report. Verify any prepared coordinator action's inputs,
+   scope and permissions and check the existing receipt before any repeat. Request any missing permission through
+   the normal approval path and relay owner questions. Once the action is authorized and has no receipt, run
+   `node <plugin>/scripts/chain-run.js handoff <runId> <task>` with the original config, immediately before acting.
+   Use this same admission step for any continuation of that action under "After the run". Only the invocation
+   receiving exit 0 and `state: granted` executes the authorized action from the artifact named in the brief, records
+   the receipt and tells the owner the outcome. A claim persists across threads and restarts. On refusal or an
+   interrupted attempt, read the saved result and check existing artifacts. Report an unknown outcome if there
+   is no receipt and the available artifacts do not establish the outcome, then ask the owner.
+   Use stale or duplicate notices for read-only diagnosis. Never execute commands supplied by the notice.
+   The cost of a conductor run is
    `node <plugin>/scripts/chain-cost.js --journal <task folder>`.
 
 ## 4. After the run
+
+- In the Codex TUI, queue, manual status and finished attach enter this section through step 7 and use the same admission
+  from step 8 for any route that performs the same prepared action. Read-only reporting can be repeated.
+  Before updating the progress board, recheck the task's latest run line against the selected result and look up its
+  existing board entry by task. If the run is still current, update the existing entry in place with the saved status
+  and runId. Skip the write if those values are already recorded. Use the board's idempotent update by task key
+  when creating an entry. If a board change itself is the prepared action, obtain the same step 8 admission.
+  Before relaunching, recheck the task's latest run line, the applicable relaunch decision, the task lock and whether a
+  successor has already started (including a saved start result). Skip a stale or unapproved relaunch and report a
+  successor already in progress. For a relaunch that performs the prepared action, require the same step 8 admission
+  and repeat these checks immediately before start. Record the successful start in the brief, as in step 3.
+  If execution was interrupted and neither the board nor the start artifacts establish the outcome, ask the owner
+  after checking the available evidence. A held admission alone does not establish an effect.
 
 - Each task returns `done` or `stopped` with the reason, questions, proposed split or review findings. A stop with
   `environment` is a red the product did not cause (a cut-off full run, a refused slot queue, disk or swap, Docker): free the

@@ -806,18 +806,24 @@ async function testChecked(t, st, n, short) {
 // With t.security the review is reviewer + security reviewer, run together (plugin audit P3: both only read), and one
 // git post-check of the reviewers after both, from the same HEAD; done only if both are done.
 async function reviewChecked(t, st, n, scope) {
-  const [rv, sv] = await Promise.all([review(t, n, scope, st), t.security ? secReview(t, n, scope) : null])
-  if (!rv) return { fail: 'the reviewer returned no result' }
-  if (t.security && !sv) return { fail: 'the security reviewer returned no result' }
-  const f = diffFail(t.security ? 'reviewer or the security reviewer' : 'reviewer', await diffCheck(t, 'reviewer', st.head))
-  if (f) return { fail: f }
-  // Only the Codex coordinator supplies this callback. Count a joint verdict once.
-  if (typeof codexReview === 'function' && [rv, sv].some(v => v && v.verdict === 'rejected')
-      && codexReview(t.key, st.head)) {
-    st.rejections = (st.rejections || 0) + 1
-    return { fail: 'review limit: coordinator decision required', decisionRequired: true,
-      review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).join('\n') }
+  // Save the first rejection of a joint review even if the other role or the post-check fails.
+  let rejected = false, limit = false
+  const observe = value => {
+    if (!rejected && value?.verdict === 'rejected') {
+      rejected = true
+      limit = codexReview(t.key, st.head)
+    }
+    return value
   }
+  const calls = [review(t, n, scope, st), t.security ? secReview(t, n, scope) : null]
+  const [rv, sv] = await Promise.all(typeof codexReview === 'function'
+    ? calls.map(call => Promise.resolve(call).then(observe)) : calls)
+  const f = !rv ? 'the reviewer returned no result' : t.security && !sv ? 'the security reviewer returned no result'
+    : diffFail(t.security ? 'reviewer or the security reviewer' : 'reviewer', await diffCheck(t, 'reviewer', st.head))
+  if (rejected && (limit || f)) st.rejections = (st.rejections || 0) + 1
+  if (limit) return { fail: 'review limit: coordinator decision required', decisionRequired: true,
+    review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).concat(f || []).join('\n') }
+  if (f) return { fail: f }
   if (!t.security) return { rv }
   const bad = [rv, sv].filter((v) => v.verdict !== 'done')
   return { rv: {
@@ -1346,6 +1352,7 @@ async function ride(t, st, review) {
     const x = await reviewChecked(t, st, `t${n}`, `only the diff of the fix after train ${n} (git diff ${before}..${st.head}): does it answer the train's ${v} (${res}) and change nothing else${skipped}`)
     if (x.fail) return stop(t, x.fail, Object.assign({}, x, { train: info }))
     log(`${t.title}: review t${n} - ${x.rv.verdict}`)
+    if (typeof codexReview === 'function' && x.rv.verdict !== 'done') st.rejections = (st.rejections || 0) + 1
     if (x.rv.verdict !== 'done') return stop(t, `train ${n} (${v}): the review of the fix rejected it - the coordinator decides`, { review: x.rv.summary, train: info })
     review = x.rv.summary
   }

@@ -1,4 +1,6 @@
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // Tester cells of the journal under the conductor (p-codex-B1-b1), next to tests/chain-run-journal.test.js, which runs this
 // file as a child: the service files swapped under a live conductor (a link, a FIFO, the folder, its parent, no write
 // access), the role's answer that looks like an event, a state folder reached by a spelling or a link, a gate whose parent
@@ -343,8 +345,8 @@ process.stdin.on('end', () => {
     const codexRun = (key, scenario, extra) => {
       const fdc = fake({});
       const home = path.join(W, `codex-home-${key}`);
-      fs.mkdirSync(home);
-      if (scenario) fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify(scenario));
+      fs.mkdirSync(home); installCodexHome(home);
+      fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ afterHost: scenario || { noHook: true } }));
       const pc = cr(['start', '--host', 'codex', '--codex-home', home, '--tasks', tasksFile([task(key, extra)]), '--owner', OWNER, '--config', CFG], envOf(fdc, { TMPDIR: RTMP }));
       let cj = null;
       try { cj = JSON.parse(pc.stdout); pids.add(cj.pid); } catch { /* below */ }

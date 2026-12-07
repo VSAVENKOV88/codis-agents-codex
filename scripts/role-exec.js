@@ -37,7 +37,7 @@
 // a head or a commit the adapter did not make, or a branch moved behind it, ends the call as invalid-result.
 //
 // usage: node role-exec.js check --host codex [--bin <codex>] --home <run home> [--auth chatgpt|apiKeyFile]
-//          [--key-file <file>] [--model <slug>] [--effort <level>] [--versions <a,b>]
+//          [--key-file <file>] [--model <slug>] [--effort <level>] [--versions <a,b>] [--cwd <project>]
 //        node role-exec.js check --host claude [--bin <claude>] [--plugin-root <dir>]
 // check calls no model: it prints JSON {ok, host, version, binKind?, problems} and exits 0 (ok), 1 (problems), 2 (usage).
 const fs = require('fs');
@@ -45,6 +45,7 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
+const codexHome = require('./codex-home');
 const { openCommitService, VERIFIED_CODEX_VERSIONS } = require('./commit-service');
 const { openHeavyService } = require('./heavy-service');
 const { realish, inside, overlap, roleRoots } = require('./role-roots');
@@ -266,11 +267,12 @@ function readKey(file) {
   const key = fs.readFileSync(file, 'utf8').trim();
   return key ? { key } : { error: `key file ${file} is empty` };
 }
-// The environment of a codex child: the run home; chatgpt mode drops inherited key variables (Codex would take them
-// silently), apiKeyFile mode sets CODEX_API_KEY for this child only.
+// The environment of a codex child: the run home, no inherited coordinator session. chatgpt mode drops inherited key
+// variables (Codex would take them silently); apiKeyFile mode sets CODEX_API_KEY for this child only.
 function codexEnv(base, home, auth, key) {
   const env = Object.assign({}, base);
   delete env.CODEX_API_KEY; delete env.OPENAI_API_KEY;
+  delete env.CODEX_THREAD_ID; delete env.CODEX_SESSION_ID;
   // the commit channel is given per call (prog and test with cfg.commit); an inherited one never reaches a role
   delete env.CODIS_COMMIT_BOX; delete env.CODIS_COMMIT_ANSWERS; delete env.CODIS_HEAVY_BOX; delete env.CODIS_HEAVY_ANSWERS;
   env.CODEX_HOME = home;
@@ -877,6 +879,17 @@ function check(a) {
       const pl = run(bin, ['login', 'status'], env);
       if (pl.status !== 0) problems.push(`not logged in to the run home (login status rc ${pl.status}): CODEX_HOME=${home} codex login`);
     }
+    const probe = run(process.execPath, [path.join(__dirname, 'codex-hooks-check.js'), '--codex-home', home,
+      '--cwd', path.resolve(a.cwd || process.cwd()), '--codex', bin], env);
+    const want = codexHome.expected();
+    const hp = codexHome.problem(home, want);
+    if (hp) problems.push(hp);
+    if (probe.status !== 0) problems.push(`hook ${probe.status === 1 ? 'untrusted' : 'not checked'}: ${probe.stdout || ''} ${probe.stderr || ''} ${codexHome.hookHint(home)}`);
+    const coord = process.env.CODEX_HOME;
+    if (coord && !isPersonalCodex(coord) && realish(coord) !== realish(home)) {
+      const cp = codexHome.problem(coord, want, true);
+      if (cp) problems.push(cp);
+    }
     const pm = run(bin, ['debug', 'models'], env);
     let catalog = null;
     try { catalog = JSON.parse(pm.stdout); } catch { /* below */ }
@@ -909,7 +922,7 @@ function check(a) {
 if (require.main === module) {
   const argv = process.argv.slice(2);
   const FLAGS = { '--host': 'host', '--bin': 'bin', '--home': 'home', '--auth': 'auth', '--key-file': 'keyFile', '--model': 'model',
-    '--effort': 'effort', '--versions': 'versions', '--plugin-root': 'pluginRoot' };
+    '--effort': 'effort', '--versions': 'versions', '--plugin-root': 'pluginRoot', '--cwd': 'cwd' };
   const a = {};
   let bad = argv[0] !== 'check' ? `unknown command ${JSON.stringify(argv[0])}` : '';
   for (let i = 1; i < argv.length && !bad; i++) {

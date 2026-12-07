@@ -95,4 +95,15 @@ for (const [file, text] of [['README.md', readme], ['CHANGELOG.md', changelog]])
   const links = [...noCode.matchAll(/\]\(([^)\s]+)\)/g)].filter((m) => !/^[a-z]+:/i.test(m[1])).length;
   ok(`E1. every relative link of ${file} resolves (${links} links)`, text.length > 0 && !bad.length, bad.join(' '));
 }
+// The merged Codex instructions cover both wake entry points and the measured heavy-channel versions.
+const codexStarts = tech.match(/\bchain-run\.js codex-start [^\n`]+/g) || [];
+ok('Codex README passes the run home in the opt-in wake start command',
+  codexStarts.some((command) => / --host codex(?: |$)/.test(command)
+    && / --wake(?: |$)/.test(command)
+    && / --codex-home (?:<[^>]+>|\/\S+)(?: |$)/.test(command)));
+ok('Codex README documents attaching with wake and inspecting its queue receipt',
+  tech.includes('chain-run.js status <runId> --wake')
+    && tech.includes('wake.json'));
+ok('Codex README documents the default and trial versions of the heavy channel',
+  tech.includes('0.167.0 by default') && tech.includes("codexVersions: ['0.167.0', '0.174.0']"));
 done();

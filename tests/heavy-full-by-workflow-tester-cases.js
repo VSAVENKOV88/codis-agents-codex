@@ -1,4 +1,6 @@
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // Tester cells of p-codex-fullrun-a2, run as a child by tests/heavy-full-by-workflow.test.js (its own tally, so README
 // keeps counting test files). The programmer's guard joins adapterCfg and createAgent by hand and runs the chain with a
 // fake exec; these cells run the REAL conductor on the codex host (scripts/chain-run.js start --host codex, the fake
@@ -125,7 +127,7 @@ const fakeDir = () => { const d = path.join(T, `fake${++nT}`); fs.mkdirSync(d); 
 // start a codex run of one task (a trusted hook in a fresh codex home); returns {j, e, fd}
 function start(key, w, cfg, fd, extraTask) {
   const home = path.join(T, `codex-home-${++nT}`);
-  fs.mkdirSync(home);
+  fs.mkdirSync(home); installCodexHome(home);
   fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
   const tf = path.join(T, `tasks-${nT}.json`);
   fs.writeFileSync(tf, JSON.stringify([Object.assign({ key, title: key.toUpperCase(), wt: path.basename(w), branch: `b-${path.basename(w)}`, accept: 'acc', kind: 'tail', noAnalysis: 'a test task' }, extraTask || {})]));

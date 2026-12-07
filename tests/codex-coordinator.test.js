@@ -100,17 +100,17 @@ const rc = skill['role-chain'];
 const rcCodex = flat(hostText(rc, 'codex')), rcClaude = flat(hostText(rc, 'claude'));
 ok('L2 role-chain, Codex: chain-run.js codex-start --host codex --tasks --owner --codex-home <run home>, its answer and exits 0/64/65/70',
   /`node <plugin>\/scripts\/chain-run\.js codex-start --host codex --tasks <[^>]+> --owner <[^>]+> --codex-home <run home>/.test(rcCodex)
-  && /\{runId, runDir, pid, tasks\}/.test(rcCodex) && /\b0\b[^.]*\b64\b[^.]*\b65\b[^.]*\b70\b/.test(rcCodex), rcCodex.slice(0, 600));
+  && /\{runId, runDir, pid, tasks, wake\}/.test(rcCodex) && /\b0\b[^.]*\b64\b[^.]*\b65\b[^.]*\b70\b/.test(rcCodex), rcCodex.slice(0, 600));
 ok('L2 role-chain, Claude Code: the Workflow call stays', /Workflow\(\{ name: "codis-agents:role-chain"/.test(hostText(rc, 'claude')));
-ok('W1 role-chain, Codex: repeat status <runId> --wait 25 while it exits 3, the slice measured 2026-11-09 on codex 0.167.0',
-  /`node <plugin>\/scripts\/chain-run\.js status <runId> --wait 25`/.test(rcCodex) && /exits 3/.test(rcCodex) && /measured 2026-11-09[^.]*0\.167\.0/.test(rcCodex), rcCodex.slice(0, 400));
-ok('L22 (d) role-chain, Codex: no --wait 270 and no run_in_background', !/--wait 270/.test(rcCodex) && !/run_in_background/.test(rcCodex));
-ok('W2 role-chain, Codex: "still running", a cut or an early slice is not the end of the run; only 0 or 4 end the wait; the turn does not end while the run lives',
-  /still running/.test(rcCodex) && /not the end/.test(rcCodex) && /only exit 0[^.]*4/.test(rcCodex) && /[Dd]o not end (your|the) turn/.test(rcCodex), rcCodex);
-ok('W3 role-chain, Codex: Esc and closing Codex cancel only the wait; a run stops only with chain-run.js stop',
-  /Esc/.test(rcCodex) && /cancel only the wait/.test(rcCodex) && /chain-run\.js stop <runId>/.test(rcCodex));
-ok('W4 role-chain, Codex: the line "run: <runId> <runDir> pid <pid> host codex <date>" into the brief before the first slice; a new session finds the run by it or by .locks/<key>.lock',
-  /run: <runId> <runDir> pid <pid> host codex <date>/.test(rcCodex) && /before the first (slice|wait)/.test(rcCodex) && /\.locks\/<key>\.lock/.test(rcCodex)
+ok('W1 role-chain, Codex: subscribe and end the launch turn',
+  /chain-run\.js codex-start [^\n]*--wake/.test(rcCodex) && /end the turn/.test(rcCodex));
+ok('W2 role-chain, Codex: manual status reads the saved result and reports running or dead',
+  /Exit 0 reads `results\.json`/.test(rcCodex) && /exit 4 follows the existing resolve procedure/.test(rcCodex)
+  && /exit 3 reports the current state/.test(rcCodex));
+ok('W3 role-chain, Codex: the detached run survives Esc and closing Codex; a run stops only with chain-run.js stop',
+  /Esc/.test(rcCodex) && /detached run survives/.test(rcCodex) && /chain-run\.js stop <runId>/.test(rcCodex));
+ok('W4 role-chain, Codex: the line "run: <runId> <runDir> pid <pid> host codex <date>" into the brief before ending the launch turn; a new session finds the run by it or by .locks/<key>.lock',
+  /run: <runId> <runDir> pid <pid> host codex <date>/.test(rcCodex) && /before ending the launch turn/.test(rcCodex) && /\.locks\/<key>\.lock/.test(rcCodex)
   && /\b64\b[^.]*never start/.test(rcCodex), rcCodex);
 ok('L6 role-chain, Codex: the results go by the common section "After the run"', /"After the run"/.test(rcCodex));
 ok('L8 role-chain: cost of a conductor run by --journal <task folder>; the transcripts are the Workflow\'s', /chain-cost\.js[^`]*--journal <task folder>/.test(rcCodex)
@@ -139,8 +139,8 @@ ok('C1/G6 coordinator: codex login, /hooks and the trust are the owner\'s steps;
 const RULE_RE = /^prefix_rule\(pattern=(\[[^\]]*\]), decision="allow"\)$/;
 const rules = homes.split('\n').filter((l) => RULE_RE.test(l)).map((l) => JSON.parse(RULE_RE.exec(l)[1]));
 const want = [['node', '<plugin>/scripts/chain-run.js', 'codex-start'], ['node', '<plugin>/scripts/train.js'], ['git'], ['node', '<plugin>/scripts/analysis-check.js', 'run'],
-  ...['status', 'stop', 'resolve'].map(c => ['node', '<plugin>/scripts/chain-run.js', c])];
-ok('C2/G3 coordinator: exactly seven rules - chain-run.js, train.js, git, analysis-check.js run', JSON.stringify(rules) === JSON.stringify(want), JSON.stringify(rules));
+  ...['status', 'stop', 'resolve', 'handoff'].map(c => ['node', '<plugin>/scripts/chain-run.js', c])];
+ok('C2/G3 coordinator: exactly eight rules - chain-run.js, train.js, git, analysis-check.js run', JSON.stringify(rules) === JSON.stringify(want), JSON.stringify(rules));
 ok('C2/G3 coordinator: the rules go into $CODEX_HOME/rules/codis-agents.rules of the coordinator home; no rule for wait-step.js',
   /\$CODEX_HOME\/rules\/codis-agents\.rules/.test(homesF) && /no rule for `wait-step\.js`/.test(homesF), homesF.slice(0, 600));
 ok('G4 coordinator: the rules name the installed copy of the plugin (the path with its version), not a working clone', /installed copy/.test(homesF) && /<version>/.test(homesF));
@@ -250,7 +250,8 @@ ok('K3 the schema: analysisSha256, tasks[], verdict ready|changes-needed, signif
 // ---- rules/multi-agent.md: L9, L12*, L13 ----
 const rules0 = read('rules/multi-agent.md');
 const rline = (id) => rules0.split('\n').find((l) => l.includes(`<!-- role:${id} -->`)) || '';
-ok('L12* rule pauses: on Codex the coordinator waits with chain-run.js status <runId> --wait, the slice named in the skill', /on Codex the coordinator waits with `chain-run\.js status <runId> --wait`/.test(rline('pauses')), rline('pauses').slice(-500));
+ok('L12* rule pauses: the Codex TUI coordinator checks the subscription before ending its launch turn',
+  /confirmed subscription/.test(rline('pauses')));
 ok('L12* rule slots: the same remark for the coordinator', /on Codex the coordinator/.test(rline('slots')), rline('slots').slice(-400));
 const wf = read('workflows/role-chain.js');
 const rl = (wf.match(/const RULE_LIST = [\s\S]*?\n\]\n/) || [''])[0];
@@ -280,7 +281,7 @@ ok('R1 README Run a chain: an example of chain-run.js codex-start --host codex',
 ok('R1 README Quick start: a Codex line', /Codex/.test(sec2('Quick start')));
 ok('R1 README Known gaps: no "part D2" and no "does not run on Codex yet"', !/part D2/.test(readme) && !/does not run on Codex yet/.test(readme));
 const rrules = readme.split('\n').filter((l) => RULE_RE.test(l)).map((l) => JSON.parse(RULE_RE.exec(l)[1]));
-ok('R1 README: the same seven rules as the coordinator skill', JSON.stringify(rrules) === JSON.stringify(want), JSON.stringify(rrules));
+ok('R1 README: the same eight rules as the coordinator skill', JSON.stringify(rrules) === JSON.stringify(want), JSON.stringify(rrules));
 
 // ---- N15 (M4-6): the rules of the skill under codex execpolicy check (codex-cli 0.167.0, experiment X8 of the analysis) ----
 {

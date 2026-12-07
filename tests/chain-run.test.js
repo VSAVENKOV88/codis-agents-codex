@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // The conductor scripts/chain-run.js (p-codex-B1-a) as processes: `start` leaves a detached conductor in a session of
 // its own, `status` watches its run folder, the conductor runs workflows/role-chain.js with the role adapter on fake
 // claude and codex CLIs in PATH (tests/fixtures/chain-run/bin; no model is called), and the lock of a task refuses a
@@ -112,7 +114,7 @@ function cleanup() {
       ok('Codex review: required profile fails closed', noProfile.status !== 0 && /review policy/.test(noProfile.stderr));
       const init = admin('init', CFG);
       ok('Codex review: owner enrolls an isolated project', init.status === 0, init.stderr);
-      const check = spawnSync(process.execPath, [path.join(__dirname, 'codex-review-cases.js'), CFG, worktree('policy'), SHA0],
+      const check = spawnSync(process.execPath, [path.join(__dirname, 'codex-review-cases.js'), CFG, worktree('policy'), SHA0, worktree('other')],
         { env: { ...process.env, ...env }, encoding: 'utf8' });
       ok('Codex review: interrupted writes, migration, task identity and partial counters', check.status === 0, check.stderr);
       const rejected = { verdict: 'rejected', docsOnly: false, summary: 'missing case' };
@@ -344,11 +346,11 @@ function cleanup() {
 
     // ---- P5 on codex, A7-A9, A12, A13: the hook check of the run home before each codex role
     // answers: of the fake codex; onBranch: the worktree on the branch of the task (the commit channel commits there).
-    const codexRun = (key, scenario, answers, onBranch) => {
+    const codexRun = (key, scenario, answers, onBranch, opts = {}) => {
       const fdc = fake(answers || {});
       const home = path.join(W, `codex-home-${key}`);
-      fs.mkdirSync(home);
-      if (scenario) fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify(scenario));
+      fs.mkdirSync(home, { recursive: true }); fs.rmSync(path.join(home, 'plugins'), { recursive: true, force: true }); installCodexHome(home, opts.version);
+      fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify(opts.hostScenario || { afterHost: scenario || { noHook: true } }));
       if (onBranch) git('-C', REPO, 'worktree', 'add', '-q', '-b', `b-${key}`, path.join(WTR, `w-${key}`), SHA0);
       const pc = cr(['start', '--host', 'codex', '--codex-home', home, '--tasks', tasksFile([task(key)]), '--owner', OWNER, '--config', CFG], envOf(fdc, { TMPDIR: RTMP }));
       let cj = null;
@@ -358,9 +360,17 @@ function cleanup() {
       const ev = traceOf(fdc);
       return { r: sj && sj.results && sj.results[0], recs, hooks: ev.filter((e) => e.ev === 'hooks'), execs: ev.filter((e) => e.ev === 'start'), home: fs.realpathSync(home), out: pc.stdout + pc.stderr };
     };
-    let c = codexRun('x1', null);
+    let c = codexRun('x-old', { trust: 'trusted' }, null, false, { version: '0.0.1', hostScenario: { trust: 'trusted' } });
+    ok('C2 old home stops in host check before gate or exec', c.r && /host check/.test(c.r.why) && /0.0.1/.test(c.r.why) && !c.recs.length && !c.execs.length && c.hooks.length === 1, JSON.stringify(c.r));
+    c = codexRun('x-old', { trust: 'trusted' });
+    ok('C12 same home after upgrade and trust starts pre', c.execs.some(e => e.key === 'gp:blockingQuestions,ok,problems'), JSON.stringify(c.r));
+    c = codexRun('x-untrusted', null, null, false, { hostScenario: { trust: 'untrusted' } });
+    ok('C7 untrusted home stops in host check without gate', c.r && /host check/.test(c.r.why) && !c.recs.length && !c.execs.length && c.hooks.length === 1, JSON.stringify(c.r));
+    c = codexRun('x-drift', { trust: 'trusted', afterExecVersion: '99.0.0' }, { 'gp:blockingQuestions,ok,problems': [{ ok: true, problems: [], blockingQuestions: [] }] });
+    ok('C19 pre changes cache, programmer never starts and cause is home-version', c.execs.length === 1 && c.recs.some(r => r.outcome === 'home-version') && c.r && c.r.status === 'stopped', JSON.stringify(c.r));
+    c = codexRun('x1', null);
     ok('A8 codex, no hook of the plugin in the run home: the check (exit 1) keeps pre from starting, no codex exec; the result names the outcome of the adapter',
-      c.r && c.r.status === 'stopped' && c.recs.length === 1 && c.recs[0].outcome === 'hook-untrusted' && c.recs[0].host === 'codex' && !c.execs.length && c.hooks.length === 1
+      c.r && c.r.status === 'stopped' && c.recs.length === 1 && c.recs[0].outcome === 'hook-untrusted' && c.recs[0].host === 'codex' && !c.execs.length && c.hooks.length === 2
         && c.r.adapter && c.r.adapter[0].outcome === 'hook-untrusted' && c.r.adapter[0].cause === 'hook-untrusted' && c.r.environment === undefined, JSON.stringify(c.r) + JSON.stringify(c.recs) + c.out);
     const K_PROG = 'gp:acceptance,changedFiles,commits,fullRun,head,mutations,questions,status,summary';
     c = codexRun('x2', { trust: 'trusted' }, {

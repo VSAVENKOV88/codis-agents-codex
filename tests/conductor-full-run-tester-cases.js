@@ -42,7 +42,7 @@ sh('vm_stat', 'print -r -- "Mach Virtual Memory Statistics: (page size of 16384 
 sh('df', 'print -r -- "Filesystem 1M-blocks Used Available Capacity Mounted"\nprint -r -- "/dev/disk3s6 100000 0 0 0% /System/Volumes/VM"');
 fs.copyFileSync(path.join(__dirname, 'fixtures', 'conductor-full-run', 'claude'), path.join(bin, 'claude'));
 fs.chmodSync(path.join(bin, 'claude'), 0o755);
-const env = Object.assign({}, process.env, { PATH: bin + path.delimiter + process.env.PATH, SLOT_OS: 'darwin', SLOT_POLL: '0.2', SLOT_THIRD_WINDOW: '1', SLOT_HIST_GAP: '2' });
+const env = Object.assign({}, process.env, { CODEX_THREAD_ID: 'fake-coordinator-thread', CODEX_SESSION_ID: 'fake-coordinator-session', PATH: bin + path.delimiter + process.env.PATH, SLOT_OS: 'darwin', SLOT_POLL: '0.2', SLOT_THIRD_WINDOW: '1', SLOT_HIST_GAP: '2' });
 for (const k of ['CODIS_AGENTS_CONFIG', 'CLAUDE_PROJECT_DIR', 'SLOTS_DIR', 'SLOT_LEGACY_LOCK', 'SLOT_JOURNAL', 'SLOT_LABEL', 'SLOT_KIND', 'SLOT_RETRY_RC', 'SLOT_PRIORITY', 'SLOT_KILL_GRACE', 'SLOT_EMPTY_WAIT', 'SLOT_EXEC_NOTE', 'GUARDS_EXCLUSIVE_HELD', 'CODIS_SLOT_HELD', 'GUARDS_EXCLUSIVE_LOCK', 'SLOT_MEDIUM_N', 'SLOT_HEAVY_N', 'SLOT_TOTAL_MAX', 'GUARDS_JOBS_ALONE', 'GUARDS_JOBS_SHARED', 'SLOT_EXCL_TOOLS', 'GUARDS_EXCL_GLOB', 'GUARDS_EXCL_MARKER', 'SLOT_PATH',
   'SLOT_SWAP_MIN_MB', 'SLOT_THIRD_FREE_PCT', 'SLOT_THIRD_SWAP_GROW_MB', 'SLOT_PROC', 'SLOT_SAY', 'CODIS_GUARDS_EXEC']) delete env[k];
 
@@ -52,6 +52,8 @@ git(REPO, 'init', '-q', '-b', 'main');
 fs.writeFileSync(path.join(REPO, 'a.js'), '1\n');
 fs.writeFileSync(path.join(REPO, 'guards.js'), `const fs = require('fs');
 const [calls, name] = process.argv.slice(2);
+// The full-run descendant must never inherit the coordinator's queue address.
+if (process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID) { console.log('FAIL env.test.js (1 s, exit 1)'); console.log('0 of 1 test files passed'); process.exit(1); }
 fs.appendFileSync(calls, require('path').basename(process.cwd()) + ' ' + (name || 'all') + '\\n');
 const has = (f) => fs.existsSync(f);
 if (has('selfkill')) process.kill(process.pid, 'SIGKILL');

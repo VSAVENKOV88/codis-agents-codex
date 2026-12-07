@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 'use strict';
+delete process.env.CODEX_HOME;
+const { install: installCodexHome } = require('./fixtures/codex-home');
 // The conductor connects the commit channel (p-codex A2a-3c): on codex the adapter config of a run carries
 // cfg.commit = {stateDir: <sharedDir>/runs/.commit, runId, author?} and the task table the branch of each task, so prog
 // and test commit through scripts/commit-req.js under the conductor. The conductor runs as a process (chain-run.js start)
@@ -103,7 +105,7 @@ function codexRun(key, answers, o) {
   const x = o || {};
   const fd = fake(answers);
   const home = path.join(W, `codex-home-${key}-${++nT}`);
-  fs.mkdirSync(home);
+  fs.mkdirSync(home); installCodexHome(home);
   fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
   const tf = path.join(W, `tasks-${nT}.json`);
   fs.writeFileSync(tf, JSON.stringify(x.tasks || [task(key)]));
@@ -129,7 +131,7 @@ try {
     const tt = CRM.taskTable(args);
     ok('C2 taskTable carries the branch of a task', tt.u1.branch === 'b-u1' && tt.u2.branch === undefined, J(tt));
     const home = path.join(W, 'unit-home');
-    fs.mkdirSync(home);
+    fs.mkdirSync(home); installCodexHome(home);
     const cx = CRM.adapterCfg('codex', args, { codexHome: home }, path.join(SHARED, 'runs', 'R1'), () => {}, 'R1');
     ok('C1 codex: cfg.commit.stateDir is <sharedDir>/runs/.commit, one folder for every run of the project', cx.commit && cx.commit.stateDir === path.join(SHARED, 'runs', '.commit'), J(cx.commit));
     ok('C1a codex: cfg.commit.runId is the runId of the run', cx.commit && cx.commit.runId === 'R1', J(cx.commit));
@@ -179,7 +181,7 @@ process.stdout.write(JSON.stringify({ codex: CR.stateRootProblem(args, 'codex', 
     const tf = path.join(W, 'tasks-link.json');
     fs.writeFileSync(tf, JSON.stringify([Object.assign({}, t, { dir: tdir })]));
     const home = path.join(W, 'codex-home-link');
-    fs.mkdirSync(home);
+    fs.mkdirSync(home); installCodexHome(home);
     const p = cr(['start', '--host', 'codex', '--codex-home', home, '--tasks', tf, '--owner', OWNER, '--config', cfgL], envOf(fake({})));
     const runs = fs.readdirSync(path.join(sh, 'runs')).filter((n) => !n.startsWith('.'));
     ok('C1b start: exit 64 before the run folder', p.status === 64 && /\.commit|commit\.stateDir/.test(p.stderr) && !runs.length, `${p.status} ${p.stderr}`);

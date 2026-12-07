@@ -542,7 +542,7 @@ const cleanup = () => {
     // ---- C1: the package.json of the plugin is no service file: its link count stops nothing
     {
       const copy = path.join(W, 'plugin-copy');
-      for (const n of ['scripts', 'workflows', 'agents', 'schemas', 'hooks', 'rules', 'skills']) fs.cpSync(path.join(ROOT, n), path.join(copy, n), { recursive: true });
+      for (const n of ['scripts', 'workflows', 'agents', 'schemas', 'hooks', 'rules', 'skills', '.claude-plugin']) fs.cpSync(path.join(ROOT, n), path.join(copy, n), { recursive: true });
       fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(copy, 'package.json'));
       fs.linkSync(path.join(copy, 'package.json'), path.join(copy, 'package-second-name.json'));
       fd = fake({ programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
@@ -552,7 +552,7 @@ const cleanup = () => {
       if (jv && jv.pid) groups.add(jv.pid);
       ok('C1 a package.json with two names: the start goes on', pv.status === 0 && !!jv && jv.tasks.c1p === 'held', `${pv.status} ${pv.stdout} ${pv.stderr}`);
       if (jv) {
-        const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+        const version = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/plugin.json'), 'utf8')).version;
         ok('C1 ... and the run names the version of the plugin', JSON.parse(fs.readFileSync(path.join(jv.runDir, 'request.json'), 'utf8')).pluginVersion === version);
         finished(jv);
       }

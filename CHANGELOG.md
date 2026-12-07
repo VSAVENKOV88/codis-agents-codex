@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## Unreleased
+
+- The Codex TUI coordinator confirms a completion subscription before ending the launch turn. Delivery brings the
+  coordinator back to the original thread to read the saved result and carry out any authorized follow-up in the brief.
+
 ## 0.4.53 - 2026-12-01
 
 - **A slot gives the command's own code after a SIGSTOP + SIGCONT** (p-slot-rc19). zsh 5.9 hands every state change of
