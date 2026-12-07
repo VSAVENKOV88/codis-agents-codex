@@ -98,8 +98,8 @@ for (const s of SKILLS) {
 // ---- the role-chain skill: L2, W1-W4, L6, L8, L18*, C4 ----
 const rc = skill['role-chain'];
 const rcCodex = flat(hostText(rc, 'codex')), rcClaude = flat(hostText(rc, 'claude'));
-ok('L2 role-chain, Codex: chain-run.js start --host codex --tasks --owner --codex-home <run home>, its answer and exits 0/64/65/70',
-  /`node <plugin>\/scripts\/chain-run\.js start --host codex --tasks <[^>]+> --owner <[^>]+> --codex-home <run home>/.test(rcCodex)
+ok('L2 role-chain, Codex: chain-run.js codex-start --host codex --tasks --owner --codex-home <run home>, its answer and exits 0/64/65/70',
+  /`node <plugin>\/scripts\/chain-run\.js codex-start --host codex --tasks <[^>]+> --owner <[^>]+> --codex-home <run home>/.test(rcCodex)
   && /\{runId, runDir, pid, tasks\}/.test(rcCodex) && /\b0\b[^.]*\b64\b[^.]*\b65\b[^.]*\b70\b/.test(rcCodex), rcCodex.slice(0, 600));
 ok('L2 role-chain, Claude Code: the Workflow call stays', /Workflow\(\{ name: "codis-agents:role-chain"/.test(hostText(rc, 'claude')));
 ok('W1 role-chain, Codex: repeat status <runId> --wait 25 while it exits 3, the slice measured 2026-11-09 on codex 0.167.0',
@@ -138,8 +138,9 @@ ok('C1/G6 coordinator: codex login, /hooks and the trust are the owner\'s steps;
 // G3/G4: the rules file
 const RULE_RE = /^prefix_rule\(pattern=(\[[^\]]*\]), decision="allow"\)$/;
 const rules = homes.split('\n').filter((l) => RULE_RE.test(l)).map((l) => JSON.parse(RULE_RE.exec(l)[1]));
-const want = [['node', '<plugin>/scripts/chain-run.js'], ['node', '<plugin>/scripts/train.js'], ['git'], ['node', '<plugin>/scripts/analysis-check.js', 'run']];
-ok('C2/G3 coordinator: exactly four rules - chain-run.js, train.js, git, analysis-check.js run', JSON.stringify(rules) === JSON.stringify(want), JSON.stringify(rules));
+const want = [['node', '<plugin>/scripts/chain-run.js', 'codex-start'], ['node', '<plugin>/scripts/train.js'], ['git'], ['node', '<plugin>/scripts/analysis-check.js', 'run'],
+  ...['status', 'stop', 'resolve'].map(c => ['node', '<plugin>/scripts/chain-run.js', c])];
+ok('C2/G3 coordinator: exactly seven rules - chain-run.js, train.js, git, analysis-check.js run', JSON.stringify(rules) === JSON.stringify(want), JSON.stringify(rules));
 ok('C2/G3 coordinator: the rules go into $CODEX_HOME/rules/codis-agents.rules of the coordinator home; no rule for wait-step.js',
   /\$CODEX_HOME\/rules\/codis-agents\.rules/.test(homesF) && /no rule for `wait-step\.js`/.test(homesF), homesF.slice(0, 600));
 ok('G4 coordinator: the rules name the installed copy of the plugin (the path with its version), not a working clone', /installed copy/.test(homesF) && /<version>/.test(homesF));
@@ -154,7 +155,7 @@ const spans = [...allCodex.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).concat(all
 const argv = (c) => (c.match(/"[^"]*"|\S+/g) || []).map((t) => t.replace(/^"|"$/g, ''));
 const matches = (c) => want.some((p) => p.every((t, i) => argv(c)[i] === t));
 const special = (c) => /\$|\bnohup\b|[|&;]|\bsetsid\b|^[A-Z_]+=/.test(c.replace(/<[^<>]*>/g, 'X').replace(/"[^"]*"/g, 'X')) || /[<>]/.test(c.replace(/<[^<>]*>/g, 'X'));
-ok('G4 the Codex blocks call chain-run.js, train.js and analysis-check.js run at all', spans.some((c) => /chain-run\.js start/.test(c)) && spans.some((c) => /train\.js watch --detach/.test(c)) && spans.some((c) => /analysis-check\.js run /.test(c)), spans.join(' | '));
+ok('G4 the Codex blocks call chain-run.js, train.js and analysis-check.js run at all', spans.some((c) => /chain-run\.js codex-start/.test(c)) && spans.some((c) => /train\.js watch --detach/.test(c)) && spans.some((c) => /analysis-check\.js run /.test(c)), spans.join(' | '));
 ok('G4 no command of a Codex block starts with codex exec (the checker is started only by analysis-check.js run)', !spans.some((c) => /^codex exec /.test(c)), spans.filter((c) => /^codex exec /.test(c)).join(' | '));
 ok('G4 every such command of a Codex block matches a rule (a plain argv, the literal plugin path)', spans.every(matches), spans.filter((c) => !matches(c)).join(' | '));
 ok('G4 no variable, nohup, redirection, pipe or & in those commands', !spans.some(special), spans.filter(special).join(' | '));
@@ -275,11 +276,11 @@ ok('R1 README: no badge "supported" for Codex yet', !/Codex%20CLI-supported|Code
 const prev = (() => { const m = readme.match(/^#### Preview on Codex: verified and limits\s*$([\s\S]*?)(?=^#{2,4} )/m); return m ? m[1] : ''; })();
 ok('R1 README: "Preview on Codex: verified and limits" - both lists non-empty, "supported" after A2a-3c and a full run on Codex',
   !!prev && /^Verified/m.test(prev) && /^Limits/m.test(prev) && prev.split('\n').filter((l) => /^- /.test(l)).length >= 6 && /supported[^.]*A2a-3c/.test(flat(prev)), prev.slice(0, 600));
-ok('R1 README Run a chain: an example of chain-run.js start --host codex', /chain-run\.js start --host codex/.test(sec2('Run a chain')));
+ok('R1 README Run a chain: an example of chain-run.js codex-start --host codex', /chain-run\.js codex-start --host codex/.test(sec2('Run a chain')));
 ok('R1 README Quick start: a Codex line', /Codex/.test(sec2('Quick start')));
 ok('R1 README Known gaps: no "part D2" and no "does not run on Codex yet"', !/part D2/.test(readme) && !/does not run on Codex yet/.test(readme));
 const rrules = readme.split('\n').filter((l) => RULE_RE.test(l)).map((l) => JSON.parse(RULE_RE.exec(l)[1]));
-ok('R1 README: the same four rules as the coordinator skill', JSON.stringify(rrules) === JSON.stringify(want), JSON.stringify(rrules));
+ok('R1 README: the same seven rules as the coordinator skill', JSON.stringify(rrules) === JSON.stringify(want), JSON.stringify(rrules));
 
 // ---- N15 (M4-6): the rules of the skill under codex execpolicy check (codex-cli 0.167.0, experiment X8 of the analysis) ----
 {

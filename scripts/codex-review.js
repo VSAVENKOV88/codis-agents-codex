@@ -1,0 +1,153 @@
+'use strict';
+// Only the owner runs this file as a command. Keep init and approve out of the conductor allowlist.
+const fs = require('fs');
+const path = require('path');
+const { createHash } = require('crypto');
+const { readText, writeAtomic } = require('./chain-journal');
+const fail = message => { throw new Error('review policy: ' + message); };
+
+function profile(required) {
+  const home = process.env.CODEX_HOME;
+  if (home && path.isAbsolute(home)) {
+    const dir = path.join(home, 'codis-review');
+    let present;
+    try { present = fs.lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (present) return fs.realpathSync(dir);
+  }
+  if (required) fail('enroll this coordinator home first');
+  return null;
+}
+
+function project(dir, cfg) {
+  const parent = path.dirname(cfg.configPath);
+  const base = path.basename(parent) === '.claude' ? path.dirname(parent) : process.cwd();
+  const repo = fs.realpathSync(path.resolve(base, cfg.repoDir));
+  const shared = fs.realpathSync(cfg.sharedDir);
+  const file = path.join(dir, createHash('sha256').update(repo).digest('hex') + '.json');
+  // No lock is held while a role runs. A stale writer lock requires inspection.
+  return (change, init = false) => {
+    const lock = file + '.lock';
+    for (let i = 0; ; i++) {
+      try { fs.mkdirSync(lock); break; } catch (e) {
+        if (e.code !== 'EEXIST' || i >= 100) fail('cannot acquire ' + lock);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+    }
+    try {
+      if (init) {
+        if (fs.readdirSync(dir).includes(path.basename(file))) fail('already enrolled');
+        writeAtomic(file, { version: 1, repo, shared, tasks: [] });
+        return;
+      }
+      const state = JSON.parse(readText(file));
+      if (state.version !== 1 || state.repo !== repo || state.shared !== shared || !Array.isArray(state.tasks)
+        || state.tasks.some(r => !r.key || !r.wt || !r.run || !Number.isSafeInteger(r.count) || r.count < 0
+          || !['active', 'blocked', 'approved', 'idle', 'done'].includes(r.state)
+          || !r.branch || !r.head || (r.count >= 3 && r.state === 'idle')
+          || (['blocked', 'approved'].includes(r.state) && r.count < 3)
+          || (r.state === 'approved' && (!Array.isArray(r.decisions) || r.decisions.at(-1)?.run !== r.run
+            || r.decisions.at(-1)?.head !== r.head)))) fail('invalid ledger or project mismatch');
+      const result = change(state);
+      writeAtomic(file, state);
+      return result;
+    } finally { fs.rmdirSync(lock); }
+  };
+}
+
+// Import evidence from pre-enrollment runs without trusting replacement counts from start.
+function history(shared, key) {
+  const runs = path.join(shared, 'runs');
+  let count = 0, source;
+  for (const id of fs.readdirSync(runs)) {
+    let rec;
+    try { rec = JSON.parse(readText(path.join(runs, id, 'tasks', key + '.json'))); }
+    catch (e) { if (['ENOENT', 'ENOTDIR'].includes(e.code)) continue; throw e; }
+    const c = rec.result && rec.result.counts;
+    if (!c) continue;
+    const total = (c.analyst === 'rejection' ? 2 : 0) + (c.rejections || 0);
+    if (total > count) { count = total; source = id; }
+  }
+  return { count, source };
+}
+
+function open(expected, cfg, run) {
+  const dir = profile(!!expected);
+  if (expected && dir !== expected) fail('coordinator profile changed');
+  if (!dir) return null;
+  const update = project(dir, cfg);
+  const uncertain = new Set();
+  const active = (key, fn) => update(({ tasks }) => {
+    const r = tasks.find(x => x.key === key);
+    if (!r || r.run !== run || r.state !== 'active') fail('no active reservation');
+    return fn(r);
+  });
+  return {
+    begin(t, ctx, head) {
+      const wt = fs.realpathSync(ctx.wt);
+      const { key, branch } = t;
+      if (!head || !branch) fail('missing HEAD or branch');
+      const legacy = update(({ tasks, shared }) => {
+        let r = tasks.find(x => x.key === key);
+        if (tasks.some(x => x !== r && x.state !== 'done' && (x.wt === wt || x.branch === branch)))
+          fail('another task owns this worktree or branch');
+        if (!r) {
+          const { count, source } = history(shared, key);
+          r = { key, wt, branch, count, state: 'idle' };
+          tasks.push(r);
+          if (count >= 3) {
+            Object.assign(r, { run: source, head, state: 'blocked' });
+            return source;
+          }
+        }
+        if (r.wt !== wt || r.branch !== branch) fail('task identity changed');
+        if (r.state === 'active') fail('unsettled run ' + r.run);
+        if (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved'))
+          fail('owner decision required for ' + r.run);
+        if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
+        if (r.count >= 2 && (t.analystFirst !== true || t.resumeAt || t.useCasesFirst || t.mode === 'light' || t.noAnalysis || t.analysis))
+          fail('fresh analyst required');
+        if (r.count === 1 && !(t.prior && t.prior.rejections >= 1)) fail('missing earlier rejection');
+        Object.assign(r, { run, head, state: 'active' });
+      });
+      if (legacy) fail('owner decision required for legacy run ' + legacy);
+    },
+    reject(key) {
+      // A workflow failure can still call finish. Never release a reservation after a lost verdict.
+      uncertain.add(key);
+      const stop = active(key, r => ++r.count >= 3);
+      uncertain.delete(key);
+      return stop;
+    },
+    finish: (key, result, head) => active(key, r => {
+      if (uncertain.has(key)) fail('review verdict was not recorded');
+      if (!head) fail('cannot verify final HEAD');
+      r.head = head;
+      r.state = result && result.status === 'done' ? 'done' : r.count >= 3 ? 'blocked' : 'idle';
+    }),
+  };
+}
+
+function admin([cmd, file, key, run, head, reason]) {
+  const { config, errors } = require('./config').load(file);
+  if (!config || errors.length) fail(errors.join(', '));
+  if (cmd === 'init') {
+    const home = process.env.CODEX_HOME;
+    if (!home || !path.isAbsolute(home)) fail('set an absolute CODEX_HOME');
+    fs.mkdirSync(config.sharedDir, { recursive: true });
+    fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
+    return project(profile(true), config)(null, true);
+  }
+  if (cmd !== 'approve' || !reason || !reason.trim()) fail('expected approve CONFIG KEY RUN HEAD REASON');
+  project(profile(true), config)(({ tasks }) => {
+    const r = tasks.find(x => x.key === key);
+    if (!r || r.state !== 'blocked' || r.run !== run || r.head !== head) fail('no matching blocked run');
+    r.state = 'approved';
+    (r.decisions ||= []).push({ run, head, reason, at: new Date().toISOString() });
+  });
+}
+
+module.exports = { profile, open };
+if (require.main === module) {
+  try { admin(process.argv.slice(2)); }
+  catch (e) { process.stderr.write(e.message + '\n'); process.exitCode = 1; }
+}

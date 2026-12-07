@@ -194,7 +194,7 @@ const normL = (v) => (typeof v === 'string' && v.trim() ? v.trim().replace(/\s+/
 // every decision rests on the fact that ps gave no answer (a container without procps gives the same refusal unnamed).
 const psCause = (env) => (env && env.CODEX_SANDBOX ? `; this process runs in the codex sandbox (CODEX_SANDBOX=${env.CODEX_SANDBOX}), where ps is refused` : '');
 // The form of the start that the rule matches: node, the literal path of this script, then the arguments.
-const PLAIN_ARGV = `start it as a plain argv, node ${__filename} start ..., with no node -e, sh -c, env, node flag, other path to node or relative path, so the execpolicy rule of the coordinator home lets it out of the sandbox`;
+const PLAIN_ARGV = `start it as a plain argv, node ${__filename} ${process.argv[2] === 'codex-start' ? 'codex-start' : 'start'} ..., with no node -e, sh -c, env, node flag, other path to node or relative path, so the execpolicy rule of the coordinator home lets it out of the sandbox`;
 // Every process as {pid, pgid, lstart, command}, or null when ps does not answer.
 function psTable() {
   const p = spawnSync('ps', ['-A', '-o', 'pid=,pgid=,lstart=,command='], { encoding: 'utf8', env: Object.assign({}, process.env, { LC_ALL: 'C' }), maxBuffer: 64 * 1024 * 1024 });
@@ -285,9 +285,15 @@ function parseTasks(text) {
 // roles (owner 2026-11-07): the places scripts/role-roots.js gives - on codex every folder a role reaches (the worktree,
 // the task folder, /tmp, the role's TMPDIR), on claude the worktree and the task folder. <sharedDir>/runs/.commit is
 // resolved apart, since a link there would carry the journal into a role's reach. Text of the overlap, or null.
-function stateRootProblem(args, host, env) {
+function stateRootProblem(args, host, env, profile) {
   const states = [['the state folder', '<sharedDir>/runs', realish(path.join(args.config.sharedDir, 'runs'))],
     ['the commit state folder', '<sharedDir>/runs/.commit', realish(commitStateDir(args.config))]];
+  if (profile) {
+    for (const root of [args.config.sharedDir, args.config.worktreeRoot]) {
+      if (overlap(profile, realish(root))) return 'review policy: ledger overlaps a coordinator write root';
+    }
+    states.push(['the review ledger', 'codis-review', profile]);
+  }
   for (const [k, t] of Object.entries(taskTable(args))) {
     // a task without a worktree path still has its task folder as a root
     const r = RR.roleRoots({ wt: typeof t.wt === 'string' ? t.wt : t.dir, tdir: t.dir, tmpdir: env && env.TMPDIR });
@@ -920,9 +926,9 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
-    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', src)(
+    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', src)(
       agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
-      parallel, log, phase, args, exec, checkpoint);
+      parallel, log, phase, args, exec, checkpoint, o.codexReview);
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
     return { results, threw: null };
@@ -945,7 +951,7 @@ function usage(msg) { process.stderr.write(`chain-run: ${msg}\n${USAGE}\n`); pro
 function pluginVersion() {
   try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version; } catch { return null; }
 }
-function start(argv) {
+function start(argv, required = false) {
   const { a, bad } = flagsOf(argv, { '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
     '--codex-home': 'codexHome', '--codex-auth': 'codexAuth', '--codex-key-file': 'codexKeyFile', '--codex-model': 'codexModel', '--codex-effort': 'codexEffort' });
   if (bad) usage(bad);
@@ -963,13 +969,16 @@ function start(argv) {
   if (a.owner !== undefined) { try { owner = fs.readFileSync(a.owner, 'utf8'); } catch (e) { usage(`the owner file ${a.owner}: ${e.code || e.message}`); } }
   const lc = loadConfig(a.config);
   if (lc.error) { process.stderr.write(`${lc.error}\n`); process.exit(65); }
+  let profile;
+  try { profile = require('./codex-review').profile(required); }
+  catch (e) { usage(e.message); }
   const args = { owner, config: lc.config, tasks: pt.tasks };
   const ad = { bin: a.bin, codexHome: a.codexHome, codexAuth: a.codexAuth, codexKeyFile: a.codexKeyFile, codexModel: a.codexModel, codexEffort: a.codexEffort };
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const runId = `${stamp}-${require('crypto').randomBytes(3).toString('hex')}`;
   const runDir = path.join(realish(lc.config.sharedDir), 'runs', runId);
   try { createAgent(adapterCfg(a.host, args, ad, runDir, () => {}, runId)); } catch (e) { process.stderr.write(`chain-run: ${e.message}\n`); process.exit(64); }
-  const where = stateRootProblem(args, a.host, process.env);
+  const where = stateRootProblem(args, a.host, process.env, profile);
   if (where) { process.stderr.write(`chain-run: ${where}\n`); process.exit(64); }
   // The conductor names itself in the lock of every task by its start time; without it no task could be taken, so the
   // start is refused before any run folder, request or lock exists (69: the environment, not the arguments).
@@ -982,7 +991,7 @@ function start(argv) {
   try {
     fs.mkdirSync(path.dirname(runDir), { recursive: true });
     fs.mkdirSync(runDir);
-    writeJsonAtomic(path.join(runDir, 'request.json'), { runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
+    writeJsonAtomic(path.join(runDir, 'request.json'), { ...(profile ? { profile } : {}), runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
       pluginVersion: pluginVersion(), requestedAt: new Date().toISOString() });
     fd = fs.openSync(logFile, 'a');
   } catch (e) { process.stderr.write(`chain-run: the state folder ${path.dirname(runDir)} (<sharedDir>/runs) cannot be written: ${e.message}\n`); process.exit(64); }
@@ -1039,6 +1048,7 @@ async function conduct(runDirArg) {
     pluginVersion: req.pluginVersion, startedAt: new Date().toISOString(), runDir }, roleModel));
   note(`conductor ${req.runId} pid ${me.pid} host ${req.host}${roleModel.codexModel ? ` model ${roleModel.codexModel} effort ${roleModel.codexEffort}` : ''} tasks ${keys.join(', ')}`);
   const table = taskTable(args);
+  const gate = require('./codex-review').open(req.profile, args.config, req.runId);
   const stateDir = path.join(runDir, 'tasks');
   fs.mkdirSync(stateDir, { recursive: true });
   const runsDir = path.dirname(runDir);
@@ -1089,6 +1099,15 @@ async function conduct(runDirArg) {
         block(t.key, `journal/run-state not written: ${e.message}`);
         continue;
       }
+      if (gate) {
+        try { gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt)); }
+        catch (e) {
+          releaseLock(lockFile, me);
+          held.delete(t.key);
+          block(t.key, e.message);
+          continue;
+        }
+      }
       writeJsonAtomic(path.join(stateDir, `${t.key}.json`), { state: 'running', since: new Date().toISOString(), reconcile: found[t.key] });
     } catch (e) {
       if (held.has(t.key)) { try { releaseLock(lockFile, me); } catch { /* below */ } held.delete(t.key); }
@@ -1112,8 +1131,17 @@ async function conduct(runDirArg) {
   };
   const endTask = (key, r) => {
     if (!held.has(key)) return;
-    try { steps.finish(key, r); } catch (e) { note(`[${key}] ${e.message}`); }
-    try { writeJsonAtomic(path.join(stateDir, `${key}.json`), { state: 'ended', endedAt: new Date().toISOString(), result: r || null, reconcile: found[key] }); } catch (e) { note(`[${key}] tasks/${key}.json could not be written: ${e.message}`); }
+    const finalHead = gate && gitHeadOf(table[key].wt);
+    if (gate && r && r.decisionRequired) r.decision = { key, runId: req.runId, head: finalHead };
+    let recorded = true;
+    try { steps.finish(key, r); } catch (e) { recorded = false; note(`[${key}] ${e.message}`); }
+    try { writeJsonAtomic(path.join(stateDir, `${key}.json`), { state: 'ended', endedAt: new Date().toISOString(), result: r || null, reconcile: found[key] }); }
+    catch (e) { recorded = false; note(`[${key}] tasks/${key}.json could not be written: ${e.message}`); }
+    if (gate && recorded) {
+      try { gate.finish(key, r, finalHead); }
+      catch (e) { recorded = false; note(`[${key}] review ledger: ${e.message}`); }
+    }
+    if (gate && !recorded && r) Object.assign(r, stopped(key, 'review policy: incomplete registration, inspect the run'));
     try { releaseLock(lockFileOf(runsDir, key), me); } catch (e) { note(`[${key}] the lock could not be removed: ${e.message}`); }
     held.delete(key);
     note(`[${key}] ended: ${r ? r.status : 'no result'}`);
@@ -1140,7 +1168,7 @@ async function conduct(runDirArg) {
       for (const t of runnable) { byKey[t.key] = stopped(t.key, why); endTask(t.key, byKey[t.key]); }
     } else {
       const x = await runScript({ host: req.host, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
-        steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
+        codexReview: gate && gate.reject, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
       threw = x.threw;
       runnable.forEach((t, i) => { byKey[t.key] = x.results[i] || stopped(t.key, 'the chain gave no result'); });
     }
@@ -1309,7 +1337,7 @@ module.exports = { authorProblem, commitJournalProblem, heavyJournalProblem, com
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'start') start(rest);
+  if (cmd === 'start' || cmd === 'codex-start') start(rest, cmd === 'codex-start');
   else if (cmd === 'status') status(rest);
   else if (cmd === 'stop') stopCmd(rest);
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });

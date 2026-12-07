@@ -108,7 +108,7 @@ The owner prepares this once; the coordinator names the steps and reads the chec
 
 - the **coordinator home** - the session of the coordinator, started as `CODEX_HOME=<coordinator home> codex` from the
   project; the analysis checker runs in it too;
-- the **run home** - the roles of the conductor (`--codex-home <run home>` of `chain-run.js start`), prepared by the
+- the **run home** - the roles of the conductor (`--codex-home <run home>` of `chain-run.js codex-start`), prepared by the
   README procedure and checked with `node <plugin>/scripts/role-exec.js check --host codex --home <run home>`;
 - the personal `~/.codex` - never touched by any procedure of the process: no plugin, no rule, no check is written
   into it, and it is never a coordinator or a run home.
@@ -120,7 +120,7 @@ Steps of the owner, in a terminal (outside the coordinator's sandbox) or in the 
    at the first start after an install Codex asks itself ("Trust all and continue"), and `/hooks` shows it later; then
    `node <plugin>/scripts/codex-hooks-check.js --codex-home <home> --cwd <project>` exits 0.
 2. The run home: `node <plugin>/scripts/role-exec.js check --host codex --home <run home>` exits 0 (with a codex of a
-   version it accepts; another one is refused until it is verified: `--bin` of `chain-run.js start` names a checked one).
+   version it accepts; another one is refused until it is verified: `--bin` of `chain-run.js codex-start` names a checked one).
 3. `config.toml` of the coordinator home:
 
 ```toml
@@ -141,13 +141,35 @@ trust_level = "trusted"
    with its `<version>`, never a working clone):
 
 ```
-prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "codex-start"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/train.js"], decision="allow")
 prefix_rule(pattern=["git"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/analysis-check.js", "run"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "status"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "stop"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "resolve"], decision="allow")
 ```
 
-   These four run outside the sandbox without a window: the conductor and the train need the network and write outside
+Replace the old unrestricted conductor rule on upgrade. Only the owner runs the following commands in a Terminal
+with the dedicated coordinator CODEX_HOME exported. Keep its codis-review directory outside writable roots.
+Enroll each project once, between waves. Never allowlist the administration script.
+
+```sh
+node <plugin>/scripts/codex-review.js init <config>
+```
+
+The second review rejection sends the task to analysis. The third stops it. Inspect the review and the worktree
+before authorizing a single full run starting with a new analysis. Use the stopped run id and exact commit.
+
+```sh
+node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<reason>"
+```
+
+Approval is spent at registration. A failed approved run needs another decision. An unfinished registration or
+a stale ledger lock requires manual inspection. Do not reset the ledger or switch homes. Historical counts are
+a lower bound if older runs lost evidence. Independent homes and unmanaged launchers do not share this protection.
+
+   These seven run outside the sandbox without a window: the conductor and the train need the network and write outside
    the project, git writes into the git folder, and `analysis-check.js run` starts the analysis checker, which needs the
    network (it runs read-only itself). No rule lets a direct `codex exec` out: it runs in the sandbox without the
    network, or asks in the window - and the owner refuses that window.
@@ -156,11 +178,11 @@ prefix_rule(pattern=["node", "<plugin>/scripts/analysis-check.js", "run"], decis
    commands of the Codex blocks are written that way; anything else runs in the sandbox or asks in the window. None of
    these forms matches either (measured with `codex execpolicy check` on 0.167.0): a `node -e` wrapper, `sh -c` or
    `bash -lc`, `env` in front, a node flag before the script, any other path to node, a relative script path.
-   `node <plugin>/scripts/chain-run.js` resolves `node` by the PATH of the session; the `codex exec` that
+   `node <plugin>/scripts/chain-run.js codex-start` resolves `node` by the PATH of the session; the `codex exec` that
    `analysis-check.js run` starts is called by its name.
    Check a rule with `codex execpolicy check --rules <rules file> -- <command>` (the answer names `"decision":"allow"`).
    Inside the sandbox `ps` is refused, so a conductor started there cannot name itself in the lock of a task:
-   `chain-run.js start` refuses with exit 69 and names `CODEX_SANDBOX`. After such a refusal, or any other that names
+   `chain-run.js codex-start` refuses with exit 69 and names `CODEX_SANDBOX`. After such a refusal, or any other that names
    the sandbox, run `codex execpolicy check --rules <rules file> -- <command>` on the command and run it again as a
    plain argv; never wrap it to get around the rule.
 
@@ -171,7 +193,7 @@ Code; the session hook of the plugin refuses `git add -A`, a push into a protect
 
 At the start of every coordinator session on Codex, before any task, check the home of the session against the steps
 above, so that the owner does not assemble these files by hand: at the first message of the session, when the owner
-asks to check the Codex setup, and before the first `chain-run.js start` of the session (skill
+asks to check the Codex setup, and before the first `chain-run.js codex-start` of the session (skill
 `codis-agents:role-chain`). The checks only read and run in the sandbox.
 
 1. **The home.** `printenv CODEX_HOME`. When `$CODEX_HOME` is empty or not set, or names the personal `~/.codex`, refuse
@@ -191,7 +213,7 @@ asks to check the Codex setup, and before the first `chain-run.js start` of the 
 4. **What is checked.** `$CODEX_HOME/config.toml` holds `sandbox_mode = "workspace-write"`,
    `approval_policy = "on-request"`, `writable_roots` of `[sandbox_workspace_write]` with `sharedDir` and
    `worktreeRoot`, and `[projects."<repoDir>"]` with `trust_level = "trusted"`. `$CODEX_HOME/rules/codis-agents.rules`
-   holds the four rules of step 4 with the literal `<plugin>`, and `codex execpolicy check --rules <rules file> -- node
+   holds the seven rules of step 4 with the literal `<plugin>`, and `codex execpolicy check --rules <rules file> -- node
    <plugin>/scripts/chain-run.js status x` answers `"decision":"allow"`. The hook trust is the owner's and is not checked
    from the session (`codex-hooks-check.js` starts an app-server that writes into the home): ask the owner to look at
    `/hooks` (the hook of codis-agents: Trust: Trusted, `[x]`) or to run `node <plugin>/scripts/codex-hooks-check.js
@@ -213,7 +235,7 @@ cat > "$H/config.toml" <<'CODIS_EOF'
 <the full new config.toml>
 CODIS_EOF
 cat > "$H/rules/codis-agents.rules" <<'CODIS_EOF'
-<the four rules with the literal plugin path>
+<the seven rules with the literal plugin path>
 CODIS_EOF
 ```
 

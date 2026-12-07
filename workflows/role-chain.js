@@ -811,6 +811,13 @@ async function reviewChecked(t, st, n, scope) {
   if (t.security && !sv) return { fail: 'the security reviewer returned no result' }
   const f = diffFail(t.security ? 'reviewer or the security reviewer' : 'reviewer', await diffCheck(t, 'reviewer', st.head))
   if (f) return { fail: f }
+  // Only the Codex coordinator supplies this callback. Count a joint verdict once.
+  if (typeof codexReview === 'function' && [rv, sv].some(v => v && v.verdict === 'rejected')
+      && codexReview(t.key, st.head)) {
+    st.rejections = (st.rejections || 0) + 1
+    return { fail: 'review limit: coordinator decision required', decisionRequired: true,
+      review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).join('\n') }
+  }
   if (!t.security) return { rv }
   const bad = [rv, sv].filter((v) => v.verdict !== 'done')
   return { rv: {

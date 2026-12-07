@@ -108,8 +108,13 @@ function cleanup() {
       const policy = path.join(ROOT, 'scripts', 'codex-review.js');
       const admin = (...a) => spawnSync(process.execPath, [policy, ...a],
         { env: { ...process.env, ...env }, encoding: 'utf8' });
+      const noProfile = cr(['codex-start', '--host', 'claude', '--tasks', tasksFile([task('missing')]), '--config', CFG], env);
+      ok('Codex review: required profile fails closed', noProfile.status !== 0 && /review policy/.test(noProfile.stderr));
       const init = admin('init', CFG);
       ok('Codex review: owner enrolls an isolated project', init.status === 0, init.stderr);
+      const check = spawnSync(process.execPath, [path.join(__dirname, 'codex-review-cases.js'), CFG, worktree('policy'), SHA0],
+        { env: { ...process.env, ...env }, encoding: 'utf8' });
+      ok('Codex review: interrupted writes, migration, task identity and partial counters', check.status === 0, check.stderr);
       const rejected = { verdict: 'rejected', docsOnly: false, summary: 'missing case' };
       const analysis = { ready: true, cells: 2, subsystems: 1, split: [], questions: [], summary: 'ready' };
       const d = fake({ programmer: [PROG, PROG, PROG, PROG], tester: [GREEN, GREEN, GREEN, GREEN],
@@ -123,7 +128,8 @@ function cleanup() {
         return { j, r: finished(j).j.results[0] };
       };
       const first = invoke(t, d);
-      ok('Codex review: no fourth programmer or train', first.r.decisionRequired && starts(d, 'programmer').length === 3, JSON.stringify(first.r));
+      ok('Codex review: no fourth programmer or train', first.r.decisionRequired && first.r.decision?.head === SHA0
+        && first.r.decision.runId === first.j.runId && starts(d, 'programmer').length === 3, JSON.stringify(first.r));
       const next = { ...t, prior: first.r.counts };
       const fresh = fake({ analyst: [analysis], programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
       for (const row of [next, { ...t, priorReason: 'restart' }, { ...t, key: 'renamed' }]) {
@@ -131,11 +137,14 @@ function cleanup() {
         ok('Codex review: stopped before registration and roles ' + row.key, again.j.tasks[row.key] !== 'held'
           && !starts(fresh).length && /review policy/.test(again.r.why), JSON.stringify(again.r));
       }
+      ok('Codex review: repeated init cannot reset the ledger', admin('init', CFG).status !== 0);
+      ok('Codex review: wrong HEAD cannot authorize a run', admin('approve', CFG, t.key, first.j.runId, 'wrong', 'test').status !== 0);
       const allow = (id) => admin('approve', CFG, t.key, id, SHA0, 'new analysis');
       ok('Codex review: owner decision checks the exact run', allow('wrong').status !== 0 && allow(first.j.runId).status === 0);
       ok('Codex review: approval requires a fresh analysis', invoke(next, fresh).j.tasks.limit !== 'held' && !starts(fresh).length);
       const authorized = { ...next, analystFirst: true };
       delete authorized.noAnalysis;
+      ok('Codex review: light cannot spend an approval', invoke({ ...authorized, mode: 'light' }, fresh).j.tasks.limit !== 'held');
       const last = invoke(authorized, fresh);
       ok('Codex review: a single approved run and no replay', last.r.status === 'done'
         && starts(fresh, 'analyst').length === 1 && allow(first.j.runId).status !== 0, JSON.stringify(last.r));

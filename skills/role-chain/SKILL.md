@@ -95,7 +95,11 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
 
 1. Write the tasks (a JSON array of the objects of step 2) and the owner's words, verbatim, into two files inside
    `sharedDir`, not inside a worktree (e.g. `<sharedDir>/<key>/chain-tasks.json` and `<sharedDir>/<key>/chain-owner.txt`).
-2. Start: `node <plugin>/scripts/chain-run.js start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home>`
+2. Use the enrolled coordinator home. If enrollment is missing, stop and follow the Codex setup in the coordinator skill.
+   Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
+   HEAD and review findings to the owner. Stop all retries until the owner records a decision. After approval use
+   `analystFirst: true` in full mode, with the same key, worktree and branch.
+   Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home>`
    (add `--config <codis-agents.json>` when the config is not found from the working directory, and `--bin <codex>`
    for a codex of a version the run home was checked with). The roles run `gpt-6.1-sol` with effort `low`; for
    another model and effort of the whole run add `--codex-model <slug> --codex-effort <level>` (e.g. `gpt-6-luna` `low`

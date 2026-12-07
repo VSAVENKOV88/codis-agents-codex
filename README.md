@@ -635,7 +635,7 @@ The skills `role-chain`, `coordinator` and `brief` carry one text for both hosts
 Code has stands under "On Claude Code", the same step for Codex under "On Codex" next to it. On Codex the coordinator
 starts the conductor (`scripts/chain-run.js`) and watches it; there is no Workflow and no Monitor. Three Codex homes,
 never mixed: the coordinator home (your session, `CODEX_HOME=<coordinator home> codex`), the run home of the roles
-(`--codex-home` of `chain-run.js start`) and the personal `~/.codex`, which no procedure touches. In each of the two
+(`--codex-home` of `chain-run.js codex-start`) and the personal `~/.codex`, which no procedure touches. In each of the two
 homes you run `codex login`, install the plugin, trust its hook in `/hooks` and run `codex-hooks-check.js`; the run home
 also passes `role-exec.js check`. The coordinator home gets a `config.toml` and a rules file:
 
@@ -654,14 +654,36 @@ trust_level = "trusted"
 so rewrite the file after every update):
 
 ```
-prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "codex-start"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/train.js"], decision="allow")
 prefix_rule(pattern=["git"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/analysis-check.js", "run"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "status"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "stop"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "resolve"], decision="allow")
 ```
 
+Replace the old unrestricted conductor rule on upgrade. Only the owner runs the following commands in a Terminal
+with the dedicated coordinator CODEX_HOME exported. Keep its codis-review directory outside writable roots.
+Enroll each project once, between waves. Never allowlist the administration script.
+
+```sh
+node <plugin>/scripts/codex-review.js init <config>
+```
+
+The second review rejection sends the task to analysis. The third stops it. Inspect the review and the worktree
+before authorizing a single full run starting with a new analysis. Use the stopped run id and exact commit.
+
+```sh
+node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<reason>"
+```
+
+Approval is spent at registration. A failed approved run needs another decision. An unfinished registration or
+a stale ledger lock requires manual inspection. Do not reset the ledger or switch homes. Historical counts are
+a lower bound if older runs lost evidence. Independent homes and unmanaged launchers do not share this protection.
+
 Everything else of the session runs in the sandbox (no network, writes only in the project and `writable_roots`). The
-four rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
+seven rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
 folder) and `analysis-check.js run`, which starts the analysis checker (network; the rule is a prefix, see Known gaps);
 no rule lets a direct `codex exec` out. A rule matches only a plain argv with the literal path,
 so the skills write those commands that way, and `codex execpolicy check --rules <file> -- <command>` shows whether one
@@ -688,7 +710,7 @@ Verified:
   input, `codex plugin` (p-codex-v167); the verified versions are one list, `VERIFIED_CODEX_VERSIONS` of
   `scripts/commit-service.js`, which `role-exec.js check` takes as its allowed list, and both 0.166.0 and 0.167.0 are
   in it;
-- the coordinator's sandbox with the four rules: an allowed command runs outside the sandbox without a window, its
+- the coordinator's sandbox with the seven rules: an allowed command runs outside the sandbox without a window, its
   detached child keeps the network and writes outside the project; a command without a rule stays in the sandbox
   (p-codex-D2, measured 2026-11-09 on 0.167.0);
 - the slice of 25 s: the shell tool of `codex exec` answers "still running" after about 30 s, and a command still
@@ -898,7 +920,7 @@ On Codex, or with roles on another host, the skill starts the conductor with the
 (`--host claude` for roles on Claude Code):
 
 ```sh
-node <plugin>/scripts/chain-run.js start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home>
+node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home>
 node <plugin>/scripts/chain-run.js status <runId> --wait 25     # again while it exits 3; 0 finished, 4 dead
 ```
 
@@ -1538,7 +1560,7 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   `PATH`, its timeout of 10 s or an exception lets the command run. The git `pre-push` hook stays the second layer
   for pushes.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the
-  sandbox and the four rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
+  sandbox and the seven rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
   Codex"). The `git` rule lets every git command out of the sandbox, as on Claude Code, and a hint planted in a file the
   session reads could call one. The rule `node <plugin>/scripts/analysis-check.js run` is a prefix: it lets out the
   command with any further arguments (`codex execpolicy check`: allow), and the script refuses every argument but
