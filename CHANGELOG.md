@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.62 - 2026-12-07
+
+- Route Codex stops to the coordinator and recover pending diagnoses with status --inbox.
+  Record the diagnosis with handoff --report while preserving review locks and approval rules.
+- Notify the coordinator when one task stops while others continue. Observe conductor loss
+  through IPC and include the original project config in Codex status notices.
+
 ## 0.4.61 - 2026-12-07
 
 - Select Codex models and reasoning effort by role with --codex-role-models.
