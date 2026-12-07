@@ -44,7 +44,7 @@ const GREEN = { verdict: 'green', summary: '' }, RED = (s) => ({ verdict: 'red',
 const D = { verdict: 'done', docsOnly: false, summary: '' }, REJ = { verdict: 'rejected', docsOnly: false, summary: 'rej' };
 const ride = (rc) => ({ done: true, rc, seconds: 5, log: '/d/wait-train.log', tail: '' });
 
-async function run(script, task = T, cfg = CFG) {
+async function run(script, task = T, cfg = CFG, codexReview) {
   const trace = [], full = [], prompts = [], logs = [];
   const q = {}; for (const [k, v] of Object.entries(script)) q[k] = v.slice();
   const agent = async (prompt, opts) => {
@@ -69,8 +69,8 @@ async function run(script, task = T, cfg = CFG) {
   const pipeline = async (items, fn) => Promise.all(items.map((it) => fn(it)));
   let res;
   try {
-    res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', SRC)(
-      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] });
+    res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'checkpoint', 'codexReview', SRC)(
+      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] }, undefined, codexReview);
   } catch (e) { res = [{ status: 'crashed', why: e.message }]; }
   return { r: res[0] || {}, trace: trace.join('>'), full: full.join('>'), prompts, logs };
 }
@@ -80,6 +80,21 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
 
 (async () => {
   let x;
+  // The coordinator supplies the gate. Role host, task JSON and project config cannot select it.
+  const cycle = { pre: [PRE], prog: [PROG, P2, P3, P4], test: [GREEN, GREEN, GREEN, GREEN],
+    review: [REJ, REJ, REJ, D], analyst: [AN] };
+  const decisions = [];
+  x = await run(cycle, T, CFG, (key) => decisions.push(key) >= 3);
+  ok('Codex: the third rejection ends the task without a fourth programmer',
+    x.r.status === 'stopped' && x.r.decisionRequired === true && decisions.join() === 'x,x,x'
+    && x.trace === 'pre>prog>test>review>prog>test>review>analyst>prog>test>review', J(x));
+  x = await run(cycle, { ...T, codexReview: true }, { ...CFG, codexReview: true });
+  ok('Other coordinators: same route even with lookalike input fields',
+    x.r.status === 'done' && x.trace.endsWith('analyst>prog>test>review>prog>test>review'), J(x));
+  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN], review: [REJ] },
+    withP({ analyst: 'rejection' }), CFG, () => true);
+  ok('Codex: the first review after a resumed analyst is final',
+    x.r.decisionRequired && x.trace === 'pre>prog>test>review', J(x));
   // ---- V. the field prior, before any agent ----
   x = await run({ pre: [PRE], prog: [PROG, PROG], test: [RED(), GREEN], review: [D] });
   ok('V1. no prior: red -> programmer (the behaviour of 0.4.16)', x.r.status === 'done' && x.trace === 'pre>prog>test>prog>test>review', J(x));

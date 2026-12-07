@@ -100,6 +100,46 @@ function cleanup() {
 
 (async () => {
   try {
+    // Codex coordinator, Claude roles. Exercise the real detached conductor, including a second process.
+    {
+      const home = path.join(W, 'coordinator');
+      fs.mkdirSync(home);
+      const env = { CODEX_HOME: home };
+      const policy = path.join(ROOT, 'scripts', 'codex-review.js');
+      const admin = (...a) => spawnSync(process.execPath, [policy, ...a],
+        { env: { ...process.env, ...env }, encoding: 'utf8' });
+      const init = admin('init', CFG);
+      ok('Codex review: owner enrolls an isolated project', init.status === 0, init.stderr);
+      const rejected = { verdict: 'rejected', docsOnly: false, summary: 'missing case' };
+      const analysis = { ready: true, cells: 2, subsystems: 1, split: [], questions: [], summary: 'ready' };
+      const d = fake({ programmer: [PROG, PROG, PROG, PROG], tester: [GREEN, GREEN, GREEN, GREEN],
+        reviewer: [rejected, rejected, rejected, DONE], analyst: [analysis] });
+      const t = task('limit');
+      const invoke = (row, dir, command = 'codex-start') => {
+        const p = cr([command, '--host', 'claude', '--tasks', tasksFile([row]), '--owner', OWNER, '--config', CFG], envOf(dir, env));
+        if (p.status !== 0) throw new Error(p.stderr);
+        const j = JSON.parse(p.stdout);
+        groups.add(j.pid);
+        return { j, r: finished(j).j.results[0] };
+      };
+      const first = invoke(t, d);
+      ok('Codex review: no fourth programmer or train', first.r.decisionRequired && starts(d, 'programmer').length === 3, JSON.stringify(first.r));
+      const next = { ...t, prior: first.r.counts };
+      const fresh = fake({ analyst: [analysis], programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
+      for (const row of [next, { ...t, priorReason: 'restart' }, { ...t, key: 'renamed' }]) {
+        const again = invoke(row, fresh, 'start');
+        ok('Codex review: stopped before registration and roles ' + row.key, again.j.tasks[row.key] !== 'held'
+          && !starts(fresh).length && /review policy/.test(again.r.why), JSON.stringify(again.r));
+      }
+      const allow = (id) => admin('approve', CFG, t.key, id, SHA0, 'new analysis');
+      ok('Codex review: owner decision checks the exact run', allow('wrong').status !== 0 && allow(first.j.runId).status === 0);
+      ok('Codex review: approval requires a fresh analysis', invoke(next, fresh).j.tasks.limit !== 'held' && !starts(fresh).length);
+      const authorized = { ...next, analystFirst: true };
+      delete authorized.noAnalysis;
+      const last = invoke(authorized, fresh);
+      ok('Codex review: a single approved run and no replay', last.r.status === 'done'
+        && starts(fresh, 'analyst').length === 1 && allow(first.j.runId).status !== 0, JSON.stringify(last.r));
+    }
     // ---- R1, P5, A1, G5, R7, R15, L5: the green path through processes
     let fd = fake({ programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
     let s = start([task('g1', { wt: 'w1' })], fd);
