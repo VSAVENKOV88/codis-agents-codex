@@ -246,10 +246,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      49 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      51 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        209 test files of the plugin itself (npm test)
+└── tests/        210 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -677,6 +677,8 @@ prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "status"], decisio
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "stop"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "resolve"], decision="allow")
 prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "handoff"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "publish-briefs"], decision="allow")
+prefix_rule(pattern=["node", "<plugin>/scripts/chain-run.js", "find-task"], decision="allow")
 ```
 
 Replace the old unrestricted conductor rule on upgrade. Only the owner runs the following commands in a Terminal
@@ -701,7 +703,7 @@ move an interrupted reservation to blocked. Approval remains a separate step. Do
 a lower bound if older runs lost evidence. Independent homes and unmanaged launchers do not share this protection.
 
 Everything else of the session runs in the sandbox (no network, writes only in the project and `writable_roots`). The
-eight rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
+ten rules let out, without a window, the conductor and the train (network, writes outside the project), git (the git
 folder) and `analysis-check.js run`, which starts the analysis checker (network; the rule is a prefix, see Known gaps);
 no rule lets a direct `codex exec` out. A rule matches only a plain argv with the literal path,
 so the skills write those commands that way, and `codex execpolicy check --rules <file> -- <command>` shows whether one
@@ -741,7 +743,7 @@ Verified:
   input, `codex plugin` (p-codex-v167); the verified versions are one list, `VERIFIED_CODEX_VERSIONS` of
   `scripts/commit-service.js`, which `role-exec.js check` takes as its allowed list, and both 0.166.0 and 0.167.0 are
   in it;
-- the coordinator's sandbox with the eight rules: an allowed command runs outside the sandbox without a window, its
+- the coordinator's sandbox with the ten rules: an allowed command runs outside the sandbox without a window, its
   detached child keeps the network and writes outside the project; a command without a rule stays in the sandbox
   (p-codex-D2, measured 2026-11-09 on 0.167.0);
 - the slice of 25 s: the shell tool of `codex exec` answers "still running" after about 30 s, and a command still
@@ -952,14 +954,29 @@ On Codex, or with roles on another host, the skill starts the conductor with the
 
 ```sh
 node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks.json> --owner <owner.txt> --codex-home <run home> --wake
-node <plugin>/scripts/chain-run.js status <runId>     # on delivery or manual request
+# Save the exact successful start JSON line to <start-reply.json>.
+node <plugin>/scripts/chain-run.js publish-briefs <start-reply.json>
+node <plugin>/scripts/chain-run.js find-task <key>     # manual entry with only the key
+node <plugin>/scripts/chain-run.js status <runId>      # on delivery or after lookup
 ```
+
+Use the original launch config for publication and lookup (pass `--config <file>` when explicit).
+Publish immediately after start and after an authorized relaunch. The command records only held tasks
+at their explicit `dir` or `<sharedDir>/<key>` and checks that a delayed reply cannot replace a successor.
+Report refusals and publication diagnostics separately. Lookup verifies the lock when present, candidate
+requests and registrations, the latest lines in their briefs, and status by ID. Proceed only on `state: found`.
+Missing or conflicting evidence calls for diagnosis before processing or relaunch.
 
 For a finished run in the Codex TUI, `chain-run.js handoff <runId>` selects the saved results whose task briefs
 still name that run. For a prepared, authorized action on a stopped task, check its receipt and then request
 admission with `chain-run.js handoff <runId> <task>`. Use the original launch config for both commands. Only the
-caller granted admission can act. Admission rechecks the brief after creating its persistent record. Before an
-effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
+caller granted admission can act. Handoff checks the run against its shared history even when reached by a
+directory path. Incomplete or conflicting history withholds results and admission. This includes a current
+brief pointing to a run whose task registration is missing. Handoff skips stale results and tasks refused
+before registration, even if a refused task's brief names the run. For new Codex runs the conductor records a versioned
+admission map in results.json. A held entry requires a registration. A refused entry must have none.
+Unknown or conflicting evidence stops handoff. Old results need a registration for a current pointer. Admission rereads the run and brief evidence after creating its persistent
+record. Before an effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
 exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
 repeating the action.
 
@@ -978,7 +995,7 @@ request or lock exists, and names `CODEX_SANDBOX` when that variable is set (the
 the variable only names the cause). A conductor that still cannot read its start time stops every task before any role
 with the same cause, and `status` of a conductor whose liveness `ps` cannot tell answers `running` (exit 3) with a field
 `why` that names it. `status <key>` with a task key in place of a run id exits 64 and lists the runs whose request
-names that key, newest first, with the brief `<sharedDir>/<key>/BRIEF.md` whose `run:` lines name them.
+names that key, newest first, with a candidate brief for diagnosis. Use `find-task` to verify the current brief.
 
 Every task carries exactly one of `analystFirst`, `analysis`, `noAnalysis`: `analystFirst: true` runs the analyst
 first; `analysis: "<path>"` reuses an existing analyst or diagnosis report (checked by the preconditions, named in the
@@ -1601,7 +1618,7 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   `PATH`, its timeout of 10 s or an exception lets the command run. The git `pre-push` hook stays the second layer
   for pushes.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the
-  sandbox and the eight rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
+  sandbox and the ten rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
   Codex"). The `git` rule lets every git command out of the sandbox, as on Claude Code, and a hint planted in a file the
   session reads could call one. The rule `node <plugin>/scripts/analysis-check.js run` is a prefix: it lets out the
   command with any further arguments (`codex execpolicy check`: allow), and the script refuses every argument but

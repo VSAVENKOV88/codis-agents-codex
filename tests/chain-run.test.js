@@ -133,6 +133,21 @@ function cleanup() {
       ok('Codex review: no fourth programmer or train', first.r.decisionRequired && first.r.decision?.head === SHA0
         && first.r.decision.runId === first.j.runId && starts(d, 'programmer').length === 3, JSON.stringify(first.r));
       const next = { ...t, prior: first.r.counts };
+      const publish = j => cr(['publish-briefs', path.join(j.runDir, 'start-reply.json'), '--config', CFG], env);
+      ok('Codex review: lost stdout can be published from the saved receipt', publish(first.j).status === 0);
+      const neighbor = task('adjacent', { dir: path.join(SHARED, 'explicit folder') });
+      const pair = cr(['codex-start', '--host', 'claude', '--tasks', tasksFile([next, neighbor]),
+        '--owner', OWNER, '--config', CFG], envOf(fake({ programmer: [PROG], tester: [GREEN], reviewer: [DONE] }), env));
+      const mixed = JSON.parse(pair.stdout);
+      groups.add(mixed.pid);
+      finished(mixed);
+      const published = publish(mixed);
+      const picked = cr(['handoff', mixed.runId, '--config', CFG], env);
+      ok('Codex review: refused task keeps its brief and the accepted neighbor survives handoff',
+        published.status === 0 && JSON.parse(published.stdout).published.join() === 'adjacent'
+        && fs.readFileSync(path.join(SHARED, 'limit', 'BRIEF.md'), 'utf8').includes(first.j.runId)
+        && picked.status === 0 && JSON.parse(picked.stdout).results.map(r => r.task).join() === 'adjacent',
+        published.stdout + picked.stdout);
       const fresh = fake({ analyst: [analysis], programmer: [PROG], tester: [GREEN], reviewer: [DONE] });
       for (const row of [next, { ...t, priorReason: 'restart' }, { ...t, key: 'renamed' }]) {
         const again = invoke(row, fresh, 'start');

@@ -43,7 +43,7 @@ async function handoff() {
   const beta = path.join(root, 'custom');
   const config = path.join(root, 'codis-agents.json');
   const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
-  const brief = (folder, run) => fs.writeFileSync(path.join(folder, 'BRIEF.md'), `run: old /old\nrun: ${run} /run pid 42\n`);
+  const brief = (folder, run) => fs.writeFileSync(path.join(folder, 'BRIEF.md'), `run: old /old\nrun: ${run} ${dir} pid 42\n`);
   const call = (run, ...args) => spawnSync(process.execPath, [cli, 'handoff', run, ...args],
     { cwd: os.tmpdir(), encoding: 'utf8' });
   const result = (p) => {
@@ -59,6 +59,8 @@ async function handoff() {
     brief(alpha, id);
     brief(beta, 'newer');
     const rows = ['alpha', 'beta'].map(task => ({ task, status: 'stopped' }));
+    fs.mkdirSync(path.join(dir, 'tasks'));
+    for (const row of rows) put(path.join(dir, 'tasks', row.task + '.json'), { state: 'ended', result: row });
     const saved = path.join(dir, 'results.json');
     for (const results of [rows, [...rows].reverse()]) {
       put(saved, { runId: id, results });
@@ -66,7 +68,7 @@ async function handoff() {
     }
     assert.notEqual(call(dir, 'beta').status, 0);
     assert.notEqual(call(dir, 'other').status, 0);
-    assert.deepEqual(fs.readdirSync(dir).sort(), ['request.json', 'results.json']);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['request.json', 'results.json', 'tasks']);
     brief(beta, id);
     assert.equal(result(call(dir, 'beta')).state, 'granted');
     brief(beta, 'newer');

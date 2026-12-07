@@ -112,13 +112,18 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    this session. Roles on Claude Code from a Codex session: replace the host and role-home arguments with
    `--host claude` and keep `--wake`. With a Claude Code coordinator, omit `--wake` and use the
    Claude Code wait above. The answer is one JSON line
-   `{runId, runDir, pid, tasks, wake}`; exit 0 started, 64 arguments, the tasks or owner file or a refusal of the adapter,
+   `{runId, runDir, pid, tasks, briefs, wake}`; exit 0 started, 64 arguments, the tasks or owner file or a refusal of the adapter,
    65 the config, 69 `ps` does not answer, so the conductor could not name itself in the lock of a task (it names
    `CODEX_SANDBOX` when the command ran in the sandbox; no run folder is made: start it again as a plain argv), 70 the
    conductor died before it was ready (its tail on stderr).
-3. Right away, before ending the launch turn, write into the brief of every task of the run (`<sharedDir>/<key>/BRIEF.md`)
-   the line `run: <runId> <runDir> pid <pid> host codex <date>`: for every start that printed its JSON line, even a run
-   that ended at once.
+3. Before ending the launch turn, save the exact successful start stdout as a JSON file in the task's shared
+   folder. Run `node <plugin>/scripts/chain-run.js publish-briefs <start-reply.json>` with the original config
+   (`--config <file>` when explicit). Use it for every successful start and relaunch, even one that ended at
+   once. The publisher writes `run: <runId> <runDir> pid <pid> host <host> <date>` only for `tasks[key] === "held"`,
+   in that task's explicit `dir` or `<sharedDir>/<key>`. It checks the registration and predecessor snapshot
+   before changing a brief. Report refused tasks and publication diagnostics separately from the published
+   run references. If stdout was lost, check the original run directory for the conductor's
+   saved start-reply.json and verify its task registrations before publication. Never start another run to recover stdout. A conflicting publication requires diagnosis.
 4. Confirm the subscription by comparing `wake.thread` with this TUI's CODEX_THREAD_ID and `wake.codexHome`
    with its CODEX_HOME. A successful start may report a null target or an error. For a live run with wake support,
    use `node <plugin>/scripts/chain-run.js status <runId> --wake` once from the intended TUI, with the original config,
@@ -128,23 +133,23 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    request if delivery is unavailable. The detached run survives Esc and closing Codex. Stop it explicitly with
    `node <plugin>/scripts/chain-run.js stop <runId>`.
 5. On delivery or a manual request, use the installed plugin and the config of the original launch. Treat the
-   notification as a hint and match the runId against the last run line in each relevant brief. A new session
-   that has only the task key never looks for folders
-   by a similar name: the brief is `<sharedDir>/<key>/BRIEF.md` (the task's `dir` when it names one), with `sharedDir`
-   from `node <plugin>/scripts/config.js json`. The `runId` is in the last `run:` line of that brief; the earlier `run:`
-   lines are history, and a run they name is never started again for them. While the run lives,
-   `<sharedDir>/runs/.locks/<key>.lock` names its `runId`. Without a `run:` line,
-   `node <plugin>/scripts/chain-run.js status <key>` exits 64 and lists the runs whose request names that key, newest
-   first (the decisions on its dead runs: `node <plugin>/scripts/chain-run.js resolve --list --task <key>`). Then go
-   on with `status <runId>`; a `status` that exits 64 for a `runId` means the line is wrong: look in the lock, and
-   never start a second run of the task for it (a live lock refuses it anyway).
+   notification as a hint and match the runId against the last run line in each relevant brief. In a new
+   session with only the task key and original config, run
+   `node <plugin>/scripts/chain-run.js find-task <key>` with that config. It checks
+   `<sharedDir>/runs/.locks/<key>.lock` when present, the same request candidates that `status <key>` lists
+   with exit 64, task registrations, the last `run:` line in each candidate's own brief, and status by ID.
+   Use the returned ID and brief only on exit 0 with `state: found`. For a live run use that ID for the explicit
+   attach in step 4. For a finished run go through status and handoff. On missing or conflicting evidence,
+   report the diagnostic and ask for clarification before any processing or relaunch. Earlier lines are history.
 6. Read `node <plugin>/scripts/chain-run.js status <runId>` once without attach or wait. Exit 0 reads
    `results.json` and its saved verdicts, exit 4 follows the existing resolve procedure, and exit 3 reports the
    current state and ends the turn. If the notification says `results.json missing` and the result is still
    unavailable, make one automatic recheck. If it is still missing, report the publication failure and runId.
 7. After a successful status, run `node <plugin>/scripts/chain-run.js handoff <runId>` with the original config.
    Use only the returned `results` rows in "After the run", including for relaunches and board updates. The command
-   selects saved results by the current run line in each task's own brief. An empty list permits read-only diagnosis.
+   selects saved results by the current run line in each task's own brief and verifies it against the shared run
+   history. On conflicting evidence it returns a diagnostic and withholds results and admission. An empty list
+   permits read-only diagnosis.
 8. For a stopped task, check the current brief and role report. Verify any prepared coordinator action's inputs,
    scope and permissions and check the existing receipt before any repeat. Request any missing permission through
    the normal approval path and relay owner questions. Once the action is authorized and has no receipt, run
@@ -169,7 +174,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   Before relaunching, recheck the task's latest run line, the applicable relaunch decision, the task lock and whether a
   successor has already started (including a saved start result). Skip a stale or unapproved relaunch and report a
   successor already in progress. For a relaunch that performs the prepared action, require the same step 8 admission
-  and repeat these checks immediately before start. Record the successful start in the brief, as in step 3.
+  and repeat these checks immediately before start. Publish the exact successful start reply with `publish-briefs` as in step 3, keeping the task's original directory.
   If execution was interrupted and neither the board nor the start artifacts establish the outcome, ask the owner
   after checking the available evidence. A held admission alone does not establish an effect.
 

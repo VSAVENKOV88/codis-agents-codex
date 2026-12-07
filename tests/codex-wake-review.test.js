@@ -17,14 +17,15 @@ function checkSlots() {
 
 function checkStaleAdmission() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codis-stale-admission-'));
-  const dir = path.join(root, 'run');
+  const dir = path.join(root, 'finished');
   const brief = path.join(root, 'BRIEF.md');
   const claim = path.join(dir, 'handoff-alpha.json');
   const hook = path.join(root, 'before-open.js');
   const arrived = path.join(root, 'arrived');
   try {
-    fs.mkdirSync(dir);
-    fs.writeFileSync(brief, 'run: finished /old\n');
+    fs.mkdirSync(path.join(dir, 'tasks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tasks', 'alpha.json'), JSON.stringify({ state: 'ended', result: { task: 'alpha' } }));
+    fs.writeFileSync(brief, `run: finished ${dir} pid 42 host codex 2026-12-06\n`);
     fs.writeFileSync(path.join(dir, 'request.json'), JSON.stringify({
       runId: 'finished', args: { tasks: [{ key: 'alpha', dir: root }] },
     }));

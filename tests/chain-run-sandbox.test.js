@@ -9,9 +9,8 @@ const { install: installCodexHome } = require('./fixtures/codex-home');
 // node, a relative path) cannot name itself in the lock of a task. The fact decides, never the variable: start refuses
 // when ps gives no start time of its own process, before any run folder (exit 69, the environment), and names
 // CODEX_SANDBOX only when that variable is set. ps is found by PATH, so a fake ps first in PATH plays the sandbox.
-//   B1-B5 the role-chain skill (On Codex): the brief <sharedDir>/<key>/BRIEF.md, sharedDir from config.js json, the
-//         last run: line, earlier lines history, a line for every start that printed its JSON, the lock while the run
-//         lives, status <key> when there is no line;
+//   B1-B5 the role-chain skill (On Codex): publish held tasks through the CLI and look up the task key against the
+//         lock, candidates and current brief;
 //   B6    chain-run.js status <key>: exit 64 listing the runs whose request names that key (newest first) and the brief;
 //   C1    the skills list the forms that do not match a rule; C2 after a refusal naming the sandbox: execpolicy check,
 //         then a plain argv, never a wrapper;
@@ -38,20 +37,21 @@ const rc = read('skills/role-chain/SKILL.md');
 const onCodex = (/### On Codex, or roles on another host[\s\S]*?(?=\n### |\n## |$)/.exec(rc) || [''])[0];
 const step = (n) => flat((new RegExp(`\\n${n}\\. [\\s\\S]*?(?=\\n${n + 1}\\. |$)`).exec(onCodex) || [''])[0]);
 const s2 = step(2), s3 = step(3), s5 = step(5);
-ok('B1 role-chain step 5: the brief of a key is <sharedDir>/<key>/BRIEF.md, sharedDir from config.js json',
-  /`<sharedDir>\/<key>\/BRIEF\.md`/.test(s5) && /`node <plugin>\/scripts\/config\.js json`/.test(s5), s5);
-ok('B1 role-chain step 5: no search of folders by a similar name', /never[^.]*similar name/.test(s5), s5);
-ok('B2 role-chain step 5: the last run: line; the earlier lines are history, never a new start for them',
-  /last `run:` line/.test(s5) && /earlier `run:` lines are history/.test(s5), s5);
-ok('B3 role-chain step 3: the run: line for every start that printed its JSON, even a run that ended at once',
-  /every start that printed its JSON line/.test(s3) && /ended at once/.test(s3), s3);
-ok('B4 role-chain step 5: while the run lives its lock <sharedDir>/runs/.locks/<key>.lock names the runId', /`<sharedDir>\/runs\/\.locks\/<key>\.lock`/.test(s5), s5);
-ok('B5 role-chain step 5: without a run: line, chain-run.js status <key> lists the runs of the task',
-  /[Ww]ithout a `run:` line[^.]*`node <plugin>\/scripts\/chain-run\.js status <key>`/.test(s5), s5);
+ok('B1 role-chain step 5: manual entry uses the task key and the original config',
+  /find-task <key>/.test(s5) && /original config/.test(s5), s5);
+ok('B2 role-chain step 5: the last run line and task registration confirm status by ID',
+  /last `run:` line/.test(s5) && /registrations/.test(s5) && /status by ID/.test(s5), s5);
+ok('B3 role-chain step 3: publish the exact start reply for held tasks, even a run that ended at once',
+  /publish-briefs <start-reply\.json>/.test(s3) && /ended at once/.test(s3) && /=== "held"/.test(s3), s3);
+ok('B4 role-chain step 5: verify the lock of a live run',
+  /`<sharedDir>\/runs\/\.locks\/<key>\.lock`/.test(s5), s5);
+ok('B5 role-chain step 5: status <key> lists candidates and insufficient evidence stops processing',
+  /`status <key>`/.test(s5) && /missing or conflicting evidence/.test(s5), s5);
 const FORMS = [/`node -e`/, /`sh -c`/, /`env`/, /node flag/, /other path to node/, /relative/];
 ok('C1 role-chain step 2: the forms that do not match the rule (node -e, sh -c, env, a node flag, another node, a relative path)',
   FORMS.every((r) => r.test(s2)), s2);
 ok('C3 role-chain step 2: exit 69 when ps does not answer, naming CODEX_SANDBOX', /69[^.;]*ps[^.;]*`CODEX_SANDBOX`/.test(s2), s2);
+if (process.argv.includes('--brief-instructions-only')) { done(); process.exit(process.exitCode || 0); }
 const co = read('skills/coordinator/SKILL.md');
 const homes = flat((/On Codex: homes, sandbox and rules[\s\S]*?(?=\n## )/.exec(co) || [''])[0]);
 ok('C1 coordinator (homes): the forms that do not match a rule', FORMS.every((r) => r.test(homes)), homes.slice(0, 2500));

@@ -46,7 +46,8 @@
 //     home of codex) before anything is written; then makes the run folder <sharedDir>/runs/<run-id>/ and starts the
 //     conductor detached, in a session of its own (Ctrl+C or the hang-up of this terminal does not reach it). It waits
 //     for the conductor's "ready" over IPC (no timer), which comes after the locks of the tasks, and prints {runId,
-//     runDir, pid, tasks: {<key>: "held" or why the task stopped before any role}}.
+//     runDir, pid, tasks: {<key>: "held" or why the task stopped before any role}}. With --wake, briefs carries the predecessor
+//     snapshot of each held task whose publication evidence could be read.
 //     A state folder (<sharedDir>/runs, or <sharedDir>/runs/.commit through a link) inside a write root of a role
 //     (stateRootProblem) and a task key that cannot name files of the state are refused here too. A codex task without
 //     an author of its commits, or whose commit journal is undetermined or damaged, is named with that reason.
@@ -150,12 +151,15 @@ const CJ = require('./chain-journal.js');
 const RS = require('./chain-resolve.js');
 const HS = require('./heavy-service.js');
 const CW = require('./chain-wake');
+const CB = require('./chain-brief');
 
 const ROOT = path.join(__dirname, '..');
 const codexHome = require('./codex-home');
 const MAX_WAIT = 270;
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>]\n'
+  + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
+  + '       chain-run.js find-task <key> [--config <file>]\n'
   + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
   + '       chain-run.js handoff <run-id|run folder> [task] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
@@ -1003,7 +1007,7 @@ function start(argv, required = false) {
   try {
     fs.mkdirSync(path.dirname(runDir), { recursive: true });
     fs.mkdirSync(runDir);
-    writeJsonAtomic(path.join(runDir, 'request.json'), { ...(profile ? { profile } : {}), runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
+    writeJsonAtomic(path.join(runDir, 'request.json'), { ...(profile || a.wake ? { admissionVersion: 1 } : {}), ...(profile ? { profile } : {}), runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
       pluginVersion: pluginVersion(), requestedAt: new Date().toISOString() });
     CW.attach(runDir, wake);
     fd = fs.openSync(logFile, 'a');
@@ -1014,10 +1018,9 @@ function start(argv, required = false) {
   child.on('message', (m) => {
     if (!m || m.type !== 'ready' || ready) return;
     ready = true;
-    process.stdout.write(JSON.stringify({ runId, runDir, pid: child.pid, tasks: m.tasks, wake }) + '\n');
+    process.stdout.write(JSON.stringify({ runId, runDir, pid: child.pid, tasks: m.tasks, ...(m.briefs ? { briefs: m.briefs } : {}), wake }) + '\n');
     child.disconnect();
     child.unref();
-    process.exit(0);
   });
   child.on('exit', (code, sig) => {
     if (ready) return;
@@ -1072,6 +1075,9 @@ async function conduct(runDirArg) {
   const blocked = {};
   const held = new Set();
   const found = {};
+  const briefs = Object.create(null);
+  const uncertain = new Set();
+  const publish = Boolean(gate || req.argv?.includes('--wake'));
   const block = (key, why) => { blocked[key] = stopped(key, why); note(`[${key}] stopped before any role: ${why}`); };
   for (const t of args.tasks) {
     const dir = table[t.key].dir;
@@ -1124,15 +1130,37 @@ async function conduct(runDirArg) {
           continue;
         }
       }
-      writeJsonAtomic(path.join(stateDir, `${t.key}.json`), { state: 'running', since: new Date().toISOString(), reconcile: found[t.key] });
+      // The task lock orders registrations. A snapshot taken here can distinguish a late publication from a relaunch.
+      if (publish) {
+        try { briefs[t.key] = CB.predecessors(runsDir, req.runId, t.key); }
+        catch (e) { note(`[${t.key}] brief publication evidence unavailable: ${e.message}`); }
+      }
+      const registration = path.join(stateDir, t.key + '.json');
+      try { writeJsonAtomic(registration, { state: 'running', since: new Date().toISOString(), reconcile: found[t.key] }); }
+      catch (e) {
+        // A failed directory fsync after rename can leave a visible, unconfirmed registration.
+        try { fs.lstatSync(registration); uncertain.add(t.key); }
+        catch (check) { if (check.code !== 'ENOENT') uncertain.add(t.key); }
+        throw e;
+      }
     } catch (e) {
       if (held.has(t.key)) { try { releaseLock(lockFile, me); } catch { /* below */ } held.delete(t.key); }
       block(t.key, `the lock of the task could not be taken: ${e.message}`);
     }
   }
+  // Freeze under the task locks, before ready. endTask releases each lock independently.
+  const admission = publish ? { version: 1, tasks: Object.fromEntries(keys.map(key =>
+    [key, uncertain.has(key) ? 'unknown' : held.has(key) ? 'held' : Object.hasOwn(blocked, key) ? 'refused' : 'unknown'])) } : undefined;
+  const receipt = {
+    runId: req.runId, runDir, pid: process.pid,
+    tasks: Object.fromEntries(keys.map(k => [k, held.has(k) ? 'held' : blocked[k].why])),
+    briefs: publish ? Object.fromEntries(Object.entries(briefs).filter(([key]) => held.has(key))) : undefined,
+  };
+  // A lost stdout must not require a second start just to recover publication evidence.
+  if (gate) writeJsonAtomic(path.join(runDir, 'start-reply.json'), receipt);
   if (process.send && process.connected) {
     const gone = new Promise((r) => process.once('disconnect', r));
-    process.send({ type: 'ready', runId: req.runId, pid: process.pid, tasks: Object.fromEntries(keys.map((k) => [k, held.has(k) ? 'held' : blocked[k].why])) });
+    process.send({ type: 'ready', ...receipt });
     await gone;
   }
 
@@ -1195,7 +1223,7 @@ async function conduct(runDirArg) {
   await settle();
   const results = keys.map((k) => blocked[k] || byKey[k]);
   let exitCode = STOP.sig ? signalCode(STOP.sig) : threw ? 4 : results.every((r) => r && r.status === 'done') ? 0 : 3;
-  try { writeJsonAtomic(path.join(runDir, 'results.json'), { runId: req.runId, exitCode, finishedAt: new Date().toISOString(), results }); } catch (e) {
+  try { writeJsonAtomic(path.join(runDir, 'results.json'), { runId: req.runId, exitCode, finishedAt: new Date().toISOString(), results, admission }); } catch (e) {
     if (!STOP.sig) exitCode = 4;
     note(`results.json could not be written: ${e.message}`);
     process.stderr.write(`chain-run: results.json could not be written: ${e.message}\n`);
@@ -1244,24 +1272,104 @@ function stopCmd(argv) {
 }
 
 // ---- status
+function runIds(runs) {
+  return fs.readdirSync(runs, { withFileTypes: true }).filter(entry => entry.isDirectory() && CB.validId(entry.name))
+    .map(entry => entry.name).sort();
+}
+
+function requestsOf(runs, key) {
+  const ids = runIds(runs);
+  const requests = ids.map(id => ({ id, req: readJson(path.join(runs, id, 'request.json')) }))
+    .filter(({ req }) => Array.isArray(req?.args?.tasks) && req.args.tasks.some(task => task?.key === key)).reverse();
+  return { ids, requests };
+}
+
+function briefLock(runs, key) {
+  const lock = CJ.readLock(lockFileOf(runs, key));
+  if (lock.gone) return null;
+  const problem = lockProblem(lock.data);
+  if (problem) throw new Error(`task lock ${problem}: ${key}`);
+  return lock.data;
+}
+
+function findBrief(runs, key) {
+  // A registration can survive a missing or unreadable request. Check it before relying on the request's key.
+  const ids = runIds(runs);
+  const lock = briefLock(runs, key);
+  if (lock && !ids.includes(lock.runId)) ids.push(lock.runId);
+  const matches = [];
+  const diagnostics = [];
+  for (const id of ids) {
+    try {
+      const candidate = CB.evidence(runs, id, key);
+      if (!candidate || !CB.pointsTo(candidate, CB.pointer(candidate.brief))) continue;
+      const status = snapshot(candidate.runDir);
+      const rows = status.state === 'finished' ? status.results.filter(row => row?.task === key) : null;
+      if (status.runId !== id || (rows && (rows.length !== 1 || !['done', 'stopped'].includes(rows[0].status)))) {
+        throw new Error('status does not confirm the registered task');
+      }
+      if (status.state === 'running') {
+        const run = readJson(path.join(candidate.runDir, 'run.json'));
+        if (run?.runId !== id || (lock?.runId === id && (run.pid !== lock.pid || normL(run.lstart) !== normL(lock.lstart)))) {
+          throw new Error('status does not confirm the running task');
+        }
+      }
+      matches.push({ ...candidate, status });
+    } catch (e) { diagnostics.push({ runId: id, reason: e.message }); }
+  }
+  const currentLock = briefLock(runs, key);
+  if (currentLock && !matches.some(row => row.runId === currentLock.runId)) {
+    diagnostics.push({ runId: currentLock.runId, reason: 'task lock has no confirmed current brief' });
+  }
+  if (matches.length === 1 && !diagnostics.length) {
+    const { runId, runDir, brief, status } = matches[0];
+    return { state: 'found', runId, runDir, brief, status };
+  }
+  return { state: matches.length > 1 ? 'ambiguous' : 'unavailable',
+    candidates: matches.map(({ runId, brief }) => ({ runId, brief })), diagnostics };
+}
+
+function briefCommand(argv, publish) {
+  const [input, ...rest] = argv;
+  if (!input || input.startsWith('--') || (!publish && !CJ.KEY_RE.test(input))) usage('invalid brief command argument');
+  const { a, bad } = flagsOf(rest, { '--config': 'config' });
+  if (bad) usage(bad);
+  const answer = (code, fields) => {
+    process.stdout.write(JSON.stringify(fields) + '\n');
+    process.exitCode = code;
+  };
+  try {
+    const lc = loadConfig(a.config);
+    if (lc.error) throw new Error(lc.error);
+    const runs = fs.realpathSync.native(path.join(lc.config.sharedDir, 'runs'));
+    if (publish) {
+      const receipt = JSON.parse(fs.readFileSync(input, 'utf8'));
+      if (Object.keys(receipt?.tasks || {}).some(key => !CJ.KEY_RE.test(key))) throw new Error('invalid task key in start reply');
+      const result = CB.publish(runs, receipt, briefLock);
+      return answer(result.diagnostics.length ? 4 : 0, result);
+    }
+
+    const result = findBrief(runs, input);
+    return answer(result.state === 'found' ? 0 : 4, result);
+  } catch (e) { return answer(4, { state: 'unavailable', diagnostics: [{ reason: e.message }] }); }
+}
+
 function runDirOf(arg, configFile) {
   if (arg.includes('/')) return { dir: path.resolve(arg) };
   const lc = loadConfig(configFile);
   if (lc.error) return { error: lc.error };
   const runs = path.join(lc.config.sharedDir, 'runs');
   const dir = path.join(runs, arg);
-  if (fs.existsSync(path.join(dir, 'request.json'))) return { dir };
-  let ids = [];
-  try { ids = fs.readdirSync(runs).filter((n) => !n.startsWith('.')).sort(); } catch { /* none */ }
+  if (fs.existsSync(path.join(dir, 'request.json'))) return { dir, runs };
+  let ids = [], reqs = [];
+  try { ({ ids, requests: reqs } = requestsOf(runs, arg)); } catch { /* runs folder unavailable */ }
   // A task key in place of a run id: the runs whose request names that task, newest first (a run id begins with its
-  // start time), and the brief where every start writes its run: line.
-  const reqs = ids.map((id) => ({ id, req: readJson(path.join(runs, id, 'request.json')) }))
-    .filter((r) => r.req && r.req.args && Array.isArray(r.req.args.tasks) && r.req.args.tasks.some((t) => t && t.key === arg)).reverse();
+  // start time), and a candidate brief. The listing is for diagnosis.
   if (reqs.length) {
     let brief = path.join(lc.config.sharedDir, arg, 'BRIEF.md');
     // the task folder as the run named it (its dir, or <sharedDir of that run>/<key>); a request without its config: the default
     if (isPlain(reqs[0].req.args.config)) { const t = taskTable(reqs[0].req.args)[arg]; if (typeof t.dir === 'string') brief = path.join(t.dir, 'BRIEF.md'); }
-    return { error: `no run ${arg} in ${runs}; ${arg} is a task key - runs of task ${arg}, newest first: ${reqs.map((r) => r.id).join(', ')}; the brief ${brief} carries a line run: <runId> ... for every start; go on with chain-run.js status <runId>` };
+    return { error: `no run ${arg} in ${runs}; ${arg} is a task key - runs of task ${arg}, newest first: ${reqs.map((r) => r.id).join(', ')}; candidate brief ${brief} and its last run: line; use chain-run.js find-task ${arg} with the original config to verify the current run` };
   }
   return { error: `no run ${arg} in ${runs}; runs: ${ids.join(', ') || 'none'}` };
 }
@@ -1280,49 +1388,105 @@ function handoff(argv) {
     process.exitCode = code;
   };
   try {
-    const dir = fs.realpathSync(r.dir);
-    const req = readJson(path.join(dir, 'request.json'));
-    const done = readJson(path.join(dir, 'results.json'));
-    if (!req?.runId || done?.runId !== req.runId || !Array.isArray(done.results)
-        || !Array.isArray(req.args?.tasks)) return answer(4, 'unavailable');
-    const tasks = parseTasks(JSON.stringify(req.args.tasks));
-    if (tasks.error) return answer(4, 'unavailable');
-    const table = taskTable(req.args);
-    const current = (task) => {
-      if (!Object.hasOwn(table, task)) return false;
-      const named = tasks.tasks.find((t) => t.key === task);
-      if (!named.dir && !path.isAbsolute(req.args.config?.sharedDir || '')) return false;
-      const folder = table[task].dir;
-      if (typeof folder !== 'string' || !path.isAbsolute(folder)) return false;
-      try {
-        const lines = fs.readFileSync(path.join(folder, 'BRIEF.md'), 'utf8').split(/\r?\n/);
-        const last = lines.findLast((line) => /^run:/.test(line));
-        return /^run:[ \t]+(\S+)/.exec(last || '')?.[1] === req.runId;
-      } catch {
-        return false;
+    const dir = fs.realpathSync.native(r.dir);
+    const runId = path.basename(dir);
+    const runs = path.dirname(dir);
+    const canonical = fs.realpathSync.native;
+    const historyPath = (shared) => typeof shared === 'string' && path.isAbsolute(shared)
+      ? path.join(shared, 'runs') : null;
+    const belongsTo = (root) => root && fs.existsSync(root) && canonical(root) === runs;
+    const local = r.runs ? null : loadConfig(a.config);
+    const configuredRuns = r.runs || historyPath(local?.config?.sharedDir);
+    const inputParent = path.dirname(r.dir);
+    const source = r.runs || (belongsTo(configuredRuns) ? configuredRuns
+      : path.basename(inputParent) === 'runs' ? inputParent : null);
+
+    function readFinished() {
+      if (canonical(r.dir) !== dir || (source && !belongsTo(source))) {
+        throw new Error(`run directory no longer belongs to its source: ${runId}`);
       }
+      const req = readJson(path.join(dir, 'request.json'));
+      const done = readJson(path.join(dir, 'results.json'));
+      if (!req || !done) throw new Error(`missing or unreadable request or results for ${runId}`);
+      if ((!id.includes('/') && id !== runId) || req?.runId !== runId
+          || done?.runId !== runId || !Array.isArray(done.results)
+          || !Array.isArray(req.args?.tasks)) return null;
+      const tasks = parseTasks(JSON.stringify(req.args.tasks));
+      if (tasks.error) return null;
+
+      // A shared launch needs a request that confirms its canonical history, even on direct path entry.
+      const savedRuns = historyPath(req.args.config?.sharedDir);
+      const inHistory = Boolean(source || path.basename(runs) === 'runs'
+        || Object.hasOwn(req.args, 'config') || req.host);
+      if (inHistory && (!belongsTo(savedRuns) || canonical(path.join(runs, runId)) !== dir)) {
+        throw new Error(`invalid request history for ${runId}`);
+      }
+      const map = CB.admission(dir, runId, req, done);
+      return { admission: map?.tasks, tasks: tasks.tasks, rows: done.results, history: inHistory ? savedRuns : null };
+    }
+
+    const finished = readFinished();
+    if (!finished) return answer(4, 'unavailable');
+    const current = (snapshot, row) => {
+      const { task } = row;
+      if (typeof task !== 'string' || !CJ.KEY_RE.test(task)) return false;
+      if (snapshot.admission?.[task] === 'refused') return false;
+      const named = snapshot.tasks.find((t) => t.key === task);
+      const candidate = snapshot.history ? CB.evidence(runs, runId, task)
+        : typeof named?.dir === 'string' && path.isAbsolute(named.dir) && CB.registration(dir, runId, task)
+          && { runId, runDir: dir, brief: path.join(named.dir, 'BRIEF.md') };
+      if (candidate) return CB.pointsTo(candidate, CB.pointer(candidate.brief));
+      if (snapshot.history && named) {
+        const address = CB.requestAddress(runs, runId, task);
+        if (CB.pointsTo(address, CB.pointer(address.brief))) {
+          throw new Error(`missing registration for ${runId}/${task}`);
+        }
+      }
+      return false;
+    };
+    const refusalFor = (snapshot, task) => {
+      if (!snapshot.history) return null;
+      const { state, runId: confirmed, candidates, diagnostics } = findBrief(runs, task);
+      if (state !== 'found') return { state, task, candidates, diagnostics };
+      return confirmed === runId ? null : { state: 'unavailable', task };
+    };
+    const stopped = (snapshot, task) => {
+      const rows = snapshot.rows.filter((row) => row?.task === task);
+      return rows.length === 1 && rows[0].status === 'stopped' && current(snapshot, rows[0]);
     };
     if (!key) {
-      const results = done.results.filter((row) => row && ['done', 'stopped'].includes(row.status) && current(row.task));
-      return answer(0, 'finished', { runId: req.runId, results });
+      const results = [];
+      for (const row of finished.rows) {
+        if (!row || !['done', 'stopped'].includes(row.status) || !current(finished, row)) continue;
+        const refusal = refusalFor(finished, row.task);
+        if (refusal) return answer(4, refusal.state, refusal);
+        results.push(row);
+      }
+      return answer(0, 'finished', { runId, results });
     }
-    const rows = done.results.filter((row) => row?.task === key);
-    if (rows.length !== 1 || rows[0].status !== 'stopped' || !current(key)) return answer(4, 'unavailable');
+    if (!stopped(finished, key)) return answer(4, 'unavailable');
+    const refusal = refusalFor(finished, key);
+    if (refusal) return answer(4, refusal.state, refusal);
 
     // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
     const file = path.join(dir, `handoff-${key}.json`);
     const fd = fs.openSync(file, 'wx', 0o600);
     try {
-      fs.writeFileSync(fd, JSON.stringify({ runId: req.runId, task: key }) + '\n');
+      fs.writeFileSync(fd, JSON.stringify({ runId, task: key }) + '\n');
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
     const parent = fs.openSync(dir, 'r');
     try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
-    // The brief can change while the claim is created. Keep the claim but withhold permission.
-    if (!current(key)) return answer(4, 'unavailable');
-    return answer(0, 'granted', { runId: req.runId, task: key });
+    // Recheck the request, result, registration and brief history after persisting the claim.
+    const fresh = readFinished();
+    if (!fresh || fresh.history !== finished.history || !stopped(fresh, key)) {
+      return answer(4, 'unavailable');
+    }
+    const afterClaim = refusalFor(fresh, key);
+    if (afterClaim) return answer(4, afterClaim.state, afterClaim);
+    return answer(0, 'granted', { runId, task: key });
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
   }
@@ -1438,6 +1602,8 @@ if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'start' || cmd === 'codex-start') start(rest, cmd === 'codex-start');
   else if (cmd === 'status') status(rest);
+  else if (cmd === 'publish-briefs') briefCommand(rest, true);
+  else if (cmd === 'find-task') briefCommand(rest, false);
   else if (cmd === 'handoff') handoff(rest);
   else if (cmd === 'stop') stopCmd(rest);
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });

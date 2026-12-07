@@ -43,7 +43,7 @@ ok('S4 the values come from the project config: config.js get repoDir, worktreeR
   ['repoDir', 'worktreeRoot', 'sharedDir'].every((k) => fr.includes(`node <plugin>/scripts/config.js get ${k}`)) && /absolute/.test(frF), frF.slice(0, 900));
 ok('S5 the plugin path is the installed copy (two levels above this SKILL.md, under $CODEX_HOME/plugins/cache/); a working clone is named',
   /two levels above this `SKILL\.md`/.test(frF) && /`\$CODEX_HOME\/plugins\/cache\/`/.test(frF) && /working clone/.test(frF), frF.slice(0, 900));
-ok('S6 what is checked: the eight rules with the literal path (codex execpolicy check --rules), the sandbox keys, writable_roots, the trusted repoDir',
+ok('S6 what is checked: the ten rules with the literal path (codex execpolicy check --rules), the sandbox keys, writable_roots, the trusted repoDir',
   /codex execpolicy check --rules/.test(frF) && /sandbox_mode/.test(frF) && /approval_policy/.test(frF) && /writable_roots/.test(frF) && /trust_level/.test(frF), frF.slice(0, 900));
 ok('S7 the owner gets the finished texts and one Terminal command; a copy config.toml.codis-agents-<date-time>.bak first; the session never writes into the home',
   /one (command|block) for (the )?Terminal/.test(frF) && /config\.toml\.codis-agents-/.test(fr) && /never writes into the home|writes nothing into the home/.test(frF), frF.slice(0, 900));
@@ -90,7 +90,7 @@ else {
     .split('<main repository root>').join(path.join(T, 'repo')).split('<plugin>').join(ROOT);
   const toml = fill(tomlTpl), rules = fill(rulesTpl) + '\n';
   const script = sh.replace("H='<coordinator home>'", `H='${H}'`)
-    .replace(/^<the full new config\.toml>$/m, toml.replace(/\n$/, '')).replace(/^<the eight rules[^\n]*>$/m, rules.replace(/\n$/, ''));
+    .replace(/^<the full new config\.toml>$/m, toml.replace(/\n$/, '')).replace(/^<the ten rules[^\n]*>$/m, rules.replace(/\n$/, ''));
   fs.mkdirSync(H);
   fs.writeFileSync(path.join(H, 'config.toml'), 'model = "old"\n');
   const r = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
@@ -99,7 +99,7 @@ else {
   ok('S15 the old config.toml is kept as config.toml.codis-agents-<date-time>.bak', baks.length === 1 && fs.readFileSync(path.join(H, baks[0]), 'utf8') === 'model = "old"\n', fs.readdirSync(H).join(','));
   ok('S15 config.toml holds the new text', (() => { try { return fs.readFileSync(path.join(H, 'config.toml'), 'utf8') === toml.replace(/\n*$/, '\n'); } catch { return false; } })());
   const rf = path.join(H, 'rules', 'codis-agents.rules');
-  ok('S15 rules/codis-agents.rules holds the eight rules with the literal path', (() => { try { return fs.readFileSync(rf, 'utf8') === rules; } catch { return false; } })());
+  ok('S15 rules/codis-agents.rules holds the ten rules with the literal path', (() => { try { return fs.readFileSync(rf, 'utf8') === rules; } catch { return false; } })());
   ok('S15 nothing written outside the home', fs.readdirSync(T).join(',') === 'coord home', fs.readdirSync(T).join(','));
   if (!has('codex')) skip('S16 codex execpolicy check of the written rules', 'no codex in PATH');
   else {
