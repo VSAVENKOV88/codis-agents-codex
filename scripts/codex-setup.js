@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { VERIFIED_CODEX_VERSIONS } = require('./commit-service');
+const { VERIFIED_CODEX_VERSIONS, codexVersion } = require('./commit-service');
 const source = 'https://github.com/VSAVENKOV88/codis-agents-codex.git';
 const ref = 'main';
 const version = require('../package.json').version;
@@ -29,7 +29,7 @@ function setup() {
   try { cli = run('codex', ['--version'], probe, true).trim(); }
   finally { fs.rmSync(probe, { recursive: true, force: true }); }
   console.log(cli, source, ref);
-  if (!VERIFIED_CODEX_VERSIONS.includes(cli.split(/\s+/).at(-1))) throw Error('Supported Codex CLI versions: ' + VERIFIED_CODEX_VERSIONS.join(', '));
+  if (!VERIFIED_CODEX_VERSIONS.includes(codexVersion(cli))) throw Error('Supported Codex CLI versions: ' + VERIFIED_CODEX_VERSIONS.join(', '));
   if (!apply) return console.log('Run again with --install to create both profiles and install the plugin.');
   let previous;
   for (const home of homes) {

@@ -72,7 +72,7 @@ if (process.argv[2] === '--version') {
   fs.writeFileSync(path.join(root, 'zsh'), '#!/bin/sh\necho fixture-holder >&2\nexit 77\n', { mode: 0o755 });
   const box = path.join(tdir, 'heavy');
   const service = openHeavyService({ task: 'ca', callId: 'prog-1', role: 'prog', wt, tdir, box,
-    stateDir: path.join(root, 'state'), codex, codexVersions: ['0.167.0', '0.174.0'],
+    stateDir: path.join(root, 'state'), codex,
     userEnv: { HOME: root, PATH: root + path.delimiter + process.env.PATH },
     inject: { exclusive: () => false }, pollMs: 200 });
   try {
@@ -98,6 +98,7 @@ async function check(label, version, env, state, why, probe) {
 }
 
 (async () => {
+  await check('alpha is outside the stable list', '0.174.0-alpha.17', ca, 'refused', /not among the versions/);
   await check('0.174 accepts both measured proxy CA aliases', '0.174.0', ca, 'cancelled-before-start', /fixture-holder/);
   await check('0.174 accepts Cloud SDK alone when it matches', '0.174.0', { CODEX_CA_CERTIFICATE: bundle, [cloud]: bundle },
     'cancelled-before-start', /fixture-holder/);

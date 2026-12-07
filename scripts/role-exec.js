@@ -46,7 +46,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const codexHome = require('./codex-home');
-const { openCommitService, VERIFIED_CODEX_VERSIONS } = require('./commit-service');
+const { openCommitService, VERIFIED_CODEX_VERSIONS, codexVersion } = require('./commit-service');
 const { openHeavyService } = require('./heavy-service');
 const { realish, inside, overlap, roleRoots } = require('./role-roots');
 
@@ -872,7 +872,7 @@ function check(a) {
     out.binKind = binKind(bin, env, problems);
     const versions = a.versions ? a.versions.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_CODEX_VERSIONS;
     const pv = run(bin, ['--version'], env);
-    out.version = versionOf(pv);
+    out.version = codexVersion(pv.stdout);
     if (pv.status !== 0 || !out.version) problems.push(`codex --version failed (rc ${pv.status})`);
     else if (!versions.includes(out.version)) problems.push(`codex version ${out.version} is not in the allowed list (${versions.join(', ')})`);
     if (auth === 'chatgpt') {

@@ -104,6 +104,6 @@ ok('Codex README passes the run home in the opt-in wake start command',
 ok('Codex README documents attaching with wake and inspecting its queue receipt',
   tech.includes('chain-run.js status <runId> --wake')
     && tech.includes('wake.json'));
-ok('Codex README documents the default and trial versions of the heavy channel',
-  tech.includes('0.167.0 by default') && tech.includes("codexVersions: ['0.167.0', '0.174.0']"));
+ok('Codex README documents the verified versions of the heavy channel',
+  tech.includes('0.167.0 and 0.174.0 by default'));
 done();

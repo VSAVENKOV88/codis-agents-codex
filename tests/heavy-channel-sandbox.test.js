@@ -142,6 +142,6 @@ const tailOf = (a) => (a && a.log && fs.existsSync(a.log) ? fs.readFileSync(a.lo
     ok('B\'15 codex not in the list of the channel: refused "environment: no safe executor: ...", never ran, no slot line', a.state === 'refused' && /environment: no safe executor: /.test(a.why || '') && !fs.existsSync(path.join(d.wt, 'ran.txt')) && !fs.existsSync(path.join(d.slots, 'journal.tsv')), JSON.stringify(a));
     await svc.close();
   }
-  ok('B\'15 the channel lists codex 0.167.0 only (its profile was measured there), not the list of the commit channel', JSON.stringify(HS.HEAVY_CODEX_VERSIONS) === '["0.167.0"]', JSON.stringify(HS.HEAVY_CODEX_VERSIONS));
+  ok('B\'15 the channel lists codex 0.167.0 and 0.174.0, not the list of the commit channel', JSON.stringify(HS.HEAVY_CODEX_VERSIONS) === '["0.167.0","0.174.0"]', JSON.stringify(HS.HEAVY_CODEX_VERSIONS));
   done();
 })().catch((e) => { ok('the test ran to its end', false, e.stack); done(); });

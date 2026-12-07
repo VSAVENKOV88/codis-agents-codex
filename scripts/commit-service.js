@@ -127,7 +127,11 @@ const CHECK_HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg'];
 // it here), and scripts/role-exec.js takes this same array as the allowed list of `check`, so one list names them all.
 // 0.167.0 behaves as 0.166.0 in everything the plugin relies on (exec argv and --json events, codex sandbox, debug
 // models, the app-server hooks schema and trust hashes, measured 2026-11-09).
-const VERIFIED_CODEX_VERSIONS = Object.freeze(['0.166.0', '0.167.0']);
+const VERIFIED_CODEX_VERSIONS = Object.freeze(['0.166.0', '0.167.0', '0.174.0']);
+// Keep prerelease suffixes intact so the Desktop alpha cannot match a stable release.
+function codexVersion(text) {
+  return /^codex-cli (\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)$/.exec(String(text).trim())?.[1] || null;
+}
 const CHECK_PROFILE = 'codis-check';
 // The text of a refusal for a hooks folder in the role's write places that is untracked, named by the request or not
 // equal to the tip at the start of the call (owner 2026-11-09).
@@ -1187,7 +1191,7 @@ function openCommitService(o) {
     try { c = spawn(spec.bin, spec.args, { cwd: spec.cwd, env: spec.env, stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { fin({ error: e.code || e.message }); return; }
     c.stdout.on('data', (d) => { if (text.length < 4096) text += d; });
     c.on('error', (e) => fin({ error: e.code || e.message }));
-    c.on('close', (rc) => fin({ rc, version: (/(\d+\.\d+\.\d+)/.exec(text) || [])[1] || null }));
+    c.on('close', (rc) => fin({ rc, version: codexVersion(text) }));
   });
   const probe = async () => {
     fs.mkdirSync(probeDir, { recursive: true, mode: 0o700 });
@@ -1222,7 +1226,7 @@ function openCommitService(o) {
     if (ready) return ready;
     if (!codexBin) return (ready = { error: `codex not found (${q(o.codex === undefined ? 'codex' : o.codex)})` });
     const v = await versionOf();
-    if (v.error || !v.version) return (ready = { error: v.error === 'ENOENT' ? 'codex not found' : `codex --version failed (${v.error || `rc ${v.rc}`})` });
+    if (v.error || v.rc !== 0 || !v.version) return (ready = { error: v.error === 'ENOENT' ? 'codex not found' : `codex --version failed (${v.error || `rc ${v.rc}`})` });
     if (!codexVersions.includes(v.version)) return (ready = { error: `codex ${v.version} is not among the verified versions (${codexVersions.join(', ')})` });
     const p = await probe();
     if (p.cancelled) return p;
@@ -1540,4 +1544,4 @@ function openCommitService(o) {
   };
 }
 
-module.exports = { openCommitService, readNoFollow, CODEX_ADDED, pathProblem, requestProblem, VERIFIED_GIT_VERSIONS, VERIFIED_CODEX_VERSIONS, KILL_GRACE_MS, MAX_REQUEST_BYTES, POLL_MS, JOURNAL_VERSION };
+module.exports = { codexVersion, openCommitService, readNoFollow, CODEX_ADDED, pathProblem, requestProblem, VERIFIED_GIT_VERSIONS, VERIFIED_CODEX_VERSIONS, KILL_GRACE_MS, MAX_REQUEST_BYTES, POLL_MS, JOURNAL_VERSION };

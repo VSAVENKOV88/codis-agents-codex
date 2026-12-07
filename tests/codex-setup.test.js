@@ -10,13 +10,14 @@ const run = (args = [], extra = {}) => spawnSync(process.execPath, [path.resolve
   { encoding: 'utf8', env: { ...process.env, HOME: temp, CODEX_HOME: path.join(temp, '.codex'), PATH: temp + ':' + process.env.PATH, ...extra } });
 const fake = (name, text) => fs.writeFileSync(path.join(temp, name), '#!/bin/sh\n' + text, { mode: 0o755 });
 try {
-  fake('codex', `if [ "$1" = --version ]; then echo codex-cli "\${CLI_VERSION:-0.167.0}"; exit 0; fi
+  fake('codex', `if [ "$1" = --version ]; then echo codex-cli "\${CLI_VERSION:-0.174.0}"; exit 0; fi
 echo "$CODEX_HOME $*" >> "$HOME/calls"
 if [ "$FAIL_INSTALL" = yes ]; then exit 1; fi
 `);
   fake('git', 'echo 1111111111111111111111111111111111111111');
   ok('preview leaves both profiles absent', run().status === 0 && !fs.existsSync(coord) && !fs.existsSync(roles));
   ok('unsupported CLI stops before installation', run(['--install'], { CLI_VERSION: '0.1.0' }).status !== 0 && !fs.existsSync(coord));
+  ok('the bundled alpha is not stable', run(['--install'], { CLI_VERSION: '0.174.0-alpha.17' }).status !== 0 && !fs.existsSync(coord));
   fs.symlinkSync(temp, roles);
   ok('a link in the second profile stops both installs', run(['--install']).status !== 0 && !fs.existsSync(coord));
   fs.unlinkSync(roles);
@@ -24,7 +25,7 @@ if [ "$FAIL_INSTALL" = yes ]; then exit 1; fi
   fs.writeFileSync(path.join(roles, 'config.toml'), 'keep');
   ok('existing profile is preserved', run(['--install']).status !== 0 && !fs.existsSync(coord) && fs.readFileSync(path.join(roles, 'config.toml'), 'utf8') === 'keep');
   fs.unlinkSync(path.join(roles, 'config.toml'));
-  ok('installation stops on CLI error', run(['--install'], { FAIL_INSTALL: 'yes' }).status !== 0 && fs.readFileSync(log, 'utf8').trim().split('\n').length === 1);
+  ok('installation stops on CLI error', run(['--install'], { FAIL_INSTALL: 'yes' }).status !== 0 && fs.existsSync(log) && fs.readFileSync(log, 'utf8').trim().split('\n').length === 1);
   fs.writeFileSync(log, '');
   const result = run(['--install']);
   ok('both installations use the stable Codex branch', result.status === 0 && fs.readFileSync(log, 'utf8') === [coord, roles].map(h =>

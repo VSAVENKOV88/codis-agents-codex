@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.56 - 2026-12-07
+
+- Support stable Codex CLI 0.174.0 for setup, role execution, commit checks and the heavy channel.
+  Keep prerelease builds separate when reading the CLI version. Earlier supported releases remain available.
+
 ## 0.4.55 - 2026-12-07
 
 - Codex installations use `main` in the separate `codis-agents-codex` repository. The setup command checks prerequisites and installs

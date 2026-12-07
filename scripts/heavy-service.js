@@ -80,11 +80,11 @@ const crypto = require('crypto');
 const net = require('net');
 const { spawn, spawnSync } = require('child_process');
 const TG = require('./trusted-git');
-const { readNoFollow, CODEX_ADDED } = require('./commit-service');
+const { readNoFollow, CODEX_ADDED, codexVersion } = require('./commit-service');
 const { verdictOf } = require('./guards-result');
 const rolePlaces = require('./role-roots');
 
-const HEAVY_CODEX_VERSIONS = Object.freeze(['0.167.0']);
+const HEAVY_CODEX_VERSIONS = Object.freeze(['0.167.0', '0.174.0']);
 // The variables codex sandbox 0.167.0 adds with --enable network_proxy (measured 2026-11-11), next to CODEX_ADDED.
 const PROXY_ADDED = ['ALL_PROXY', 'BUNDLE_HTTPS_PROXY', 'BUNDLE_HTTP_PROXY', 'BUNDLE_NO_PROXY', 'BUNDLE_SSL_CA_CERT', 'CARGO_HTTP_CAINFO', 'CODEX_CA_CERTIFICATE',
   'CODEX_NETWORK_ALLOW_LOCAL_BINDING', 'CODEX_NETWORK_PROXY_ACTIVE', 'CURL_CA_BUNDLE', 'DOCKER_HTTPS_PROXY', 'DOCKER_HTTP_PROXY', 'ELECTRON_GET_USE_PROXY', 'FTP_PROXY',
@@ -488,7 +488,7 @@ function openHeavyService(o) {
     if (inject.probe) return inject.probe();
     if (!codexBin) return { error: 'codex not found' };
     const v = spawnSync(codexBin, ['--version'], { encoding: 'utf8', env: { PATH: `${path.dirname(process.execPath)}:${SAFE_PATH}`, HOME: userEnv.HOME || '/' }, timeout: 60000 });
-    const ver = (/(\d+\.\d+\.\d+)/.exec(`${v.stdout || ''}`) || [])[1];
+    const ver = v.status === 0 && codexVersion(v.stdout);
     if (!ver) return { error: `codex --version failed (rc ${v.status})` };
     if (!codexVersions.includes(ver)) return { error: `codex ${ver} is not among the versions of the heavy channel (${codexVersions.join(', ')}): its profile was measured there` };
     const dir = path.join(runsDir, `probe-${o.callId}`);
