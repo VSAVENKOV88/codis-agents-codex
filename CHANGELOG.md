@@ -4,6 +4,15 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.61 - 2026-12-07
+
+- Select Codex models and reasoning effort by role with --codex-role-models.
+  Validate the choices against the run catalog and record effective settings.
+- Pass commit-specific evidence from trusted coordinator profiles to the tester with
+  --codex-host-checks. Refresh evidence after a tester commit and limit the follow-up
+  to one additional tester call. Reject stale results and preserve review limits.
+- Include an optional stand ticket profile with process checks and mutation controls.
+
 ## 0.4.60 - 2026-12-07
 
 - Require a preliminary coordinator case matrix before implementation and an independent analyst check.
