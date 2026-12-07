@@ -13,6 +13,21 @@ function childEnv(base) {
   delete env.CODEX_SESSION_ID;
   return env;
 }
+// The coordinator may run with its own CODEX_HOME while the Desktop chat lives in the personal profile.
+function deliveryHome(env) {
+  const home = path.resolve(env.CODEX_HOME || path.join(os.homedir(), '.codex'));
+  if (env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE !== 'Codex Desktop' || !env.CODEX_APP_TOOLS_PIPE_PATH ||
+      !/^[a-f0-9-]{36}$/i.test(env.CODEX_THREAD_ID) || !fs.existsSync(path.join(home, 'codis-review'))) return home;
+  const desktop = path.join(env.HOME || os.homedir(), '.codex');
+  const contains = (base, depth) => {
+    try {
+      return fs.readdirSync(base, { withFileTypes: true }).some(e => depth
+        ? e.isDirectory() && /^\d+$/.test(e.name) && contains(path.join(base, e.name), depth - 1)
+        : e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith('-' + env.CODEX_THREAD_ID + '.jsonl'));
+    } catch { return false; }
+  };
+  return !contains(path.join(home, 'sessions'), 3) && contains(path.join(desktop, 'sessions'), 3) ? desktop : home;
+}
 function capture(env) {
   if (!env.CODEX_THREAD_ID) return null;
   for (const dir of (env.PATH || '').split(path.delimiter)) {
@@ -20,7 +35,7 @@ function capture(env) {
     const bin = path.resolve(dir, 'codex');
     try {
       fs.accessSync(bin, fs.constants.X_OK);
-      if (fs.statSync(bin).isFile()) return { thread: env.CODEX_THREAD_ID, codexHome: path.resolve(env.CODEX_HOME || path.join(os.homedir(), '.codex')), bin };
+      if (fs.statSync(bin).isFile()) return { thread: env.CODEX_THREAD_ID, codexHome: deliveryHome(env), bin };
     } catch { /* try the next PATH entry */ }
   }
   return { error: 'codex not found in PATH; no wake will be queued' };

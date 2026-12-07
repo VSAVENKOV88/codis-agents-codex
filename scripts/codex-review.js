@@ -48,6 +48,8 @@ function project(dir, cfg) {
       const state = JSON.parse(readText(file));
       if (state.version !== 1 || state.repo !== repo || state.shared !== shared || !Array.isArray(state.tasks)
         || state.tasks.some(r => !r.key || !r.wt || !r.run || !Number.isSafeInteger(r.count) || r.count < 0
+          || (r.infrastructure !== undefined && (!r.infrastructure || typeof r.infrastructure.stage !== 'string'
+              || !Number.isSafeInteger(r.infrastructure.count) || r.infrastructure.count < 1))
           || !['active', 'blocked', 'approved', 'idle', 'done'].includes(r.state)
           || !r.branch || !r.head || (r.count >= 3 && r.state === 'idle')
           || (['blocked', 'approved'].includes(r.state) && r.count < 3)
@@ -120,6 +122,13 @@ function open(expected, cfg, run, owner) {
         if (r.state === 'active') fail('unsettled run ' + r.run);
         if (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved'))
           fail('owner decision required for ' + r.run);
+        ctx.previousInfrastructure = r.infrastructure;
+        if (r.infrastructure?.count >= 2) {
+          const d = t.infrastructureReview;
+          if (!d || d.run !== r.run || d.head !== r.head || d.head !== head || !['cause', 'fix'].every(k => typeof d[k] === 'string' && d[k].trim()))
+            fail('coordinator diagnosis required for ' + r.run + ' at ' + r.infrastructure.stage);
+          (r.diagnoses ||= []).push({ ...d, stage: r.infrastructure.stage, successor: run });
+        }
         if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
         if (r.count >= 2 && (t.analystFirst !== true || t.resumeAt || t.useCasesFirst || t.mode === 'light' || t.noAnalysis || t.analysis))
           fail('fresh analyst required');
@@ -156,6 +165,13 @@ function open(expected, cfg, run, owner) {
     finish: (key, result, head) => active(key, r => {
       if (uncertain.has(key)) fail('review verdict was not recorded');
       if (!head) fail('cannot verify final HEAD');
+      const stage = result?.status === 'stopped' && result.infrastructureStage;
+      if (stage) {
+        const count = r.infrastructure?.stage === stage ? r.infrastructure.count + 1 : 1;
+        r.infrastructure = { stage, count };
+      } else if (result?.status === 'done' || (result && !result.signal)) {
+        delete r.infrastructure;
+      }
       r.head = head;
       r.state = result && result.status === 'done' ? 'done' : r.count >= 3 ? 'blocked' : 'idle';
     }),

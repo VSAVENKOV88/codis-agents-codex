@@ -107,6 +107,29 @@ function cleanup() {
       const home = path.join(W, 'coordinator');
       fs.mkdirSync(home);
       const env = { CODEX_HOME: home };
+      const { codexPreflight, parseTasks } = require('../scripts/chain-run');
+      const w = worktree('external/same');
+      git('-C', w, 'switch', '-qc', 'codex/external');
+      const cfg = JSON.parse(fs.readFileSync(CFG));
+      const ctx = { wt: w, dir: home }, row = { branch: 'codex/external' };
+      const checkFacts = (c = cfg, t = row, context = ctx) => codexPreflight(c, t, context);
+      const rejects = (fn, pattern) => { try { fn(); return false; } catch (e) { return pattern.test(e.message); } };
+      ok('preflight refuses missing brief and tester scope', rejects(() => checkFacts(), /BRIEF/) &&
+        rejects(() => checkFacts({ ...cfg, testerWritable: [] }), /testerWritable/));
+      fs.writeFileSync(path.join(home, 'BRIEF.md'), 'accept');
+      ok('preflight rejects the primary checkout, wrong branch and missing root',
+        rejects(() => checkFacts(cfg, row, { ...ctx, wt: REPO }), /main checkout/) &&
+        rejects(() => checkFacts(cfg, { branch: 'other' }), /branch/) &&
+        rejects(() => checkFacts({ ...cfg, worktreeRoot: path.join(W, 'missing') }), /ENOENT/));
+      const sum = spawnSync('cksum', { input: w, encoding: 'utf8' }).stdout.split(' ')[0];
+      ok('external checksum and direct child use the guard runner names',
+        checkFacts().name === 'same-' + sum && checkFacts({ ...cfg, worktreeRoot: path.dirname(w) }).name === 'same');
+      ok('tracked file is clean', !checkFacts().untracked.length);
+      fs.writeFileSync(path.join(w, 'probe.txt'), 'probe');
+      ok('only untracked entries reach the precondition agent', checkFacts().untracked.join() === '?? probe.txt');
+      fs.writeFileSync(path.join(w, 'a.js'), 'change');
+      ok('dirty tracked file and forged conductor facts refused', rejects(() => checkFacts(), /clean tracked/) &&
+        !!parseTasks(JSON.stringify([{ key: 'x', codexFacts: {} }])).error);
       const policy = path.join(ROOT, 'scripts', 'codex-review.js');
       const admin = (...a) => spawnSync(process.execPath, [policy, ...a],
         { env: { ...process.env, ...env }, encoding: 'utf8' });

@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.56-informational" alt="Version 0.4.56"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.57-informational" alt="Version 0.4.57"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -506,6 +506,16 @@ After editing a local clone, run `/reload-plugins` in a session. `claude plugin 
 the manifests.
 
 ### Codex CLI
+
+Managed Codex tasks require a linked worktree, a matching branch, a brief, clean tracked files and
+`testerWritable`. The conductor verifies these before registration and passes untracked entries to the role
+for classification. Direct children of `worktreeRoot` use the short log name. External paths use the guard
+runner's checksum suffix. A Desktop launch through the coordinator can queue the result to the personal
+profile when the original rollout exists only there. Queue success records submission, not display time.
+
+Two consecutive infrastructure failures at the same stage require coordinator review before a restart.
+See [the restart procedure](skills/role-chain/SKILL.md) for `infrastructureReview` and the single-use restart proof.
+This counter is separate from reviewer rejections.
 
 **Codex CLI** · The stable Codex branch is `main`. For a fresh installation on macOS or Linux with
 Git, Node.js 18+ and Codex CLI 0.166.0, 0.167.0 or 0.174.0, run these commands from a folder for downloads.

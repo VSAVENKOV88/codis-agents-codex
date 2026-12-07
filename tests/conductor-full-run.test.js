@@ -91,6 +91,11 @@ const labels = (x) => x.order.filter((l) => !/^(env|post|diff|left|sha):/.test(l
 
 (async () => {
   let x;
+  x = await chain({ task: { codexFacts: { name: 'w-123456', untracked: [] } },
+    q: { pre: [PRE], prog: [prog(P1)], test: [GREEN(P1)], review: [DONE] } });
+  ok('external worktree uses the canonical guard log for copy and metadata',
+    cmdOf(fulls(x)[0]).includes('guards-w-123456.txt.meta.json') && cmdOf(fulls(x)[0]).includes('guards-w-123456.txt'));
+  ok('the precondition role receives the actual Git facts', promptOf(x, 'pre:x').includes('clean tracked files'));
   // ---- F1' F2' F17 F26a F26b: the main path
   x = await chain({ q: { pre: [PRE], prog: [prog(P1)], test: [GREEN(P1)], review: [DONE] } });
   ok('F1\' one full run step after the programmer, before the tester, then tester and review -> done', x.r.status === 'done'

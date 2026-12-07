@@ -95,7 +95,7 @@ const ENV = {
   swapMinMB: PRE_IN.swapMinMB !== undefined ? PRE_IN.swapMinMB : PRE_IN.minSwapGB !== undefined ? PRE_IN.minSwapGB * 1024 : 4000,
 }
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
-const gname = (t) => String(t.gdir).replace(/\/+$/, '').split('/').pop()
+const gname = (t) => t.codexFacts ? t.codexFacts.name : String(t.gdir).replace(/\/+$/, '').split('/').pop()
 // No full guard run in the task (rules: "No full guard run in the task", p-train-a2; it replaces "One full guard run per
 // task"): with guardSubsetCommand in the project config the workflow runs the selection of the task's guards
 // (guards-all.sh --select <base>: scripts/guards-select.js over the diff against base, with the rerun of new reds alone,
@@ -423,7 +423,7 @@ const ENV_RC = {
 }
 const envFull = (tag, r) => {
   const why = `exit ${r.rc}: ${ENV_RC[r.rc]}${r.error ? ` (${r.error})` : ''}; log ${r.log}`
-  return { fail: `selection after programmer ${tag}: red from the environment, not the product - ${why}`, environment: why, full: selLine(r) }
+  return { fail: `selection after programmer ${tag}: red from the environment, not the product - ${why}`, infrastructureStage: 'selection', environment: why, full: selLine(r) }
 }
 const runStep = async (t, step, cmd, phase) => (await checkTwice(t, `wait step ${step}`, ranStep, (retry) => runStep1(t, step, cmd, retry, phase))).res
 // '' when the step ran (any numeric exit code), otherwise why it could not: that goes to the coordinator.
@@ -474,7 +474,7 @@ async function fullStep(t, st, tag, where) {
   const f = runFail(step, r)
   if (f) return { fail: f }
   const run = { rc: r.rc, log: r.log, tail: r.tail || '', guards: copy, head }
-  const envOut = (why) => ({ fail: `full run ${where}: red from the environment, not the product - ${why}`, environment: why, full: fullLine(run) })
+  const envOut = (why) => ({ fail: `full run ${where}: red from the environment, not the product - ${why}`, infrastructureStage: 'full', environment: why, full: fullLine(run) })
   if (ENV_RC[r.rc]) return envOut(`exit ${r.rc}: ${ENV_RC[r.rc]}${r.error ? ` (${r.error})` : ''}; log ${r.log}`)
   if (r.rc >= 128) return envOut(`the full run was cut off before its tally (exit ${r.rc}: killed by signal ${r.rc - 128}); log ${r.log}`)
   const { res: c } = await checkTwice(t, `copy of the full run log ${copy}`, copyAnswered, (retry) => copyCheck1(t, step, copy, head, r.rc, retry))
@@ -712,7 +712,7 @@ const AGENTS_MD_PRE = (t) => ` the project's AGENTS.md files are fresh: run ${ag
 const AGENTS_MD_PROG = (t) => ` When the task changes a CLAUDE.md or a file it imports: before your last commit run ${agentsMdCheck(t, false)}; AGENTS.md missing or stale -> node ${SCRIPTS}/agents-md.js write --root ${sq(t.wt)} and commit each AGENTS.md it names by path; edited by hand, foreign, an AGENTS.override.md or a chain over the budget -> fix the source, or write "❓ coordinator: ..." into prog.md.`
 const AGENTS_MD_REVIEW = (t) => ` Run ${agentsMdCheck(t, false)}: exit 1 is a rejection with its lines (the diff changes a CLAUDE.md or a file it imports without write, or removes an AGENTS.md); "agents-md: not used" - the project does not use them; exit 69 is not a rejection: write "❓ coordinator: environment: <its lines>" under "Tails" in review.md.`
 const pre = (t, env) => agent(`You check PRECONDITIONS (read only, change nothing). ${RULES(t)}
-Check: ${t.dir}/BRIEF.md exists and contains an acceptance scenario in the real environment;${preAnalysis(t)}${ONE_RUN && nonBlankS(t.base) ? ` the base ${t.base.trim()} is a branch of the repository: git -C ${sq(t.wt)} show-ref --verify --quiet ${sq(`refs/heads/${t.base.trim()}`)} exits 0 (the integration train moves that branch after a green ride; a commit or a missing branch fails);` : ''}${t.uc ? ` the use cases ${t.uc} exist, are non-empty and have no open questions to the owner left unanswered (they were reviewed with the owner);` : ''}${t.specs.length ? ` the arc specification ${t.specs.join(', ')} exists;` : ''} ${t.wt} exists and is on branch ${t.branch}; there are no uncommitted changes (except untracked build output or probes); the brief has no unanswered questions to the owner on which acceptance depends;${AGENTS_MD_PRE(t)}${envLine(t, env)} ok=false if any of this fails.`,
+Check: ${t.dir}/BRIEF.md exists and contains an acceptance scenario in the real environment;${preAnalysis(t)}${ONE_RUN && nonBlankS(t.base) ? ` the base ${t.base.trim()} is a branch of the repository: git -C ${sq(t.wt)} show-ref --verify --quiet ${sq(`refs/heads/${t.base.trim()}`)} exits 0 (the integration train moves that branch after a green ride; a commit or a missing branch fails);` : ''}${t.uc ? ` the use cases ${t.uc} exist, are non-empty and have no open questions to the owner left unanswered (they were reviewed with the owner);` : ''}${t.specs.length ? ` the arc specification ${t.specs.join(', ')} exists;` : ''} ${t.codexFacts ? `The conductor verified the branch and clean tracked files. Only these git status entries require classification as build output or probes: ${JSON.stringify(t.codexFacts.untracked)}. Do not infer untracked files from directory listings.` : `${t.wt} exists and is on branch ${t.branch}; there are no uncommitted changes (except untracked build output or probes)`}; the brief has no unanswered questions to the owner on which acceptance depends;${AGENTS_MD_PRE(t)}${envLine(t, env)} ok=false if any of this fails.`,
   Object.assign({ label: `pre:${t.key}`, phase: 'Preconditions', schema: PRE_SCHEMA, effort: 'low', agentType: 'general-purpose' }, modelOf('preconditions')))
 
 // The mechanism step (p-mechanism, owner 2026-11-01: "yes to the step 'challenge the mechanism'"; diagnosis mechanism-gap):
@@ -837,9 +837,9 @@ async function reviewChecked(t, st, n, scope) {
 // A red from the environment goes to the coordinator, not to a programmer: a programmer round "without changes" cost
 // about 3.3M tokens in one window (cut-off full runs, a full disk, no heavy slot).
 const envStop = (round, tr) => ({ fail: `tester ${round}: red from the environment, not the product - ${tr.environment || tr.summary || '?'}`,
-  environment: tr.environment || tr.summary || '', test: tr.summary })
+  infrastructureStage: 'tester', environment: tr.environment || tr.summary || '', test: tr.summary })
 
-const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, not the product - ${p.summary || '?'}`, environment: p.summary || '' })
+const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, not the product - ${p.summary || '?'}`, infrastructureStage: 'programmer', environment: p.summary || '' })
 
 // A programmer round. With ONE_RUN the selection follows it on the new HEAD: red -> a programmer round with the log
 // (fix and commit, or explain and change nothing), then the selection again, at most MAX_SEL_FIX rounds. No new
@@ -1049,9 +1049,10 @@ async function chain(t0) {
     env = await svc(envStep(t))
     if (!env || env.error) {
       const e = `the environment check could not run (${cmdLine(envWords(t))}): ${env ? env.error : 'no result'}`
-      return withAn(stop(t, `preconditions: ${e}`, { problems: [e], questions: [] }))
+      return withAn(stop(t, `preconditions: ${e}`, { infrastructureStage: 'environment', problems: [e], questions: [] }))
     }
   }
+  if (t.codexFacts && env && env.ok === false) return withAn(stop(t, 'preconditions', { infrastructureStage: 'environment', problems: env.problems, questions: [] }))
   const pc = await pre(t, env)
   if (!pc) return withAn(stop(t, 'the precondition check returned no result'))
   if (!pc.ok || pc.blockingQuestions.length) return withAn(stop(t, 'preconditions', { problems: pc.problems, questions: pc.blockingQuestions }))
@@ -1317,7 +1318,7 @@ async function ride(t, st, review) {
       if (r.rc === 65) return stop(t, `train ${n}: refused before the queue (exit 65: the base ${String(t.base).trim()} is a protected branch or not a branch of the repository); log ${r.log}`, { review, train: info })
       if (TRAIN_ENV[r.rc]) {
         const why = `exit ${r.rc}: ${TRAIN_ENV[r.rc]}; ${r.rc === 74 || r.rc === 78 ? `branch ${t.branch} head ${head} is not queued - the review accepted it, the coordinator queues it (train.js enqueue) or relaunches the task alone` : keep}; log ${r.log}`
-        return stop(t, `train ${n}: red from the environment, not the product - ${why}`, { environment: why, review, train: info })
+        return stop(t, `train ${n}: red from the environment, not the product - ${why}`, { infrastructureStage: 'train', environment: why, review, train: info })
       }
       return stop(t, `train ${n}: train.js ride exit ${r.rc} (log ${r.log}) - the coordinator decides; ${keep}`, { review, train: info })
     }

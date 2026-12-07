@@ -78,3 +78,23 @@ write('handoff.restart.confirmed-legacy.json', { ...auth, digest: require('crypt
 assert.throws(() => managed.begin({ ...legacy, restartOf: auth.runId, restartToken: auth.token }, priorCtx, head), /mismatch/);
 managed.begin({ ...legacy, restartOf: auth.runId, restartToken: proof }, priorCtx, head);
 managed.finish(legacy.key, { status: 'done' }, head);
+
+const infra = { key: 'infra', branch: legacy.branch };
+const context = { wt: config.repoDir };
+const attempt = id => policy.open(dir, config, id);
+for (const [id, stage] of [['a', 'host'], ['b', 'full'], ['c', 'full']]) {
+  attempt(id).begin(infra, context, head);
+  attempt(id).finish(infra.key, { status: 'stopped', infrastructureStage: stage }, head);
+}
+const diagnosis = { run: 'c', head, cause: 'missing log', fix: 'correct path' };
+const diagnosed = { ...infra, infrastructureReview: diagnosis };
+assert.throws(() => attempt('d').begin(infra, context, head), /diagnosis/);
+for (const patch of [{ run: 'b' }, { head: 'bad' }, { cause: ' ' }, { fix: '' }])
+  assert.throws(() => attempt('d').begin({ ...infra, infrastructureReview: { ...diagnosis, ...patch } }, context, head), /diagnosis/);
+attempt('d').begin(diagnosed, context, head);
+attempt('d').finish(infra.key, { status: 'stopped', infrastructureStage: 'full' }, head);
+assert.throws(() => attempt('e').begin(diagnosed, context, head), /diagnosis/);
+const state = JSON.parse(fs.readFileSync(ledger)).tasks.find(r => r.key === 'infra');
+assert.equal(state.count, 0);
+assert.equal(state.infrastructure.count, 3);
+assert.equal(state.diagnoses.length, 1);

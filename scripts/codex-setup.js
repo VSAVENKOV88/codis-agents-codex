@@ -13,7 +13,9 @@ function setup() {
   if (process.argv.length !== (apply ? 3 : 2)) throw Error('Usage: node scripts/codex-setup.js [--install]');
   if (Number(process.versions.node.split('.')[0]) < 18) throw Error('Node.js 18+ required');
   const homes = ['.codex-codis-coord', '.codex-codis'].map(name => path.join(os.homedir(), name));
-  const run = (cmd, args, home, capture = false) => execFileSync(cmd, args, {
+  const git = args => require('./trusted-git').out(args, { encoding: 'utf8',
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))) }).trim();
+  const run = (args, home, capture = false) => execFileSync('codex', args, {
     env: { ...process.env, CODEX_HOME: home }, encoding: 'utf8', stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit'
   });
   for (const home of homes) {
@@ -23,10 +25,10 @@ function setup() {
       if (!st.isDirectory() || fs.readdirSync(home).length) throw Error('Existing profile or link at ' + home + '. Follow README / First steps on Codex for manual setup or updates.');
     } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
-  run('git', ['--version'], homes[0]);
+  console.log(git(['--version']));
   const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'codis-cli-'));
   let cli;
-  try { cli = run('codex', ['--version'], probe, true).trim(); }
+  try { cli = run(['--version'], probe, true).trim(); }
   finally { fs.rmSync(probe, { recursive: true, force: true }); }
   console.log(cli, source, ref);
   if (!VERIFIED_CODEX_VERSIONS.includes(codexVersion(cli))) throw Error('Supported Codex CLI versions: ' + VERIFIED_CODEX_VERSIONS.join(', '));
@@ -35,10 +37,10 @@ function setup() {
   for (const home of homes) {
     if (!fs.existsSync(home)) fs.mkdirSync(home, { mode: 0o700 });
     if (!fs.lstatSync(home).isDirectory() || fs.readdirSync(home).length) throw Error('Profile changed: ' + home);
-    run('codex', ['plugin', 'marketplace', 'add', source, '--ref', ref], home);
-    run('codex', ['plugin', 'add', 'codis-agents@codis-agents'], home);
+    run(['plugin', 'marketplace', 'add', source, '--ref', ref], home);
+    run(['plugin', 'add', 'codis-agents@codis-agents'], home);
     const root = path.join(home, 'plugins/cache/codis-agents/codis-agents', version);
-    const sha = run('git', ['-C', root, 'rev-parse', 'HEAD'], home, true).trim();
+    const sha = git(['-C', root, 'rev-parse', 'HEAD']);
     if (!/^[0-9a-f]{40}$/.test(sha) || (previous && previous !== sha)) throw Error('Profile revisions differ. Check both installations before starting.');
     previous = sha;
   }

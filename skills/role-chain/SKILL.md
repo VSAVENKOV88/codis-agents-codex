@@ -125,7 +125,8 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    run references. If stdout was lost, check the original run directory for the conductor's
    saved start-reply.json and verify its task registrations before publication. Never start another run to recover stdout. A conflicting publication requires diagnosis.
 4. Confirm the subscription by comparing `wake.thread` with this TUI's CODEX_THREAD_ID and `wake.codexHome`
-   with its CODEX_HOME. A successful start may report a null target or an error. For a live run with wake support,
+   with its CODEX_HOME. For a Desktop chat launched through a dedicated coordinator, the verified Desktop
+   session store can be the delivery home while the coordinator home retains the ledger. A successful start may report a null target or an error. For a live run with wake support,
    use `node <plugin>/scripts/chain-run.js status <runId> --wake` once from the intended TUI, with the original config,
    and verify the resulting target. A finished response goes straight to result handling. To move delivery to another
    TUI, use the same explicit attach from that TUI. The last target published before the sender reads it wins.
@@ -176,6 +177,10 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   operation. Immediately before acting, repeat that command with `--confirm <token>` from the grant. Require
   exit 0 and confirmed. A held, interrupted or corrupt claim never authorizes a retry. Check the board, saved start
   reply and the successor registration for that exact predecessor. Unknown outcomes go to the owner.
+  When the result includes `infrastructureReviewRequired`, stop automatic retries. Inspect the failed stage,
+  establish its cause, fix it and verify the fix before claiming a restart. Add `infrastructureReview` to that task
+  with `run` and `head` copied from that result, plus nonempty `cause` and `fix` strings documenting the evidence.
+  Preserve the task identity, review counts and restart proof. Never reset the ledger to retry.
   For an ordinary restart set `restartOf` to the original run id and `restartToken` to the new token returned by confirmed (never the grant token)
   in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation

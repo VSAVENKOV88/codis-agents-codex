@@ -250,6 +250,24 @@ const liveText = (v) => (v.state === 'alive' ? `alive${(v.members || []).length 
 const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const labelKey = (label) => (/^[a-z]+:([^:#]+)/.exec(String(label)) || [])[1] || null;
 
+function codexPreflight(c, t, ctx) {
+  if (!Array.isArray(c.testerWritable) || !c.testerWritable.length) throw Error('testerWritable is not set');
+  const wt = fs.realpathSync(ctx.wt);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  const git = args => TG.out(['-C', wt, ...args], { encoding: 'utf8', timeout: 10000, env }).trim();
+  const root = fs.realpathSync(c.worktreeRoot);
+  const gdir = fs.realpathSync(path.resolve(root, t.gdir || ctx.wt));
+  if (!fs.statSync(root).isDirectory() || !fs.statSync(gdir).isDirectory()) throw Error('invalid worktreeRoot or gdir');
+  if (!fs.statSync(path.join(ctx.dir, 'BRIEF.md')).isFile()) throw Error('expected BRIEF.md');
+  if (require('./main-checkout').mainCheckout(wt).main) throw Error('main checkout refused: use a linked task worktree');
+  if (git(['symbolic-ref', '--short', 'HEAD']) !== t.branch) throw Error('branch differs from worktree');
+  const status = git(['status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=none']);
+  if (status.split('\n').some(line => line && !line.startsWith('?? '))) throw Error('cannot verify clean tracked files');
+  const name = require('./config-smoke').logName(c, gdir);
+  if (path.dirname(gdir) !== root && !/-[0-9]+$/.test(name)) throw Error('cannot calculate guard log checksum');
+  return { name, untracked: status.split('\n').filter(Boolean) };
+}
+
 // The task table of the adapter: the same normalization as workflows/role-chain.js (TASKS: dir by default
 // <sharedDir>/<key>, a relative wt under worktreeRoot), so a role runs in the folder the script names in its prompts;
 // branch is the branch the commit channel commits to (role-exec.js refuses prog/test of a task without it).
@@ -282,6 +300,7 @@ function parseTasks(text) {
     // one name on a case-insensitive disk
     if (keys.has(t.key.toLowerCase())) return { error: `two tasks have the key ${t.key}` };
     keys.add(t.key.toLowerCase());
+    if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
     for (const [k, x] of Object.entries(t)) {
@@ -986,6 +1005,7 @@ function start(argv, required = false) {
   let profile;
   try { profile = require('./codex-review').profile(required); }
   catch (e) { usage(e.message); }
+  if (profile && a.host === 'codex' && !lc.config.testerWritable?.length) usage('testerWritable is not set');
   if (profile && a.bin !== undefined) usage('review policy: use the installed role CLI');
   const args = { owner, config: lc.config, tasks: pt.tasks };
   const ad = { bin: a.bin, codexHome: a.codexHome, codexAuth: a.codexAuth, codexKeyFile: a.codexKeyFile, codexModel: a.codexModel, codexEffort: a.codexEffort };
@@ -1122,7 +1142,10 @@ async function conduct(runDirArg) {
         continue;
       }
       if (gate) {
-        try { gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt)); }
+        try {
+          if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key]);
+          gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
+        }
         catch (e) {
           releaseLock(lockFile, me);
           held.delete(t.key);
@@ -1177,6 +1200,11 @@ async function conduct(runDirArg) {
   const endTask = (key, r) => {
     if (!held.has(key)) return;
     const finalHead = gate && gitHeadOf(table[key].wt);
+    if (gate && r?.infrastructureStage) {
+      const prev = table[key].previousInfrastructure;
+      r.infrastructureCount = prev?.stage === r.infrastructureStage ? prev.count + 1 : 1;
+      if (r.infrastructureCount >= 2) r.infrastructureReviewRequired = { run: req.runId, head: finalHead, stage: r.infrastructureStage };
+    }
     if (gate && r && r.decisionRequired) r.decision = { key, runId: req.runId, head: finalHead };
     let recorded = true;
     try { steps.finish(key, r); } catch (e) { recorded = false; note(`[${key}] ${e.message}`); }
@@ -1210,7 +1238,7 @@ async function conduct(runDirArg) {
     else if (!cj || !cj.ok) {
       const why = `the host check failed (role-exec.js check --host ${req.host}): ${cj ? cj.problems.join('; ') : (ck.stderr || ck.stdout || `exit ${ck.status}`).trim()}`;
       note(why);
-      for (const t of runnable) { byKey[t.key] = stopped(t.key, why); endTask(t.key, byKey[t.key]); }
+      for (const t of runnable) { byKey[t.key] = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' }); endTask(t.key, byKey[t.key]); }
     } else {
       const x = await runScript({ host: req.host, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
         codexReview: gate && gate.reject, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
@@ -1616,7 +1644,7 @@ function status(argv) {
 }
 
 // Before the command line: resolve (scripts/chain-resolve.js) takes these functions at call time.
-module.exports = { authorProblem, commitJournalProblem, heavyJournalProblem, commitStateDir, beginStop, StopError, lockData, liveText, read3, openStepVerdict, lockFileOf, loadConfig, runDirOf, refusalText, makeSteps, stepExec, openStepText, stateRootProblem, runScript, makePipeline, taskTable, parseTasks, lstartOf, normL, psCause, liveness, reconcile, acquireTask, unrecordedCalls, takeLock, releaseLock, execStep, hookGate, adapterCfg, logState, CAUSE_KNOWN, MAX_WAIT };
+module.exports = { codexPreflight, authorProblem, commitJournalProblem, heavyJournalProblem, commitStateDir, beginStop, StopError, lockData, liveText, read3, openStepVerdict, lockFileOf, loadConfig, runDirOf, refusalText, makeSteps, stepExec, openStepText, stateRootProblem, runScript, makePipeline, taskTable, parseTasks, lstartOf, normL, psCause, liveness, reconcile, acquireTask, unrecordedCalls, takeLock, releaseLock, execStep, hookGate, adapterCfg, logState, CAUSE_KNOWN, MAX_WAIT };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
