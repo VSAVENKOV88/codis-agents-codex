@@ -99,7 +99,11 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
 
 1. Write the tasks (a JSON array of the objects of step 2) and the owner's words, verbatim, into two files inside
    `sharedDir`, not inside a worktree (e.g. `<sharedDir>/<key>/chain-tasks.json` and `<sharedDir>/<key>/chain-owner.txt`).
-2. Use the enrolled coordinator home. If enrollment is missing, stop and follow the Codex setup in the coordinator skill.
+2. On Codex follow "Every stop belongs to the coordinator" in the coordinator skill for every stop,
+   including a preflight refusal or a task stopped while peers continue. Inspect status.coordinator and
+   chain-run.js status --inbox with the original config. Start the diagnosis immediately. A retry ban leaves
+   read-only investigation available. Save the diagnosis before asking for an owner decision.
+   Use the enrolled coordinator home. If enrollment is missing, stop and follow the Codex setup in the coordinator skill.
    Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
    HEAD and review findings to the owner. Stop all retries until the owner records a decision. After approval use
    `analystFirst: true` in full mode, with the same key, worktree and branch.

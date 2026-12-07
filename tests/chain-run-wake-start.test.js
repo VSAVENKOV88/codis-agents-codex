@@ -111,14 +111,14 @@ function observeConductor(cli) {
   };
   const wake = require(path.join(path.dirname(cli), 'chain-wake.js'));
   const launch = wake.launch;
-  wake.launch = function (dir, exitCode) {
+  wake.launch = function (dir, exitCode, task) {
     // The sender may run after finalization even if it was launched too early.
     const locks = request.args.tasks.filter(({ key }) =>
       fs.existsSync(path.join(path.dirname(dir), '.locks', `${key}.lock`))).map(({ key }) => key);
     fs.appendFileSync(path.join(dir, 'launch-observations.jsonl'), JSON.stringify({
       resultsExist: fs.existsSync(path.join(dir, 'results.json')), locks, exitCode,
     }) + '\n');
-    return launch(dir, exitCode);
+    return launch(dir, exitCode, task);
   };
 }
 fs.appendFileSync(preload, `\n(${observeConductor.toString()})(${JSON.stringify(CR)});\n`);
@@ -215,7 +215,7 @@ const queuedTo = (s, thread, message) => {
   const entries = queueCalls(s);
   return entries.length === 1 && entries[0].argv.slice(0, 4).join(' ') === `queue --thread ${thread} --message`
     && entries[0].argv[4].includes(`run ${s.runId} ended (${message})`)
-    && entries[0].argv[4].endsWith(`status ${s.runId}`);
+    && entries[0].argv[4].endsWith(`status ${s.runId}` + (read(path.join(s.runDir, 'request.json')).host === 'codex' ? ' --config ' + cfg : ''));
 };
 const recordMatches = (s, record) => {
   const r = JSON.parse(record);
@@ -344,6 +344,32 @@ try {
   until(() => cr(['status', s.runDir]).status === 4);
   p = cr(['status', s.runDir]);
   ok('B5 SIGKILL retains known gap without queue', p.status === 4 && !fs.existsSync(path.join(s.runDir, 'wake.json')));
+  const first = prepare({ host: 'codex', gate: {}, wake: false });
+  const active = started(first, cr(first.args, first.env));
+  awaitHeld(active);
+  const second = prepare({ host: 'codex', gate: {} });
+  const tasksFile = spec => spec.args[spec.args.indexOf('--tasks') + 1];
+  put(tasksFile(second), [...read(tasksFile(first)), ...read(tasksFile(second))]);
+  const mixed = started(second, cr(second.args, second.env));
+  awaitHeld(mixed);
+  const earlyNotice = until(() => queueCalls(mixed)[0]);
+  const interim = response(mixed);
+  ok('Codex refusal reaches coordinator while peer is running', interim.rc === 3 &&
+    interim.body.coordinator?.length === 1 && interim.body.coordinator[0].task === first.key &&
+    earlyNotice?.argv[4].includes('Coordinator:') && !read(path.join(mixed.runDir, 'wake.json')));
+  release(mixed);
+  const final = response(mixed, ['--wait', '120']);
+  ok('Early notice preserves final delivery and stop identity', delivered(mixed)?.rc === 0 &&
+    queueCalls(mixed).length === 2 && final.body.coordinator?.[0].token === interim.body.coordinator?.[0].token);
+  release(active);
+  finished(active);
+  s = start({ host: 'codex', slow: true });
+  process.kill(s.pid, 'SIGKILL');
+  const crash = delivered(s);
+  const afterCrash = response(s);
+  ok('Codex SIGKILL reaches the coordinator once and is recoverable without results', crash?.rc === 0 &&
+    afterCrash.rc === 4 && afterCrash.body.coordinator?.[0]?.stage === 'analysis' &&
+    queuedTo(s, 'coord-thread', 'results.json missing, exit 4'));
   for (const host of ['claude', 'codex']) {
     const other = host === 'claude' ? 'codex' : 'claude';
     const nestedSpec = prepare({ host, wake: false, gate: {} });

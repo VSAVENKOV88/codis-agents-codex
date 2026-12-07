@@ -49,25 +49,42 @@ function view(dir) {
   if (rec) return { ...rec, state: rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
   return CJ.readJsonSafe(targetFile(dir));
 }
-function launch(dir, exitCode) {
+function launch(dir, exitCode, task) {
   if (!CJ.readJsonSafe(targetFile(dir))) return;
   try {
-    const child = spawn(process.execPath, [path.join(__dirname, 'chain-run.js'), 'wake', dir, String(exitCode)], {
+    const child = spawn(process.execPath, [path.join(__dirname, 'chain-run.js'), 'wake', dir, String(exitCode), ...(task ? [task] : [])], {
       detached: true, stdio: 'ignore', env: childEnv(process.env),
     });
     child.on('error', () => {});
     child.unref();
   } catch { /* queue delivery must not change the conductor's exit */ }
 }
+// IPC closes even on SIGKILL. Both senders share the same exclusive wake claim.
+function observe(dir) {
+  try {
+    const child = spawn(process.execPath, [__filename, 'observe', dir], {
+      detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], env: childEnv(process.env),
+    });
+    child.on('error', () => {});
+    child.unref();
+    child.channel?.unref();
+  } catch { /* The inbox recovers stops if the observer is unavailable. */ }
+}
+if (require.main === module && process.argv[2] === 'observe' && process.channel) {
+  const dir = process.argv[3];
+  process.once('disconnect', () => {
+    if (!CJ.readJsonSafe(recordFile(dir))) send(dir, 4).catch(() => { process.exitCode = 4; });
+  });
+}
 function queue(target, message, cwd, stderr) {
   return spawn(target.bin, ['queue', '--thread', target.thread, '--message', message], {
     cwd, env: { ...childEnv(process.env), CODEX_HOME: target.codexHome }, stdio: ['ignore', 'ignore', stderr],
   });
 }
-async function send(dir, exitCode) {
+async function send(dir, exitCode, task) {
   const target = CJ.readJsonSafe(targetFile(dir));
   if (!target || target.error) return;
-  const file = recordFile(dir);
+  const file = task ? path.join(dir, 'wake-task-' + task + '.json') : recordFile(dir);
   let fd;
   try { fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600); }
   catch (e) { if (e.code === 'EEXIST') return; throw e; }
@@ -78,7 +95,15 @@ async function send(dir, exitCode) {
     const result = CJ.readJsonSafe(path.join(dir, 'results.json'));
     const state = result ? 'finished' : 'results.json missing';
     const code = result && Number.isInteger(result.exitCode) ? result.exitCode : exitCode;
-    const message = `codis-agents: run ${path.basename(dir)} ended (${state}, exit ${code}). Read: node ${path.join(__dirname, 'chain-run.js')} status ${path.basename(dir)}`;
+    const req = CJ.readJsonSafe(path.join(dir, 'request.json'));
+    const config = req?.host === 'codex' && req.args?.config?.configPath;
+    const quote = x => /^[A-Za-z0-9_./:-]+$/.test(x) ? x : "'" + x.replaceAll("'", "'\\''") + "'";
+    const context = typeof config === 'string' && path.isAbsolute(config) ? ' --config ' + quote(config) : '';
+    const id = path.basename(dir);
+    const event = task ? 'task stopped while peers may still run' : 'ended (' + state + ', exit ' + code + ')';
+    const action = req?.host === 'codex' && (task || code !== 0) ? ' Coordinator: inspect pending stops now. Do not retry automatically.' : '';
+    const message = 'codis-agents: run ' + id + ' ' + event + '.' + action + ' Read: node ' +
+      quote(path.join(__dirname, 'chain-run.js')) + ' status ' + quote(id) + context;
     const child = queue(target, message, dir, 'pipe');
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
@@ -90,4 +115,4 @@ async function send(dir, exitCode) {
     CJ.writeAtomic(file, { ...rec, ...outcome, stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { childEnv, capture, attach, view, launch, send, queue };
+module.exports = { childEnv, capture, attach, view, launch, send, queue, observe };

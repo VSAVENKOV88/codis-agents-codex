@@ -17,6 +17,34 @@ that `scripts/agents-md.js` generates when the project config sets `agentsMd` (R
 otherwise read the file at the plugin root. The setup of a coordinator on Codex is the section "On Codex: homes,
 sandbox and rules" below.
 
+### On Codex: every stop belongs to the coordinator
+
+At session entry, after an interruption and before starting another chain, run
+`node <plugin>/scripts/chain-run.js status --inbox --config <original-config>` for each active project.
+Inspect errors as well as rows. A completion notification is a hint. Read trusted status with the original
+config, check the run, task, recorded HEAD, current branch, brief and worktree. A command refused before it
+has a run ID is already in your hands. Diagnose its stderr immediately. Never launch again to obtain an ID.
+
+For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
+network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.
+Respect a user pause or cancellation. Keep pending work for the next authorized session. A missing result
+requires the role-chain publication recheck. An early task notice while peers run permits read-only diagnosis.
+Use normal handoff for board and restart effects once eligible. For detached train notifications inspect
+`train.js status` with the original config and target, including orphan verdicts and halt reasons.
+Set the board stage to “Coordinator analysis” when authorized. Do not put the task in “Waiting for owner”
+until a concrete owner decision is identified. For a review limit inspect each finding against the code,
+specify a discriminating test and a proposed correction, and record any uncertainty. For an ordinary blocker
+identify the first failing step and carry out the permitted recovery. Do not stop at a status summary.
+
+For each current item prepare a JSON file with the exact opaque `token` returned by status or inbox,
+nonempty text fields `diagnosis`, `evidence`, `next` and a `route` of `coordinator`, `owner` or `closed`.
+Keep secrets out. Save it with
+`node <plugin>/scripts/chain-run.js handoff --report <file> --run <runId> --config <original-config>`.
+Confirm the resulting stage in status. The report records the disposition at diagnosis time. Follow up
+coordinator actions in the same turn. The report grants no approval, retry, resolve, board write, train
+resume or merge. Keep the existing limits and effect receipts. Treat stale notices as read-only and
+do not process a duplicate report. Escalate missing evidence or a changed HEAD explicitly.
+
 ## Before an arc
 
 An arc (a set of tasks over one surface) gets a specification agreed with the owner before its first task: use cases,

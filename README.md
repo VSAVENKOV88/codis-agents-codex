@@ -245,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      59 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      60 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        215 test files of the plugin itself (npm test)
+└── tests/        216 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -770,7 +770,18 @@ The sender makes one `codex queue` attempt after finalization. Status and `wake.
 the message can remain queued until the thread opens. Queue success confirms enqueueing. Use `results.json`
 for the verdict. If a notice reports a publication failure and status finds no result, check status once more
 and report the runId and failure if it remains unavailable. Use manual status when delivery is unavailable.
-SIGKILL and reboot can prevent automatic delivery. This path is for the Codex CLI TUI.
+Codex uses an IPC observer to notice a killed conductor. A lost observer, reboot or queue failure
+can still prevent delivery. Parallel tasks can send an earlier stop notice while peers continue.
+Each notice carries the original config when available. Verify the project before reading status.
+
+For Codex run `node scripts/chain-run.js status --inbox --config <file>` on session entry.
+The inbox derives pending diagnoses from task and run records independently of notification receipts.
+Use `--run <id>` for a single run, including pre-upgrade history. Check the errors array.
+Use `node scripts/chain-run.js handoff --report <json-file> --run <id> --config <file>` after diagnosis.
+The report contains the stop token from status and nonempty diagnosis, evidence, next and route fields.
+Routes are coordinator, owner and closed. The first report wins. A report never approves a restart.
+The routed list records historical dispositions. Check current status and the brief before any action.
+A failure before run creation is returned directly to the calling coordinator.
 
 #### Preview on Codex: verified and limits
 

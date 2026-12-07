@@ -155,6 +155,7 @@ const CJ = require('./chain-journal.js');
 const RS = require('./chain-resolve.js');
 const HS = require('./heavy-service.js');
 const CW = require('./chain-wake');
+const CO = require('./chain-coordinator');
 const CB = require('./chain-brief');
 
 const ROOT = path.join(__dirname, '..');
@@ -164,6 +165,7 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>] [--codex-role-models <json>] [--codex-host-checks <json>]\n'
   + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
   + '       chain-run.js find-task <key> [--config <file>]\n'
+  + '       chain-run.js status --inbox [--config <file>] [--run <id>]\n       chain-run.js handoff --report <json-file> --run <id> [--config <file>]\n'
   + '       chain-run.js status <run-id|run folder> [--wake | --wait <s>] [--config <file>]\n'
   + '       chain-run.js handoff <run-id|run folder> [task] [--effect board|restart] [--confirm <token>] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
@@ -1080,17 +1082,25 @@ function start(argv, required = false) {
   if (where) { process.stderr.write(`chain-run: ${where}\n`); process.exit(64); }
   // The conductor names itself in the lock of every task by its start time; without it no task could be taken, so the
   // start is refused before any run folder, request or lock exists (69: the environment, not the arguments).
-  if (!lstartOf(process.pid)) {
+  const launcherStart = lstartOf(process.pid);
+  if (!launcherStart) {
     process.stderr.write(`chain-run: refused - ps does not answer (ps -o lstart= -p ${process.pid} gave no start time)${psCause(process.env)}: the conductor could not name itself in the lock of a task; ${PLAIN_ARGV}\n`);
     process.exit(69);
   }
   const wake = a.wake ? CW.capture(process.env) : null;
+  if (a.host === 'codex') {
+    try {
+      const inbox = CO.inbox(path.dirname(runDir), runSnapshot);
+      if (inbox.rows.length || inbox.errors.length)
+        process.stderr.write('Coordinator: pending stops or unreadable runs. Check chain-run.js status --inbox with the original config.\n');
+    } catch (e) { process.stderr.write('Coordinator inbox unavailable: ' + e.message + '\n'); }
+  }
   const logFile = path.join(runDir, 'log.txt');
   let fd;
   try {
     fs.mkdirSync(path.dirname(runDir), { recursive: true });
     fs.mkdirSync(runDir);
-    writeJsonAtomic(path.join(runDir, 'request.json'), { ...(profile || a.wake ? { admissionVersion: 1 } : {}), ...(profile ? { profile } : {}), runId, host: a.host, args, adapter: ad, argv: process.argv.slice(2),
+    writeJsonAtomic(path.join(runDir, 'request.json'), { ...(profile || a.wake ? { admissionVersion: 1 } : {}), ...(profile ? { profile } : {}), runId, host: a.host, ...(a.host === 'codex' ? { coordinatorVersion: 1, launcher: { pid: process.pid, lstart: launcherStart } } : {}), args, adapter: ad, argv: process.argv.slice(2),
       pluginVersion: pluginVersion(), requestedAt: new Date().toISOString() });
     CW.attach(runDir, wake);
     fd = fs.openSync(logFile, 'a');
@@ -1107,6 +1117,7 @@ function start(argv, required = false) {
   });
   child.on('exit', (code, sig) => {
     if (ready) return;
+    if (a.host === 'codex') CW.launch(runDir, code || 4);
     let tail = '';
     try { tail = fs.readFileSync(logFile, 'utf8').slice(-3000); } catch { /* none */ }
     process.stderr.write(`chain-run: the conductor died before it was ready (${code === null ? sig : `exit ${code}`}); run folder ${runDir}\n${tail}\n`);
@@ -1138,6 +1149,8 @@ async function conduct(runDirArg) {
   if (!req) { process.stderr.write(`chain-run: no request.json in ${runDir}\n`); process.exit(64); }
   const writer = CJ.takeWriter(runDir, { pid: process.pid, lstart: lstartOf(process.pid), runId: req.runId });
   if (!writer.ok) { process.stderr.write(`chain-run: the run folder ${runDir} already has its writer (pid ${writer.held.pid || '?'}): one writer per run\n`); process.exit(5); }
+  // The observer also covers abrupt exit before publication.
+  if (req.host === 'codex' && req.coordinatorVersion) CW.observe(runDir);
   const note = (m) => { try { CJ.appendLine(path.join(runDir, 'log.txt'), `${new Date().toISOString()} ${m}\n`); } catch { /* the log is best effort */ } };
   say = note;
   for (const m of early.splice(0)) note(m);
@@ -1250,6 +1263,12 @@ async function conduct(runDirArg) {
   };
   // A lost stdout must not require a second start just to recover publication evidence.
   if (gate) writeJsonAtomic(path.join(runDir, 'start-reply.json'), receipt);
+  if (req.host === 'codex' && held.size && Object.keys(blocked).length) {
+    try {
+      writeJsonAtomic(path.join(runDir, 'refused.json'), blocked);
+      CW.launch(runDir, 3, 'admission');
+    } catch (e) { note('coordinator: ' + e.message); }
+  }
   if (process.send && process.connected) {
     const gone = new Promise((r) => process.once('disconnect', r));
     process.send({ type: 'ready', ...receipt });
@@ -1268,7 +1287,7 @@ async function conduct(runDirArg) {
   const endTask = (key, r) => {
     if (!held.has(key)) return;
     if (r) byKey[key] = r;
-    const finalHead = gate && gitHeadOf(table[key].wt);
+    const finalHead = (gate || (req.host === 'codex' && r?.status !== 'done')) && gitHeadOf(table[key].wt);
     if (gate && req.host === 'codex' && r?.status === 'stopped') {
       require('./codex-recovery').record(r, table[key].wt, stepDirOf(runDir, key), finalHead);
       if (r.recovery) note('[' + key + '] recovery ' + JSON.stringify(r.recovery));
@@ -1278,6 +1297,7 @@ async function conduct(runDirArg) {
       r.infrastructureCount = prev?.stage === r.infrastructureStage ? prev.count + 1 : 1;
       if (r.infrastructureCount >= 2) r.infrastructureReviewRequired = { run: req.runId, head: finalHead, stage: r.infrastructureStage };
     }
+    if (req.host === 'codex' && r && r.status !== 'done' && finalHead) r.stopHead = finalHead;
     if (gate && r && r.decisionRequired) r.decision = { key, runId: req.runId, head: finalHead };
     let recorded = true;
     try { steps.finish(key, r); } catch (e) { recorded = false; note(`[${key}] ${e.message}`); }
@@ -1290,6 +1310,8 @@ async function conduct(runDirArg) {
     if (gate && !recorded && r) Object.assign(r, stopped(key, 'review policy: incomplete registration, inspect the run'));
     try { releaseLock(lockFileOf(runsDir, key), me); } catch (e) { note(`[${key}] the lock could not be removed: ${e.message}`); }
     held.delete(key);
+    if (req.host === 'codex' && keys.length > 1 && r?.status !== 'done' && held.size)
+      CW.launch(runDir, 3, key);
     note(`[${key}] ended: ${r ? r.status : 'no result'}`);
   };
   const byKey = {};
@@ -1639,7 +1661,10 @@ function logState(runDir) {
   return { open, last, phase };
 }
 function snapshot(runDir) {
-  return { ...runSnapshot(runDir), wake: CW.view(runDir) };
+  const state = runSnapshot(runDir);
+  const req = readJson(path.join(runDir, 'request.json'));
+  const coordinator = CO.actions(runDir, req, state);
+  return { ...state, ...(coordinator.length ? { coordinator } : {}), wake: CW.view(runDir) };
 }
 function runSnapshot(runDir) {
   const res = () => { const r = readJson(path.join(runDir, 'results.json')); return r && Array.isArray(r.results) ? r : null; };
@@ -1652,7 +1677,9 @@ function runSnapshot(runDir) {
   const rm = run && run.codexModel ? { codexModel: run.codexModel, codexEffort: run.codexEffort, ...(run.codexRoleModels ? { codexRoleModels: run.codexRoleModels } : {}) } : {};
   if (done) return Object.assign({ state: 'finished', runId: done.runId, exitCode: done.exitCode }, rm, { results: done.results, tasks: Object.fromEntries(keys0.map((k) => [k, decided(k)])) });
   // unknown counts as running: a conductor that cannot be told dead is not declared dead; the field why names the cause.
-  const lv = run ? liveness({ pid: run.pid, lstart: run.lstart }) : null;
+  // Before the conductor publishes its identity, the launcher still owns startup.
+  const processInfo = run || (req.coordinatorVersion && req.launcher);
+  const lv = processInfo ? liveness({ pid: processInfo.pid, lstart: processInfo.lstart }) : null;
   const live = !!lv && lv.state !== 'gone';
   const why = lv && lv.state === 'unknown' ? { why: `${lv.why}${/^ps does not answer/.test(lv.why) ? psCause(process.env) : ''}` } : {};
   const again = live ? null : res();
@@ -1680,6 +1707,26 @@ function runSnapshot(runDir) {
   return live ? Object.assign({ state: 'running' }, base)
     : Object.assign({ state: 'dead', note: 'the conductor is gone without results.json: its locks stay, and a start of its tasks is refused while the reconciliation finds an open step of a live or unknown process, a launched role without a result, a verdict whose use is not proven or damage' }, base);
 }
+function coordinator(argv, writing) {
+  const { a, bad } = flagsOf(argv, { '--config': 'config', '--run': 'run', ...(writing ? { '--report': 'report' } : {}) });
+  if (bad || (writing && (!a.report || !a.run))) usage(bad || '--report requires --run');
+  const lc = loadConfig(a.config);
+  if (lc.error) usage(lc.error);
+  try {
+    const root = path.join(lc.config.sharedDir, 'runs');
+    const pending = CO.inbox(root, runSnapshot, a.run);
+    if (a.run && !/^\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(a.run)) throw Error('invalid run id');
+    if (a.report) {
+      const input = CJ.readJsonSafe(a.report);
+      if (!input) throw Error('invalid report');
+      console.log(JSON.stringify(CO.record(pending.rows.find(x => x.token === input.token), input)));
+    } else {
+      console.log(JSON.stringify(pending));
+      if (pending.errors.length) process.exitCode = 4;
+    }
+  } catch (e) { process.stderr.write('coordinator: ' + e.message + '\n'); process.exitCode = 4; }
+}
+
 function status(argv) {
   const id = argv[0];
   if (id === '--commits') return RS.statusCommits(argv);
@@ -1728,7 +1775,12 @@ module.exports = { codexPreflight, authorProblem, commitJournalProblem, heavyJou
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd === 'codex-start') process.once('exit', code => {
+    if (code) process.stderr.write('Coordinator action required: inspect startup failure before retrying.\n');
+  });
   if (cmd === 'start' || cmd === 'codex-start') start(rest, cmd === 'codex-start');
+  else if (cmd === 'status' && rest[0] === '--inbox') coordinator(rest.slice(1), false);
+  else if (cmd === 'handoff' && rest[0] === '--report') coordinator(rest, true);
   else if (cmd === 'status') status(rest);
   else if (cmd === 'publish-briefs') briefCommand(rest, true);
   else if (cmd === 'find-task') briefCommand(rest, false);
@@ -1736,7 +1788,7 @@ if (require.main === module) {
   else if (cmd === 'stop') stopCmd(rest);
   else if (cmd === 'resolve' && rest[0] === '--heavy') resolveHeavy(rest).catch((e) => { process.stderr.write(`chain-run: ${e.stack}\n`); process.exit(4); });
   else if (cmd === 'resolve') RS.main(rest);
-  else if (cmd === 'wake' && rest.length === 2 && /^\d+$/.test(rest[1])) CW.send(fs.realpathSync(rest[0]), +rest[1]).catch((e) => { process.stderr.write(`chain-run wake: ${e.message}\n`); process.exitCode = 4; });
+  else if (cmd === 'wake' && (rest.length === 2 || (rest.length === 3 && CJ.KEY_RE.test(rest[2]))) && /^\d+$/.test(rest[1])) CW.send(fs.realpathSync(rest[0]), +rest[1], rest[2]).catch((e) => { process.stderr.write(`chain-run wake: ${e.message}\n`); process.exitCode = 4; });
   else if (cmd === 'run' && rest.length === 1) conduct(path.resolve(rest[0])).catch((e) => { process.stderr.write(`chain-run: the conductor failed: ${e.stack}\n`); process.exit(4); });
   else usage(`unknown command ${JSON.stringify(cmd)}`);
 }
