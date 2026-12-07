@@ -24,7 +24,7 @@ function git(wt, ...args) {
 }
 const common = wt => fs.realpathSync(git(wt, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
 
-function project(dir, cfg) {
+function project(dir, cfg, inspect = false) {
   const parent = path.dirname(cfg.configPath);
   const base = path.basename(parent) === '.claude' ? path.dirname(parent) : process.cwd();
   const repo = fs.realpathSync(path.resolve(base, cfg.repoDir));
@@ -33,7 +33,7 @@ function project(dir, cfg) {
   // No lock is held while a role runs. A stale writer lock requires inspection.
   return (change, init = false) => {
     const lock = file + '.lock';
-    for (let i = 0; ; i++) {
+    if (!inspect) for (let i = 0; ; i++) {
       try { fs.mkdirSync(lock); break; } catch (e) {
         if (e.code !== 'EEXIST' || i >= 100) fail('cannot acquire ' + lock);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
@@ -56,10 +56,27 @@ function project(dir, cfg) {
           || (r.state === 'approved' && (!Array.isArray(r.decisions) || r.decisions.at(-1)?.run !== r.run
             || r.decisions.at(-1)?.head !== r.head)))) fail('invalid ledger or project mismatch');
       const result = change(state);
-      writeAtomic(file, state);
+      if (!inspect) writeAtomic(file, state);
       return result;
-    } finally { fs.rmdirSync(lock); }
+    } finally { if (!inspect) fs.rmdirSync(lock); }
   };
+}
+
+// Read the same atomically published ledger as admission. Never create a lock or update it from status.
+function disposition(req, key, run, root) {
+  if (!req.profile) return null;
+  try {
+    const dir = profile(true);
+    if (dir !== req.profile || fs.realpathSync(req.args.config.sharedDir) !== fs.realpathSync(root))
+      return { state: 'unknown', approvalRequired: null };
+    return project(dir, req.args.config, true)(({ tasks }) => {
+      const row = tasks.find(x => x.key === key);
+      if (!row) return { state: 'unregistered', approvalRequired: null };
+      return { state: row.state, run: row.run, head: row.head, current: row.run === run,
+        approvalRequired: row.state === 'blocked', count: row.count,
+        checkpoint: row.continuation?.at || null };
+    });
+  } catch { return { state: 'unknown', approvalRequired: null }; }
 }
 
 // Import evidence from pre-enrollment runs without trusting replacement counts from start.
@@ -132,7 +149,9 @@ function open(expected, cfg, run, owner) {
           (r.diagnoses ||= []).push({ ...d, stage: r.infrastructure.stage, successor: run });
         }
         if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
-        if (r.count >= 2 && (t.analystFirst !== true || t.resumeAt || t.useCasesFirst || t.mode === 'light' || t.noAnalysis || t.analysis))
+        const testerOnly = r.state === 'approved' && !!r.testerApproval;
+        const fresh = t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
+        if (r.count >= 2 && !fresh && !(owner && t.codexFacts && t.restartOf && r.continuation))
           fail('fresh analyst required');
         if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
         if (owner && (t.restartOf !== undefined || (r.run && r.state !== 'approved'))) {
@@ -153,17 +172,22 @@ function open(expected, cfg, run, owner) {
             fail('restart confirmation mismatch');
           (r.successors ||= []).push({ source, run });
         }
+        let testerVerified = false;
         if (owner && t.codexFacts) {
           const proof = continuation.inputs(t, ctx, cfg, git);
           const next = continuation.choose(r, t, head, proof);
           if (next) {
             Object.assign(t, next);
             ctx.continued = next.resumeAt;
+            testerVerified = next.resumeAt === 'tester';
           }
-          pending.set(key, { t, ctx, proof });
+          pending.set(key, { t, ctx, proof, count: r.count, analyzed: fresh || next?.resumeAt === 'tester' });
         }
+        if ((testerOnly || (r.count >= 2 && !fresh)) && !testerVerified)
+          fail('verified tester checkpoint required');
+        delete r.testerApproval;
         delete r.continuation;
-        Object.assign(r, { run, head, owner, state: 'active' });
+        Object.assign(r, { run, head, owner, state: 'active', testerPolicy: 1 });
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);
     },
@@ -191,9 +215,9 @@ function open(expected, cfg, run, owner) {
         delete r.infrastructure;
       }
       const source = pending.get(key);
-      if (source && result?.confirmedHead && r.count < 2) {
+      if (source && result?.confirmedHead) {
         const proof = continuation.inputs(source.t, source.ctx, cfg, git);
-        const point = continuation.capture(result, head, source.proof, proof, r.count);
+        const point = continuation.capture(result, head, source.proof, proof, r.count, source.analyzed && source.count === r.count);
         if (point) r.continuation = point;
       }
       pending.delete(key);
@@ -203,7 +227,52 @@ function open(expected, cfg, run, owner) {
   };
 }
 
-function admin([cmd, file, key, run, head, reason]) {
+// An owner may attest current evidence for a pre-checkpoint tester stop. Never infer an
+// approval from writable reports. The digest covers current inputs, reports and both counters.
+function testerPoint(r, config) {
+  const cp = require('./codex-continuation');
+  const CB = require('./chain-brief');
+  const { key, run, head, wt } = r;
+  if (r.state !== 'blocked' || r.infrastructure?.stage !== 'tester' || !CB.validId(run) ||
+      !CB.validId(key) || git(wt, 'rev-parse', 'HEAD') !== head ||
+      git(wt, 'symbolic-ref', '--short', 'HEAD') !== r.branch || common(wt) !== common(config.repoDir))
+    fail('not a blocked tester stop on the current branch');
+  const runs = fs.realpathSync(path.join(config.sharedDir, 'runs'));
+  const source = CB.evidence(runs, run, key);
+  if (!source || !CB.pointsTo(source, CB.pointer(source.brief))) fail('stale tester stop');
+  const load = name => JSON.parse(readText(path.join(source.runDir, name + '.json')));
+  const req = load('request'), result = load('results'), task = req.args.tasks.find(x => x.key === key);
+  const row = result.results.find(x => x.task === key);
+  const registration = load('tasks/' + key);
+  if (req.host !== 'codex' || req.profile !== profile(true) ||
+      result.exitCode !== 3 || result.admission?.tasks?.[key] !== 'held' || registration.state !== 'ended' ||
+      !require('util').isDeepStrictEqual(row, registration.result) || row?.stopHead !== head ||
+      row.infrastructureStage !== 'tester' || task.branch !== r.branch ||
+      fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid tester evidence');
+  const profiles = req.adapter?.hostChecks;
+  const policy = profiles ? { ...config, codexHostProfiles: profiles } : config;
+  const proof = cp.inputs(task, { wt, dir: path.dirname(source.brief) }, policy, git);
+  const point = cp.capture(row, head, proof, proof, r.count, true);
+  if (!point) fail('missing tester evidence');
+  if (r.continuation) {
+    if (!require('util').isDeepStrictEqual(r.continuation, point)) fail('tester checkpoint changed');
+  } else {
+    // 0.4.62 never wrote a checkpoint above the limit. Explicit attestation is the only migration.
+    const prior = r.decisions?.at(-1);
+    if (r.testerPolicy || req.args.tasks.length !== 1 || req.pluginVersion !== '0.4.62' || !task.analystFirst || row.analysis?.mode !== 'run' ||
+        !prior || !r.successors?.some(x => x.source === prior.run && x.run === run) ||
+        task.restartOf !== prior.run || row.counts.rejections !== (task.prior?.rejections || 0) ||
+        !require('util').isDeepStrictEqual({ ...req.args.config, pluginRoot: config.pluginRoot,
+          scriptsDir: config.scriptsDir }, JSON.parse(JSON.stringify(config)))) fail('no eligible legacy checkpoint');
+  }
+  return point;
+}
+
+function approvalDigest(r, point) {
+  return createHash('sha256').update(JSON.stringify([r.key, r.run, r.head, r.branch, r.wt, point])).digest('hex');
+}
+
+function admin([cmd, file, key, run, head, reason, digest]) {
   const { config, errors } = require('./config').load(file);
   if (!config || errors.length) fail(errors.join(', '));
   if (cmd === 'init') {
@@ -213,7 +282,14 @@ function admin([cmd, file, key, run, head, reason]) {
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
   }
-  if (!['approve', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|recover CONFIG KEY RUN HEAD REASON');
+  if (cmd === 'inspect-tester') {
+    const row = project(profile(true), config, true)(({ tasks }) => tasks.find(x => x.key === key));
+    if (!row || row.run !== run || row.head !== head) fail('no matching tester stop');
+    const point = testerPoint(row, config);
+    console.log(JSON.stringify({ ...point, digest: approvalDigest(row, point) }));
+    return;
+  }
+  if (!['approve', 'approve-tester', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|approve-tester|recover CONFIG KEY RUN HEAD REASON [DIGEST]');
   project(profile(true), config)(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
     if (cmd === 'recover') {
@@ -226,12 +302,18 @@ function admin([cmd, file, key, run, head, reason]) {
       return;
     }
     if (!r || r.state !== 'blocked' || r.run !== run || r.head !== head) fail('no matching blocked run');
+    if (cmd === 'approve-tester') {
+      const point = testerPoint(r, config);
+      if (digest !== approvalDigest(r, point)) fail('tester approval digest changed');
+      r.continuation = point;
+      r.testerApproval = point.digest;
+    }
     r.state = 'approved';
-    (r.decisions ||= []).push({ run, head, reason, at: new Date().toISOString() });
+    (r.decisions ||= []).push({ run, head, reason, ...(r.testerApproval ? { testerDigest: digest } : {}), at: new Date().toISOString() });
   });
 }
 
-module.exports = { profile, open };
+module.exports = { profile, open, disposition };
 if (require.main === module) {
   try { admin(process.argv.slice(2)); }
   catch (e) { process.stderr.write(e.message + '\n'); process.exitCode = 1; }

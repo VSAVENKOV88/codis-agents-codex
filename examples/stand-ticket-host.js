@@ -96,6 +96,13 @@ try {
   fs.writeFileSync(extra, base + '\n' + EXTRA);
   check('C24/C28', ['--test', '--test-name-pattern=HOST C24', extra], 0, s => /# pass 3\b/.test(s));
   const one = s => /# pass 1\b/.test(s);
+  if (base.includes('C23a:')) mutate('C23a', 'scripts/stand-managed.zsh',
+    [['if [[ $purpose == explicit && -s $FORCE.$OPT_MANAGED ]]; then', 'if false; then']],
+    'C23a:', s => /actual: 'holding'/.test(s) && /expected: 'revoked'/.test(s), one);
+  if (base.includes('C28b:')) mutate('C28b', 'scripts/stand.sh',
+    [['_st_reap() {', '_st_reap() {\n  _st_who || return 1']],
+    'C28b:', s => /# fail [89]\b/.test(s) && /actual: true/.test(s) && /expected: false/.test(s),
+    s => /# pass 9\b/.test(s));
   mutate('C05', 'scripts/stand.sh', [['node "$H/stand.js" freshness --gate --wt "$wt" || { rc=', 'true || { rc=']],
     'C05: changed image base', s => /actual: 'holding'/.test(s) && /expected: 'refused'/.test(s), one);
   mutate('C19', processTest, [

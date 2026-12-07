@@ -1143,6 +1143,23 @@ the absolute path of that repository in the adjacent `stand-ticket.repo` file. S
 `--codex-host-checks '{"stand-ticket":"ticket"}'`. It tests isolated Git archives with stub commands,
 including negative controls. No profile is installed automatically.
 
+### Codex tester handoff
+
+For a missing host-only mutation, the tester reports an environment stop with a first line such as
+`HOST_MUTATIONS: C23a, C28b` in the environment field. Each case in test.md names the guard, intended
+defect, expected failure and restoration. Status and the coordinator inbox expose the IDs as
+`hostMutations`. IDs are data only. The coordinator checks the scope, obtains evidence on the stopped
+commit and passes the log path and hash to the tester. The ticket example includes C23a and C28b
+when those guards are present. Installed profiles remain under owner control.
+
+In the enrolled coordinator home, status reads the project ledger without writing it. An unavailable
+ledger yields unknown, never permission to retry. Check the recorded run and SHA. A tester stop after
+a fresh analysis can retain its checkpoint even when prior review rejections have accumulated.
+A blocked task still requires explicit one-use owner approval. For tester-only approval use the
+[coordinator procedure](skills/coordinator/SKILL.md) with inspect-tester and approve-tester.
+The old 0.4.62 path requires a separate owner attestation of the current evidence. It cannot prove
+that the pre-upgrade files never changed. Full-run approval still requires a new analysis.
+
 ### Stopping a run
 
 The conductor runs detached, in a session of its own, so Ctrl+C or the hang-up of the terminal that started it never

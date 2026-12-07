@@ -154,7 +154,7 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
       testers++;
       if (hostCase) {
         prompts.push(plan.stdin);
-        if ((hostCase === 'commit' && testers === 1) || hostCase === 'loop') {
+        if ((['commit','request'].includes(hostCase) && testers === 1) || hostCase === 'loop') {
           put(wt, 'tests/extra.test.js', '// ' + testers);
           const { stdout } = await runFile(process.execPath, [path.join(ROOT, 'scripts', 'commit-req.js'), '-m', 'tester update', '--', 'tests/extra.test.js'], {
             cwd: wt, env: { ...process.env, CODIS_COMMIT_BOX: plan.commit.box, CODIS_COMMIT_ANSWERS: plan.commit.answers },
@@ -163,6 +163,8 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
         }
       }
       testerHeads.push(head);
+      if (hostCase === 'request' || hostCase === 'unsafe') return { verdict: 'environment', head, summary: 'see test.md',
+        environment: testers > 1 ? 'still missing' : 'HOST_MUTATIONS: ' + (hostCase === 'unsafe' ? '../bad, a;id' : 'A.1, B-2, A.1') };
       return { verdict: ((repeat && testers === 1) || (train && testers === 2)) ? 'red' : 'green', head, summary: 'tester result' };
     }
     if (role === 'review') {
@@ -295,6 +297,13 @@ const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ 
     refuses(() => options.profiles(state, {t:'valid'}, [{key:'t', mode:'light'}])) &&
     refuses(() => options.profiles(null, {t:'valid'}, [{key:'t'}])));
 
+  for (const hostCase of ['request','unsafe']) cases.push(async () => {
+    const x = await scenario({ hostCase, enabled: false });
+    ok('untrusted mutation ids reach the coordinator as data only: ' + hostCase,
+      x.result.infrastructureStage === 'tester' && (hostCase === 'request'
+        ? x.result.hostMutations?.join() === 'A.1,B-2' && x.prompts.at(-1).includes('A.1, B-2')
+        : !x.result.hostMutations), diagnostic(x));
+  });
   for (const hostCase of ['commit','stale','exit','changed','loop','red','green','environment']) cases.push(async () => {
     const x = await scenario({ hostCase, enabled: ['green','commit'].includes(hostCase) });
     const roles = x.trace.join(' ');

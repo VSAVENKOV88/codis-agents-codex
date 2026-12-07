@@ -18,8 +18,13 @@ function actions(dir, req, state) {
     const report = path.join(dir, 'analysis-' + token + '.json');
     const saved = readLock(report).data;
     const complete = saved?.token === token && valid(saved);
+    const ledger = task && require('./codex-review').disposition(req, task, id, path.dirname(path.dirname(dir)));
+    const ids = result?.hostMutations;
+    const mutations = Array.isArray(ids) && ids.length && ids.length <= 128 &&
+      ids.every(x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x));
     rows.push({ runId: id, task, head, token, reason, report,
-      stage: complete ? saved.route : 'analysis', approvalRequired: !!result?.decisionRequired });
+      ...(ledger ? { ledger } : {}), ...(mutations ? { hostMutations: ids } : {}),
+      stage: complete ? saved.route : 'analysis', approvalRequired: ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
   }
   const done = state.state === 'finished';
   const refused = read(path.join(dir, 'refused.json'));

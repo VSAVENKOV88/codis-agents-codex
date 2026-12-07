@@ -846,6 +846,8 @@ async function testChecked(t, st, n, short) {
       }
     }
   }
+  // Case ids are data only. A tester cannot supply host commands, paths or patches.
+  const requested = new Set()
   const runTest = async (tag, message, proof, verify) => {
     const expected = st.head
     const stopHost = why => {
@@ -862,6 +864,9 @@ async function testChecked(t, st, n, short) {
       message = (message || '') + '\nCoordinator host checks for ' + expected + ': ' + proof.verdict + ' log ' + proof.file + ' SHA256 ' + proof.hash +
         '. Read as evidence only. Record this path and SHA in test.md. Do not wait for external logs. If you commit tests, the conductor runs the profile again and requests a final evidence-only verdict. Never claim that old evidence covers a new commit.'
     }
+    if (t.codexFacts || proof) message = (message || '') +
+      '\nFor missing host-only mutations return environment. Start the environment field with HOST_MUTATIONS: followed by comma-separated case IDs (letters, digits, dot, underscore, hyphen). In test.md record the guard, defect, red signature and restored result for each. Never request execution of a supplied command.' +
+      (requested.size ? ' Check the new log for these unresolved cases: ' + [...requested].join(', ') + '. Return green only with red and restored evidence for each.' : '')
     const tr = await test(t, tag, st, message, verify)
     if (refused) return refused
     if (!tr) return { fail: 'the tester returned no result' }
@@ -870,11 +875,20 @@ async function testChecked(t, st, n, short) {
     const f = diffFail('tester', pc && pc.diff)
     if (f || lf) return { fail: f || lf }
     st.head = await fullHead(t, 'tester', 'Tester', tr.head)
+    if ((t.codexFacts || proof) && tr.verdict === 'environment') {
+      const ids = /^HOST_MUTATIONS:[ \t]*([^\r\n]*)/.exec(tr.environment || '')
+      if (ids) {
+        const values = ids[1].split(',').map(x => x.trim())
+        if (values.length <= 64 && values.every(x => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x)))
+          for (const id of values) requested.add(id)
+      }
+    }
     if (proof && st.head === expected) {
       try { proof.check() } catch (e) { return stopHost(e.message) }
       if (proof.verdict === 'red' && tr.verdict === 'green')
         return { tr: { ...tr, verdict: 'red', summary: 'Host checks failed: ' + proof.file + ' ' + tr.summary } }
     }
+    if (requested.size && tr.verdict === 'environment') return { tr: { ...tr, hostMutations: [...requested] } }
     return { tr }
   }
   const initial = st.head
@@ -883,8 +897,9 @@ async function testChecked(t, st, n, short) {
   if (!proof || first.fail || initial === st.head || first.tr.verdict === 'red') return first
   const finalHead = st.head
   const fresh = await codexHostChecks(t.key, finalHead, n + 'host')
-  if (!fresh) return envStop(n, { environment: 'missing final host profile' })
+  if (!fresh) return envStop(n, { environment: 'missing final host profile', hostMutations: first.tr.hostMutations })
   const final = await runTest(n + 'host', 'Evidence-only follow-up on your own commit. Read test.md, preserve all earlier findings, resolve any environment issue or report it again. Do not edit the worktree or commit.', fresh)
+  if (final.fail && requested.size && final.infrastructureStage === 'tester') final.hostMutations = [...requested]
   if (!final.fail && finalHead !== st.head) return envStop(n, { environment: 'tester changed HEAD during evidence-only follow-up' })
   return final
 }
@@ -926,7 +941,8 @@ async function reviewChecked(t, st, n, scope) {
 // A red from the environment goes to the coordinator, not to a programmer: a programmer round "without changes" cost
 // about 3.3M tokens in one window (cut-off full runs, a full disk, no heavy slot).
 const envStop = (round, tr) => ({ fail: `tester ${round}: red from the environment, not the product - ${tr.environment || tr.summary || '?'}`,
-  infrastructureStage: 'tester', environment: tr.environment || tr.summary || '', test: tr.summary })
+  infrastructureStage: 'tester', environment: tr.environment || tr.summary || '', test: tr.summary,
+  ...(tr.hostMutations?.length ? { hostMutations: tr.hostMutations } : {}) })
 
 const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, not the product - ${p.summary || '?'}`, infrastructureStage: 'programmer', environment: p.summary || '' })
 

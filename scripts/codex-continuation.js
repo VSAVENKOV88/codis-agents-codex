@@ -40,23 +40,31 @@ function inputs(t, ctx, cfg, git) {
   } catch { return null; }
 }
 
-function capture(result, head, before, after, count) {
+// Workflow rejections are local to an analysis. The immutable ledger counts the entire task.
+function capture(result, head, before, after, count, analyzed = false) {
+  const restricted = count >= 2;
+  if (restricted && (!analyzed || result?.infrastructureStage !== 'tester' ||
+      !after?.reports?.analyst || !Number.isSafeInteger(result.counts?.rejections) ||
+      result.counts.rejections < 0 || result.counts.rejections > count)) return null;
   const at = result?.infrastructureStage;
   if (!before || !after?.clean || before.digest !== after.digest || !stages.includes(at)
       || (result.recovery && result.recovery.state !== 'clean')
       || result.status !== 'stopped' || result.signal || result.decisionRequired || result.leftovers?.length
-      || result.confirmedHead !== head || after.head !== head || !result.counts || result.counts.rejections !== count
+      || result.confirmedHead !== head || after.head !== head || !result.counts || (!restricted && result.counts.rejections !== count)
       || (after.needsMatrix && !after.reports.analyst) || !after.reports.prog || !after.reports.test || (at === 'train' && (!after.reports.review
         || (after.security && !after.reports['review-sec']) || result.train?.verdict !== 'environment'))) return null;
-  return { at, head, digest: hash(after), counts: result.counts };
+  return { at, head, digest: hash(after), counts: result.counts, ledgerCount: count };
 }
 
 function choose(r, t, head, proof) {
   const p = r.continuation;
-  if (!p || r.state !== 'idle' || r.count >= 2 || r.run !== t.restartOf || !proof?.clean
+  const restricted = r.count >= 2;
+  const admitted = r.count < 3 ? r.state === 'idle' : r.state === 'approved' && r.testerApproval === p?.digest;
+  if (!p || !admitted || (restricted && (p.at !== 'tester' || p.ledgerCount !== r.count))
+      || r.run !== t.restartOf || !proof?.clean
       || t.resumeAt || t.head || t.priorReason || t.analystFirst || t.useCasesFirst || t.mode === 'light'
       || !stages.includes(p.at) || p.at !== r.infrastructure?.stage || p.head !== head || head !== r.head
-      || p.digest !== hash(proof) || p.counts?.rejections !== r.count) return null;
+      || p.digest !== hash(proof) || (!restricted && p.counts?.rejections !== r.count)) return null;
   return { resumeAt: p.at, head, resumeSince: head, prior: p.counts,
     codexFacts: { ...t.codexFacts, continued: true } };
 }

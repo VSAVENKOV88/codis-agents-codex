@@ -105,7 +105,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    read-only investigation available. Save the diagnosis before asking for an owner decision.
    Use the enrolled coordinator home. If enrollment is missing, stop and follow the Codex setup in the coordinator skill.
    Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
-   HEAD and review findings to the owner. Stop all retries until the owner records a decision. After approval use
+   HEAD and review findings to the owner. Stop all retries until the owner records a decision. After ordinary full-run approval use
    `analystFirst: true` in full mode, with the same key, worktree and branch.
    For mixed Codex models add `--codex-role-models '{"analyst":{"model":"gpt-6.2-astra","effort":"low"}}'`.
    Other roles inherit the usual settings. Match the owner's choices. See README, "Codex role models and host evidence".
@@ -209,6 +209,10 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
   with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.
+  On Codex check ledger.state, ledger.current and approvalRequired in status first. Unknown requires
+  verification in the enrolled home. For blocked tester stops follow the owner-only inspect-tester and
+  approve-tester procedure in the coordinator skill. Include hostMutations evidence from test.md in
+  the handoff. Use only the confirmed restart token. Never set resumeAt or head for a checkpoint.
   Codex 0.4.58+. After a tester environment stop, a missing first review verdict or a train environment
   stop, repair the cause and use the ordinary confirmed restart above. Keep the accepted inputs unchanged.
   Refer to a completed first analysis with `analysis` pointing at the task's analyst.md. Put new log paths

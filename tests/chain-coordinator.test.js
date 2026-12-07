@@ -65,6 +65,10 @@ try {
     finish([{ task: 'a', why, status: 'stopped' }, b], 3);
     assert.equal(read('status', '--inbox').rows[0].reason, why);
   }
+  finish([{ ...a, hostMutations: ['C23a', 'C28b'] }, b], 3);
+  assert.deepEqual(read('status', '--inbox').rows[0].hostMutations, ['C23a', 'C28b']);
+  finish([{ ...a, hostMutations: ['../unsafe'] }, b], 3);
+  assert.equal(read('status', runId).coordinator[0].hostMutations, undefined);
   finish([null, b], 4);
   assert.equal(read('status', '--inbox').rows[0].reason, 'missing task result');
   finish([{ task: 'a', status: 'done' }, b], 143);
