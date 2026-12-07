@@ -6,7 +6,7 @@
     {
       "name": "codis-agents",
       "source": "./",
-      "description": "Coordinator and role chain (analyst, programmer, tester, reviewer, security reviewer) as a Claude Code plugin."
+      "description": "Coordinator and role chain (analyst, programmer, tester, reviewer, security reviewer) as a Codex plugin."
     }
   ]
 }

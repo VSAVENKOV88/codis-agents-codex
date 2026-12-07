@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: For the coordinator session; a role of the chain never runs it. Act as the coordinator of the codis-agents multi-agent process - split work into tasks, write briefs, run role chains, route verdicts, merge accepted branches, and keep the owner's decisions. Use when the owner asks to coordinate, plan a multi-agent change, or run several tasks through roles. On Codex also use at the first message of a coordinator session, and when the owner asks to check or set up the Codex setup of codis-agents (its home, config.toml and the rules) - run its step "First run on Codex" before any task.
+description: For the coordinator session; a role of the chain never runs it. Act as the coordinator of the codis-agents multi-agent process - split work into tasks, write briefs, run role chains, route verdicts, merge accepted branches, and keep the owner's decisions. Use when the owner asks to coordinate, plan a multi-agent change, or run several tasks through roles. On Codex also use at the first message of a coordinator session, and when the owner asks to set up agents for a project or check the Codex setup of codis-agents (its home, config.toml and the rules) - run its step "First run on Codex" before any task.
 ---
 
 # Coordinator
@@ -115,7 +115,7 @@ The owner prepares this once; the coordinator names the steps and reads the chec
 
 Steps of the owner, in a terminal (outside the coordinator's sandbox) or in the Codex window:
 
-1. In each of the two homes the owner runs `codex login`; `codex plugin marketplace add <source>` and `codex plugin add
+1. In each of the two homes the owner runs `codex login`; `codex plugin marketplace add VSAVENKOV88/codis-agents-codex --ref main` and `codex plugin add
    codis-agents@codis-agents`; start `codex` in the home and trust the hook of `codis-agents` (a decision of the owner):
    at the first start after an install Codex asks itself ("Trust all and continue"), and `/hooks` shows it later; then
    `node <plugin>/scripts/codex-hooks-check.js --codex-home <home> --cwd <project>` exits 0.
@@ -200,6 +200,13 @@ At the start of every coordinator session on Codex, before any task, check the h
 above, so that the owner does not assemble these files by hand: at the first message of the session, when the owner
 asks to check the Codex setup, and before the first `chain-run.js codex-start` of the session (skill
 `codis-agents:role-chain`). The checks only read and run in the sandbox.
+
+When asked to set up agents for a project, guide the owner in their language. For fresh profiles offer the
+README installer on `main`. For existing profiles keep their files, identify the installed marketplace ref
+in both homes and flag any other ref before suggesting updates. Never switch an existing source automatically.
+If the project has no configuration, guide the owner through README "Configure a project" before step 3.
+After the checks, show the owner the enrollment command from README for the coordinator home. Leave hook trust
+and enrollment to the owner. Report pending steps until both profiles, rules and enrollment have been verified.
 
 1. **The home.** `printenv CODEX_HOME`. When `$CODEX_HOME` is empty or not set, or names the personal `~/.codex`, refuse
    to go on and say why: it is not a coordinator home, since `sandbox_mode` and `approval_policy` of a home apply to

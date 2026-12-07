@@ -1,18 +1,17 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.54-informational" alt="Version 0.4.54"></a>
-  <a href="https://claude.com/claude-code"><img src="https://img.shields.io/badge/Claude%20Code-plugin-D97757" alt="Claude Code plugin"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.55-informational" alt="Version 0.4.55"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
-# Agents work. The graph checks. You decide.
+# [Codis Agents for Codex — installation and setup](#codex-cli)
 
-**codis-agents** turns [Claude Code](https://claude.com/claude-code) from one assistant into a small delivery team. You say what you want; your main Claude session becomes the coordinator, writes it down as a task, and hands it to a chain of role agents - an analyst, a programmer, a tester and a reviewer - each of whom tries to prove the one before wrong. You are asked only what really needs you, and you get evidence instead of promises.
+**codis-agents** turns Codex into a small delivery team. You say what you want. Your main Codex session becomes the coordinator, writes it down as a task, and hands it to a chain of role agents - an analyst, a programmer, a tester and a reviewer - each of whom tries to prove the one before wrong. You are asked only what really needs you, and you get evidence instead of promises.
 
-**Install in a minute** (Claude Code), then restart the session and follow the [Quick start](#quick-start):
+**Fresh Codex profiles** · [Requirements and first run](#codex-cli) · [Claude Code edition](https://github.com/VSAVENKOV88/codis-agents)
 ```sh
-claude plugin marketplace add VSAVENKOV88/codis-agents
-claude plugin install codis-agents@codis-agents
+git clone https://github.com/VSAVENKOV88/codis-agents-codex.git
+node codis-agents-codex/scripts/codex-setup.js --install
 ```
 
 ## Everyone knows who goes next
@@ -246,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      51 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      52 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        212 test files of the plugin itself (npm test)
+└── tests/        213 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -508,6 +507,21 @@ the manifests.
 
 ### Codex CLI
 
+**Codex CLI** · The stable Codex branch is `main`. For a fresh installation on macOS or Linux with
+Git, Node.js 18+ and Codex CLI 0.166.0 or 0.167.0, run these commands from a folder for downloads.
+
+```sh
+git clone --single-branch --branch main https://github.com/VSAVENKOV88/codis-agents-codex.git codis-agents-codex
+node codis-agents-codex/scripts/codex-setup.js --install
+```
+
+Omit `--install` to preview. The installer creates two dedicated profiles and stops if either is in use.
+Follow the printed sign-in and hook prompts from your project folder. Ask the coordinator to **set up agents
+for my project**. Review its proposed settings and enroll the project before starting chains.
+For existing profiles or an interrupted installation, follow [First steps on Codex](#first-steps-on-codex-a-newcomer)
+only for the missing steps. Claude Code releases remain in [codis-agents](https://github.com/VSAVENKOV88/codis-agents).
+
+
 Codex CLI (checked with 0.166.0 and 0.167.0) installs the same repository as it is: its marketplace and plugin come from
 `.claude-plugin/`, and it runs the same session hook from `hooks/hooks.json`. There is no second manifest for Codex
 (`.codex-plugin/`, a root `plugin.json`, `.agents/plugins/marketplace.json` or `api_marketplace.json` would override
@@ -517,7 +531,7 @@ named explicitly ([First steps on Codex](#first-steps-on-codex-a-newcomer) names
 
 ```sh
 export CODEX_HOME=/path/to/codex-home
-codex plugin marketplace add /path/to/codis-agents          # or a git source: <owner>/codis-agents, a URL with --ref <branch>
+codex plugin marketplace add VSAVENKOV88/codis-agents-codex --ref main
 codex plugin add codis-agents@codis-agents
 ```
 
@@ -574,7 +588,7 @@ You need Codex CLI with an account to log in, git, Node.js 18+ and a project wit
    export CODEX_HOME=~/.codex-codis-coord        # then again with ~/.codex-codis
    mkdir -p "$CODEX_HOME"
    codex login
-   codex plugin marketplace add VSAVENKOV88/codis-agents
+   codex plugin marketplace add VSAVENKOV88/codis-agents-codex --ref main
    codex plugin add codis-agents@codis-agents    # its line "Installed plugin root" is <plugin> below
    ```
 
