@@ -99,6 +99,8 @@ for (const reverse of [false, true]) {
     const savedBeta = read(missingFile);
     fs.unlinkSync(missingFile);
     assert.equal(command('find-task', 'beta').status, 4);
+    assert.equal(result(command('find-task', 'alpha')).runId, original.runId);
+    assert.equal(command('handoff', original.runId).status, 4);
     assert.throws(() => predecessors(runs, 'later', 'beta'), /missing registration/);
     const requestFile = path.join(original.runDir, 'request.json');
     const oldBytes = read(requestFile);

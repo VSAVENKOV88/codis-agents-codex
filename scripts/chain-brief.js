@@ -66,7 +66,7 @@ function requestAddress(runs, runId, key) {
 }
 
 // The same admission decision governs lookup, publication and both reads around a claim.
-function admission(dir, runId, req, done) {
+function admission(dir, runId, req, done, selected) {
   const map = done.admission;
   if (map !== undefined) {
     const keys = req.args.tasks.map(t => t.key);
@@ -74,7 +74,9 @@ function admission(dir, runId, req, done) {
         || (req.admissionVersion !== undefined && req.admissionVersion !== 1)
         || map?.version !== 1 || !map.tasks || typeof map.tasks !== 'object' || Array.isArray(map.tasks) || Object.keys(map.tasks).length !== keys.length
         || done.results.length !== keys.length) throw new Error('invalid task admission');
+    // A lookup by key verifies only that task. Whole-run handoff verifies every member.
     for (const key of keys) {
+      if (selected !== undefined && key !== selected) continue;
       const rows = done.results.filter(r => r?.task === key);
       const state = map.tasks[key];
       if (rows.length !== 1 || !['held', 'refused'].includes(state)
@@ -106,7 +108,7 @@ function evidence(runs, runId, key) {
     return null;
   }
   const done = jsonIfPresent(path.join(dir, 'results.json'));
-  const map = done && req && admission(dir, runId, req, done);
+  const map = done && req && admission(dir, runId, req, done, key);
   if (map?.tasks[key] === 'refused') return null;
   const address = requestAddress(runs, runId, key);
   if (held) return address;
