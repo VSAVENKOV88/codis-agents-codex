@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.66 - 2026-12-08
+
+- Make the Codex analysis checker an adviser. The coordinator records decisions
+  for significant findings in Closure without requesting another checker verdict.
+- Verify the original reports and coordinator decisions across earlier revisions
+  of a blocked task. Keep the one-use owner approval and rejection counters.
+
 ## 0.4.65 - 2026-12-07
 
 - Prepare and check task analyses before implementation. Make rolling wave limits,
