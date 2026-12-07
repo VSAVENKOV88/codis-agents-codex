@@ -26,6 +26,24 @@ and the acceptance evidence. Follow "Check the analysis" below. Record the verdi
 report digest. Resolve material gaps before starting the chain. Repeat for changed scope or diagnosis.
 A verified continuation with no new implementation preserves its existing analysis.
 
+### Codex rolling waves (product and plugin)
+
+At session entry, after every delivery and before filling a free place, apply "Waves" in
+rules/multi-agent.md. Reconcile the board with the inbox and live runs across projects. Count
+tasks, including parallel tasks inside one run. Keep at most three product chains, at most two
+product Docker acceptances, and separately at most one process-plugin chain. Machine slot and
+project limits still apply. Never overlap dependencies, consecutive parts or shared edits.
+Prepare the next independent brief, use cases, mechanism and analysis check while the wave runs.
+On each finish or stop, route the result and update the board first. Fill a free place immediately
+with the next prepared and authorized independent task. Never start a dependent task on a stopped
+predecessor. Never interpret capacity as permission to retry, merge, deploy or change Docker.
+
+Record present or away on the board. Follow the owner's words. After about two hours of silence use
+away mode. Present: batch questions with recommendations as they arise. Away: continue answered
+work and collect open decisions in one digest with alternatives, candidate decisions and backlog
+tails. Interrupt only for irreversible actions or risk to data or security. On return or when all
+work is finished or waiting, deliver the digest. Reconcile approvals and remove answered questions.
+
 ### On Codex: every stop belongs to the coordinator
 
 At session entry, after an interruption and before starting another chain, run
@@ -221,7 +239,23 @@ node <plugin>/scripts/codex-review.js init <config>
 ```
 
 The second review rejection sends the task to analysis. The third stops it. Inspect the review and the worktree
-before authorizing a single full run starting with a new analysis. Use the stopped run id and exact commit.
+before authorizing a single full run. Prefer a checked external analysis. Use the stopped run id and exact commit.
+The following owner-only route applies to a blocked review with no continuation. Write a fresh
+analysis-<run-id>.md beside BRIEF.md starting with the single line
+`Codex-return: <key> <run-id> <full-head> <sha256-of-exact-BRIEF.md>`. Freeze the brief first.
+Check that version and append the result using the analysis checker below. Require exactly one
+successful check for that version, ready with zero gaps, and close prior findings. Preserve all
+previous reports. For a new check after changes use a new version of the text.
+The owner verifies the source, task, inputs, check and digest before approving it once.
+
+```sh
+node <plugin>/scripts/codex-review.js inspect-analysis <config> <key> <run-id> <head>
+node <plugin>/scripts/codex-review.js approve-analysis <config> <key> <run-id> <head> "<reason>" <digest>
+```
+
+Pass the approved analysis path as analysis, preserve prior counts and use the confirmed restart.
+Preconditions lead directly to the programmer. Never substitute a generic approval. The older
+explicit full reanalysis route uses analystFirst and requires its own owner decision:
 
 ```sh
 node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<reason>"

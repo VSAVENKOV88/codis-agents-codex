@@ -73,6 +73,15 @@ async function run(script, task, cfg = CFG, withExec = true, verify) {
   x = await run({ pre: [PRE], diff: [{ ok: false, offending: ['src/a.js'] }, { ok: false, offending: ['src/a.js'] }] }, Object.assign({}, T, { resumeAt: 'train', head: HB, resumeSince: HB, base: 'arc' }), ONE);
   ok('Z5: a red reviewer post-check at the train entry -> stopped, no ride', x.r.status === 'stopped' && !/train-1/.test(x.trace), x.trace);
 
+  {
+    const checked = { ...T, analysis: '/d/analysis-source.md', codexFacts: { name: 'w', checkedAnalysis: true, untracked: [] } };
+    delete checked.noAnalysis;
+    const plan = { pre: [PRE], prog: [{ ...PROG, status: 'blocked', questions: ['end fixture'] }] };
+    const admitted = await run(plan, checked, CFG, true, key => key === 'x');
+    ok('Checked return goes from preconditions to programmer', admitted.trace.startsWith('pre>prog') && !admitted.trace.includes('analyst'), admitted.trace);
+    const changed = await run(plan, checked, CFG, true, () => false);
+    ok('Changed report stops before programmer', changed.trace === 'pre' && changed.r.why.includes('analysis changed'), changed.trace);
+  }
   for (const at of ['tester', 'review', 'train']) {
     const task = { ...T, base: 'arc', resumeAt: at, head: HB, resumeSince: HB, codexFacts: { name: 'w', continued: true } };
     const script = { pre: [PRE], test: [{ verdict: 'green', head: HB, summary: '' }], review: [{ verdict: 'done', docsOnly: false, summary: '' }] };

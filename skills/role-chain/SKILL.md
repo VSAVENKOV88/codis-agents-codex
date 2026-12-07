@@ -27,8 +27,9 @@ example is `${CLAUDE_PLUGIN_ROOT}/examples/codis-agents.example.json` and the sc
 For new work or a changed diagnosis require the completed brief, separate Astra low analysis and
 coordinator verification from the coordinator skill before launching implementation. Check the
 task, HEAD and report digest. Pass the checked report as analysis so preconditions lead directly
-to programming. When the ledger requires analystFirst, keep that mandatory pass and supply the
-checked report in spec. Never use noAnalysis for new Codex work. Preserve approvals and counters.
+to programming. For a blocked review use the owner-approved inspect-analysis and approve-analysis
+route in the coordinator skill. Preserve the exact approved analysis path and prior counts.
+If a different restriction still requires analystFirst, stop and resolve it with the coordinator. Never use noAnalysis for new Codex work. Preserve approvals and counters.
 
 ## 2. Collect the tasks
 

@@ -1163,6 +1163,9 @@ async function chain(t0) {
   const pc = await pre(t, env)
   if (!pc) return withAn(stop(t, 'the precondition check returned no result'))
   if (!pc.ok || pc.blockingQuestions.length) return withAn(stop(t, 'preconditions', { problems: pc.problems, questions: pc.blockingQuestions }))
+  if (t.codexFacts?.checkedAnalysis && (t.an.mode !== 'reused' ||
+      typeof verifyContinuation !== 'function' || !verifyContinuation(t.key)))
+    return withAn(stop(t, 'checked analysis changed before implementation'))
   const r = await work(t, st)
   const lf = leftFail(st, 'end', await leftCheck(t, 'end'))
   if (!lf && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)

@@ -206,6 +206,13 @@ Larger changes run as a chain of agents, each in its own role:
 
 ## Waves: a rolling wave, two modes of the owner
 
+- **Codex coordinator override for implementation.** Apply this section to product and plugin work.
+  Before a new task or a changed diagnosis, prepare the brief, run a separate Astra low analyst,
+  verify the analysis and close significant findings. Use analysis for the implementation chain.
+  Its preconditions lead to the programmer. The generic noAnalysis shortcut does not apply here.
+  For blocked reviews follow the owner-only checked return in the coordinator skill. Keep the
+  rejection ledger, approved checkpoints and the limits below. Never silently repeat analysis.
+
 - **A rolling wave: at most three product chains at once, and a freed place is taken at once.** At most three
   product chains run at once, and at most two of them with acceptance in their own Docker stack. When a chain ends
   (done, stopped for the owner or the coordinator), the next prepared task takes its place at once: the wave no longer

@@ -269,3 +269,66 @@ assert.equal(nativeTask.prior.rejections, 2);
 assert.equal(inbox().ledger.count, 4);
 assert.equal(inbox().ledger.checkpoint, null);
 nativeResume.finish(inputs.key, { status: 'done' }, sha);
+
+// A checked return is specific to a blocked task and its original report.
+const AC = require('../scripts/analysis-check');
+const digestOf = s => require('crypto').createHash('sha256').update(s).digest('hex');
+const stoppedReview = { ...halt, decisionRequired: true };
+delete stoppedReview.infrastructureStage;
+save('results', { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [stoppedReview] });
+save('tasks/' + inputs.key, { state: 'ended', result: stoppedReview });
+const blockedState = JSON.parse(fs.readFileSync(ledger));
+const blockedRow = blockedState.tasks.find(x => x.key === inputs.key);
+Object.assign(blockedRow, { state: 'blocked', run, head: sha, count: 5 });
+const resetLedger = () => fs.writeFileSync(ledger, JSON.stringify(blockedState));
+resetLedger();
+const baseBrief = fs.readFileSync(path.join(taskDir, 'BRIEF.md'), 'utf8');
+const doc = path.join(taskDir, 'analysis-' + run + '.md');
+const body = 'Codex-return: ' + [inputs.key, run, sha, digestOf(baseBrief)].join(' ') + '\ncase matrix';
+fs.writeFileSync(doc, body);
+const checkedTask = () => ({ ...reused, codexFacts: {}, wt: ticketTree, analysis: doc, prior: stoppedReview.counts, restartOf: run, restartToken: proof });
+const checkGate = policy.open(dir, config, 'checked-successor', owner);
+const allow = () => adminTest('inspect-analysis');
+assert.notEqual(allow().status, 0);
+const prep = AC.main(['prepare','--shared',config.sharedDir,'--analysis',doc,'--worktree',ticketTree,'--task',inputs.key,'--model','test']);
+assert.equal(prep.code, 0, JSON.stringify(prep));
+const checkRoot = path.join(prep.out.dir, 'runs');
+const ans = { analysisSha256: digestOf(body), tasks: [inputs.key], verdict: 'ready', significantGaps: 0,
+  report: '# Analysis check\nTasks: ' + inputs.key + '\nVerdict: ready\nSignificant gaps: 0\n\n## Closure\n' };
+const checkFile = path.join(checkRoot, '1.json');
+fs.writeFileSync(checkFile, JSON.stringify(ans));
+fs.writeFileSync(path.join(checkRoot, '1.running'), JSON.stringify({ pid: process.pid }));
+fs.writeFileSync(path.join(checkRoot, '1.exit'), '0\n');
+assert.notEqual(allow().status, 0);
+const collected = AC.main(['collect','--shared',config.sharedDir,'--analysis',doc,'--run','1','--append']);
+assert.equal(collected.code, 0, JSON.stringify(collected));
+const inspected = allow();
+assert.equal(inspected.status, 0, inspected.stderr);
+const acceptedHash = JSON.parse(inspected.stdout).digest;
+assert.notEqual(adminTest('approve-analysis', 'bad').status, 0);
+assert.equal(adminTest('approve').status, 0);
+assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha), /fresh analyst/);
+resetLedger();
+assert.equal(adminTest('approve-analysis', acceptedHash).status, 0);
+assert.notEqual(adminTest('approve-analysis', acceptedHash).status, 0);
+for (const patch of [{ analysis: doc + '.old' }, { prior: {} }, { analystFirst: true }, { mode: 'light' },
+    { resumeAt: 'tester' }, { restartOf: 'other' }, { restartToken: '0'.repeat(32) }, { security: true }])
+  assert.throws(() => checkGate.begin({ ...checkedTask(), ...patch }, { ...target }, sha));
+for (const [f, content] of [[doc, body + '!'], [checkFile, JSON.stringify({ ...ans, verdict: 'changes-needed', significantGaps: 1 })],
+    [path.join(taskDir, 'BRIEF.md'), baseBrief + 'changed'], [path.join(checkRoot, '1.exit'), '1']]) {
+  const saved = fs.readFileSync(f);
+  fs.writeFileSync(f, content);
+  assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha));
+  fs.writeFileSync(f, saved);
+}
+const admitted = checkedTask();
+checkGate.begin(admitted, { ...target }, sha);
+assert.equal(admitted.codexFacts.checkedAnalysis, true);
+assert.equal(admitted.resumeAt, undefined);
+assert.equal(checkGate.verify(inputs.key), true);
+fs.appendFileSync(doc, 'changed');
+assert.equal(checkGate.verify(inputs.key), false);
+fs.writeFileSync(doc, body);
+assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha), /unsettled/);
+assert.equal(inbox().ledger.count, 5);
+checkGate.finish(inputs.key, { status: 'done' }, sha);

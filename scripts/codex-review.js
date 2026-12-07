@@ -150,7 +150,13 @@ function open(expected, cfg, run, owner) {
         }
         if (r.state === 'approved' && r.head !== head) fail('decision HEAD changed');
         const testerOnly = r.state === 'approved' && !!r.testerApproval;
-        const fresh = t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
+        const checked = r.state === 'approved' && r.decisions.at(-1).analysisDigest;
+        if (checked) {
+          if (!owner || !t.codexFacts || testerOnly || r.continuation ||
+              checked !== approvalDigest(r, analysisPoint(r, cfg, t))) fail('checked analysis changed');
+          t.codexFacts.checkedAnalysis = true;
+        }
+        const fresh = !!checked || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
         if (r.count >= 2 && !fresh && !(owner && t.codexFacts && t.restartOf && r.continuation))
           fail('fresh analyst required');
         if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
@@ -175,6 +181,7 @@ function open(expected, cfg, run, owner) {
         let testerVerified = false;
         if (owner && t.codexFacts) {
           const proof = continuation.inputs(t, ctx, cfg, git);
+          if (checked && (!proof?.clean || proof.head !== head)) fail('invalid checked analysis inputs');
           const next = continuation.choose(r, t, head, proof);
           if (next) {
             Object.assign(t, next);
@@ -193,7 +200,7 @@ function open(expected, cfg, run, owner) {
     },
     verify(key) {
       const source = pending.get(key);
-      if (!source?.ctx.continued) return false;
+      if (!source?.ctx.continued && !source?.t.codexFacts?.checkedAnalysis) return false;
       const current = continuation.inputs(source.t, source.ctx, cfg, git);
       return !!current && JSON.stringify(current) === JSON.stringify(source.proof);
     },
@@ -268,6 +275,63 @@ function testerPoint(r, config) {
   return point;
 }
 
+// The owner attests a single, independently checked return. No task flag grants this permission.
+function analysisPoint(r, config, candidate) {
+  const CB = require('./chain-brief');
+  const AC = require('./analysis-check');
+  const { key, run, head, wt } = r;
+  const hash = raw => createHash('sha256').update(raw).digest('hex');
+  const same = require('util').isDeepStrictEqual;
+  const json = file => JSON.parse(readText(file));
+  if (!CB.validId(key) || !CB.validId(run) || r.count < 3 || r.testerApproval ||
+      git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== r.branch ||
+      common(wt) !== common(config.repoDir) || git(wt, 'status', '--porcelain', '--untracked-files=all'))
+    fail('invalid analysis worktree');
+  const src = CB.evidence(fs.realpathSync(path.join(config.sharedDir, 'runs')), run, key);
+  if (!src || !CB.pointsTo(src, CB.pointer(src.brief))) fail('stale analysis source');
+  const req = json(path.join(src.runDir, 'request.json'));
+  const done = json(path.join(src.runDir, 'results.json'));
+  const row = done.results.find(x => x.task === key);
+  const task = req.args.tasks.find(x => x.key === key);
+  const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
+  if (req.host !== 'codex' || req.profile !== profile(true) || done.exitCode !== 3 ||
+      done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
+      !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== head ||
+      !row.decisionRequired || !row.counts || task.branch !== r.branch ||
+      fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
+  const analysis = path.join(path.dirname(src.brief), 'analysis-' + run + '.md');
+  const text = readText(analysis), sha = hash(text), brief = hash(readText(src.brief));
+  if (!text.startsWith('Codex-return: ' + [key, run, head, brief].join(' ') + '\n') ||
+      !text.slice(text.indexOf('\n')).trim()) fail('analysis source changed');
+  const dir = path.join(config.sharedDir, 'analysis-checks', sha);
+  const runs = path.join(dir, 'runs'), answers = path.join(runs, '1.answers');
+  const exact = (folder, files) => fs.lstatSync(folder).isDirectory() && same(fs.readdirSync(folder).sort(), files.sort());
+  if (!fs.lstatSync(dir).isDirectory() || readText(path.join(dir, 'analysis-' + sha + '.md')) !== text ||
+      !exact(runs, ['1.prepared', '1.running', '1.exit', '1.json', '1.answers']) ||
+      !exact(answers, ['1.json', '1.appended'])) fail('ambiguous analysis check');
+  const prepared = json(path.join(runs, '1.prepared'));
+  const running = json(path.join(runs, '1.running'));
+  const raw = readText(path.join(runs, '1.json')), answer = JSON.parse(raw);
+  const saved = json(path.join(answers, '1.json')), mark = json(path.join(answers, '1.appended'));
+  const report = readText(analysis.slice(0, -3) + '.check.md');
+  const sections = AC.reportRuns(report);
+  if (prepared.analysis !== analysis || prepared.run !== 1 || !same(prepared.tasks, [key]) ||
+      !prepared.argv.includes('-C') || prepared.argv[prepared.argv.indexOf('-C') + 1] !== wt ||
+      !Number.isInteger(running.pid) || readText(path.join(runs, '1.exit')).trim() !== '0' ||
+      AC.invalid(answer, sha) || !same(answer.tasks, [key]) || answer.verdict !== 'ready' ||
+      !same(saved.answer, answer) || saved.sha256 !== hash(raw) || mark.sha256 !== saved.sha256 ||
+      mark.reportRun !== 1 || sections.length !== 1 || sections[0].textSha256 !== mark.textSha256 ||
+      mark.textSha256 !== AC.runTextSha(AC.withHeader(answer.report, sha))) fail('analysis check is not ready');
+  const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
+  if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
+      candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||
+      candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
+      fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
+  const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
+  return { analysis, sha, brief, count: r.count, counts: row.counts, check: hash(raw),
+    evidence: hash(JSON.stringify([prepared, running, saved, mark, report, fields.map(k => task[k]), files.map(readText)])) };
+}
+
 function approvalDigest(r, point) {
   return createHash('sha256').update(JSON.stringify([r.key, r.run, r.head, r.branch, r.wt, point])).digest('hex');
 }
@@ -282,6 +346,13 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
   }
+  if (cmd === 'inspect-analysis') {
+    const row = project(profile(true), config, true)(({ tasks }) => tasks.find(x => x.key === key));
+    if (!row || row.state !== 'blocked' || row.run !== run || row.head !== head) fail('no matching blocked run');
+    const point = analysisPoint(row, config);
+    console.log(JSON.stringify({ ...point, digest: approvalDigest(row, point) }));
+    return;
+  }
   if (cmd === 'inspect-tester') {
     const row = project(profile(true), config, true)(({ tasks }) => tasks.find(x => x.key === key));
     if (!row || row.run !== run || row.head !== head) fail('no matching tester stop');
@@ -289,7 +360,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     console.log(JSON.stringify({ ...point, digest: approvalDigest(row, point) }));
     return;
   }
-  if (!['approve', 'approve-tester', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|approve-tester|recover CONFIG KEY RUN HEAD REASON [DIGEST]');
+  if (!['approve', 'approve-analysis', 'approve-tester', 'recover'].includes(cmd) || !reason || !reason.trim()) fail('expected approve|approve-analysis|approve-tester|recover CONFIG KEY RUN HEAD REASON [DIGEST]');
   project(profile(true), config)(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
     if (cmd === 'recover') {
@@ -302,6 +373,9 @@ function admin([cmd, file, key, run, head, reason, digest]) {
       return;
     }
     if (!r || r.state !== 'blocked' || r.run !== run || r.head !== head) fail('no matching blocked run');
+    if (cmd === 'approve-analysis') {
+      if (r.continuation || digest !== approvalDigest(r, analysisPoint(r, config))) fail('analysis approval digest changed');
+    }
     if (cmd === 'approve-tester') {
       const point = testerPoint(r, config);
       if (digest !== approvalDigest(r, point)) fail('tester approval digest changed');
@@ -309,7 +383,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
       r.testerApproval = point.digest;
     }
     r.state = 'approved';
-    (r.decisions ||= []).push({ run, head, reason, ...(r.testerApproval ? { testerDigest: digest } : {}), at: new Date().toISOString() });
+    (r.decisions ||= []).push({ run, head, reason, ...(cmd === 'approve-analysis' ? { analysisDigest: digest } : {}), ...(r.testerApproval ? { testerDigest: digest } : {}), at: new Date().toISOString() });
   });
 }
 

@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.65 - 2026-12-07
+
+- Prepare and check task analyses before implementation. Make rolling wave limits,
+  dependencies, owner availability and board updates explicit for Codex coordinators.
+- Add a one-use owner approval bound to a checked analysis of a blocked review.
+  Recheck the inputs after preconditions and keep the lifetime rejection count.
+
 ## 0.4.64 - 2026-12-07
 
 - Let the subscribed Codex chat watch an active run and surface stops while peers continue.
