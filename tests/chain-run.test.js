@@ -139,11 +139,14 @@ function cleanup() {
       }
       ok('Codex review: repeated init cannot reset the ledger', admin('init', CFG).status !== 0);
       ok('Codex review: wrong HEAD cannot authorize a run', admin('approve', CFG, t.key, first.j.runId, 'wrong', 'test').status !== 0);
+      const authorized = { ...next, analystFirst: true };
+      delete authorized.noAnalysis;
+      const premature = invoke(authorized, fresh);
+      ok('Codex review: even a fresh full analysis needs the decision', premature.j.tasks.limit !== 'held'
+        && /owner decision/.test(premature.r.why) && !starts(fresh).length, JSON.stringify(premature.r));
       const allow = (id) => admin('approve', CFG, t.key, id, SHA0, 'new analysis');
       ok('Codex review: owner decision checks the exact run', allow('wrong').status !== 0 && allow(first.j.runId).status === 0);
       ok('Codex review: approval requires a fresh analysis', invoke(next, fresh).j.tasks.limit !== 'held' && !starts(fresh).length);
-      const authorized = { ...next, analystFirst: true };
-      delete authorized.noAnalysis;
       ok('Codex review: light cannot spend an approval', invoke({ ...authorized, mode: 'light' }, fresh).j.tasks.limit !== 'held');
       const last = invoke(authorized, fresh);
       ok('Codex review: a single approved run and no replay', last.r.status === 'done'

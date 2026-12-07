@@ -15,7 +15,7 @@ fs.writeFileSync(path.join(old, 'old.json'), JSON.stringify({ result: { counts: 
 const gate = policy.open(dir, config, 'one');
 const next = policy.open(dir, config, 'two');
 assert.throws(() => gate.begin(task, { wt }, head), /legacy run old-run/);
-assert.throws(() => next.begin(task, { wt }, head), /owner decision/);
+assert.throws(() => next.begin({ ...task, analystFirst: true }, { wt }, head), /owner decision/);
 const other = path.join(config.worktreeRoot, 'other');
 fs.mkdirSync(other);
 const t = { key: 'new', branch: 'new' };
