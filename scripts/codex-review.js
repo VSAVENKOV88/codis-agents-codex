@@ -297,7 +297,6 @@ function analysisPoint(r, config, candidate, head = r.head) {
   const row = done.results.find(x => x.task === key);
   const task = req.args.tasks.find(x => x.key === key);
   const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
-  // Старые запуски не ставили decisionRequired при повторном mechanism.
   const legacyMechanism = row?.decisionRequired === undefined && row?.counts?.mechanism === true &&
     typeof row.mechanism === 'string' && row.mechanism.trim() && !row.infrastructureStage && !row.signal &&
     !row.leftovers?.length && !r.continuation && row.why === row.fail && typeof row.why === 'string' &&
