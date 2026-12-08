@@ -365,7 +365,8 @@ test('D09/12/14 and G1–G2 verify the configured project receipt independently 
   assert.equal(failed.commit, undefined);
   assert.equal(failed.address, undefined);
   for (const [commandRc, close] of [[11, false], [0, true], [0, false], [11, true]]) {
-    const call = commandRc === 11 && !close ? owner : await f.service('owner-' + commandRc + '-' + close);
+    const callId = commandRc === 11 && !close ? 'owner' : 'owner-' + commandRc + '-' + close;
+    const call = callId === 'owner' ? owner : await f.service(callId);
     const token = call === owner ? generation : await call.take();
     if (call !== owner) {
       put(f.field('mode'), 'broken');
@@ -378,8 +379,30 @@ test('D09/12/14 and G1–G2 verify the configured project receipt independently 
     assert.equal(result.cleanup, 1);
     assert.equal(result.operationRc, commandRc);
     assert.equal(result.clean, false);
+    assert.equal(result.phase, 'released');
+    const holder = f.commands.find(command => command.args[2] === 'take' && command.callId === callId);
+    await holder.child.closed;
+    assert.equal(ps(holder.pid), '');
     fs.unlinkSync(f.field('fail-reset'));
   }
+});
+
+test('D14 the receipt directory must remain the one bound at service startup', { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const owner = await f.service();
+  const generation = await owner.take();
+  const directory = path.dirname(f.trusted.receipt);
+  fs.renameSync(directory, f.field('original-project'));
+  fs.mkdirSync(directory);
+
+  const result = await owner.cli('deploy', 'replaced-directory', generation);
+  assert.equal(f.effects().length, 1);
+  assert.equal(JSON.parse(read(f.trusted.receipt)).commit, f.headSha);
+  assert.equal(result.rc, 75);
+  assert.equal(result.cleanup, 'unconfirmed');
+  assert.equal(result.operationRc, 0);
+  assert.equal(result.commit, undefined);
+  assert.equal(result.address, undefined);
 });
 
 test('D04/05/14 reject a changed HEAD or stale, unknown, down or unchecked images before any effect', { timeout: 20_000 }, async t => {
@@ -453,6 +476,36 @@ test('D06/07/13/15 a pending ID executes once while the pinned copy survives sou
   assert.deepEqual({ ...first, delivery: result.delivery }, result);
   assert.equal(f.effects().length, 1);
   assert.equal(exists(wt), false);
+});
+
+test('D07/G3 the real channel stays responsive during admission in either direction', { timeout: 20_000 }, async t => {
+  const f = fixture(t);
+  const owner = await f.service();
+  const generation = await owner.take();
+  const gate = f.field('gate---is-inside-work-tree');
+  const pidFile = f.field('git-pid');
+
+  for (const [first, second] of [['reset', 'deploy'], ['deploy', 'reset']]) {
+    put(gate);
+    const pending = owner.send(first, 'first-' + first, generation);
+    const gitPid = await until(() => exists(pidFile) && Number(read(pidFile)));
+    assert.ok(ps(gitPid));
+    try {
+      for (const op of [second, 'release']) {
+        const reply = await owner.send(op, 'busy-' + first + '-' + op, generation, {}, { timeout: 500 });
+        assert.equal(reply.rc, 75, first + ' blocks ' + op);
+        assert.equal(reply.phase, undefined, first + ' returns busy before a client timeout');
+      }
+      assert.equal((await owner.send('status', 'during-' + first)).phase, 'holding');
+      assert.deepEqual(f.effects(), []);
+      assert.equal(Number(read(pidFile)), gitPid);
+    } finally {
+      fs.rmSync(gate, { force: true });
+    }
+    assert.equal((await pending).rc, 0);
+    fs.unlinkSync(pidFile);
+  }
+  assert.equal(f.effects().length, 1);
 });
 
 test('D03/04 recheck the original owner and HEAD when medium becomes available', { timeout: 22_000 }, async t => {
