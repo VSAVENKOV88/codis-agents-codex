@@ -37,6 +37,7 @@ function createLaunches({
   return {
     spawn(file, args, options, operation) {
       if (stopped) throw new Error('Stand channel stopped');
+      if (file !== process.execPath && file !== '/bin/zsh') throw new Error('Invalid stand process');
       const child = start(file, args, { ...options, detached: true });
       child.on('error', () => {});
       for (const stream of child.stdio) stream?.on('error', () => {});

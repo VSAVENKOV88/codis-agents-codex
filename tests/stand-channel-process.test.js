@@ -13,16 +13,30 @@ const { createLaunches } = require('../scripts/stand-channel-service');
 const { publish, readAnswer } = require('../scripts/stand-channel-req');
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
-const exists = pid => {
-  if (process.env.CODIS_TEST_REAL_PS !== '1') {
-    try { process.kill(pid, 0); return true; } catch (error) {
-      if (error.code === 'ESRCH') return false;
-      throw error;
-    }
+function signalable(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
   }
-  const status = execFileSync('/bin/sh', ['-c', 'ps -o stat= -p "$1" || true', 'ps', String(pid)], { encoding: 'utf8' });
-  return Boolean(status.trim()) && !status.trim().startsWith('Z');
-};
+}
+const sampleWithPs = process.env.CODIS_TEST_REAL_PS === '1';
+function sample(pid, field) {
+  try {
+    return execFileSync('/bin/ps', ['-o', field + '=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+  } catch (error) {
+    if (error.status === 1) return '';
+    throw error;
+  }
+}
+function exists(pid) {
+  if (!sampleWithPs) return signalable(pid);
+  const status = sample(pid, 'stat');
+  return Boolean(status) && !status.startsWith('Z');
+}
+function assertGroup(pid, group) {
+  if (sampleWithPs) assert.equal(Number(sample(pid, 'pgid')), group);
+  assert.equal(signalable(-group), true);
+}
 async function until(check) {
   for (let i = 0; i < 500; i++, await delay(20)) {
     const value = check();
@@ -59,6 +73,7 @@ test('CH17/25/26 G2 signal the live command group before the holder, synchronous
   const [[line]] = await Promise.all([once(command.stdout, 'data'), once(command, 'exit')]);
   const nested = Number(String(line).trim());
   assert.equal(exists(nested), true);
+  assertGroup(nested, command.pid);
   assert.equal(exists(command.pid), false);
   const stopping = launches.stop();
   assert.deepEqual(signals, [-command.pid, -holder.pid]);
@@ -67,6 +82,8 @@ test('CH17/25/26 G2 signal the live command group before the holder, synchronous
   const [clean] = await Promise.all([stopping, holderClosed, commandClosed]);
   assert.equal(clean, true);
   await until(() => !exists(nested) && !exists(holder.pid));
+  assert.equal(signalable(-command.pid), false);
+  assert.equal(signalable(-holder.pid), false);
   assert.equal(exists(neighbour.pid), true);
 });
 
@@ -87,7 +104,7 @@ function fixture(t, { stubHolder = false } = {}) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const git = (...args) => execFileSync('/usr/bin/git', [
-    '-C', worktree, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
+    '-C', worktree, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args,
   ], { encoding: 'utf8' }).trim();
   git('init', '-q');
   git('commit', '--allow-empty', '-qm', 'fixture');
@@ -243,6 +260,9 @@ test('CH17/19 G1 Git stopped at its barrier leaves status responsive and stop dr
   const gitPid = await until(() => fs.existsSync(f.gitPid) && Number(fs.readFileSync(f.gitPid, 'utf8')));
   const helper = f.launches('owner', '--admission').at(-1).pid;
   assert.equal(exists(gitPid), true);
+  assertGroup(gitPid, helper);
+  assertGroup(holder, holder);
+  assertGroup(other, other);
   assert.equal((await first.cli('status', 'during')).phase, 'holding');
   const at = Date.now();
   const result = await first.close('stop');
@@ -251,11 +271,13 @@ test('CH17/19 G1 Git stopped at its barrier leaves status responsive and stop dr
   assert.equal(result.rc, 77);
   assert.equal(fs.existsSync(f.gate), true);
   for (const pid of [gitPid, helper, holder, first.child.pid]) assert.equal(exists(pid), false);
+  for (const group of [helper, holder]) assert.equal(signalable(-group), false);
   assert.equal(exists(other), true);
   const signals = f.records().filter(rec => rec.signal).map(rec => rec.pid);
   assert.deepEqual(signals, [-helper, -holder]);
   assert.deepEqual(f.launches('owner', 'reset'), []);
   assert.equal(readAnswer(first.context, input, delivery)?.phase, 'closed');
+  t.diagnostic(`Git ${gitPid} in group ${helper}, holder group ${holder} and service ${first.child.pid} exited in ${Date.now() - at} ms, with EOF. Neighbour ${other} survived.`);
   await neighbour.close('stop');
 });
 
@@ -301,10 +323,14 @@ test('CH25 stop interrupts an ordinary close waiting for a reset with a descenda
   a.child.send('begin-close');
   assert.deepEqual((await began)[0], { closing: true });
   assert.equal(exists(nested), true);
+  assertGroup(nested, reset);
+  assertGroup(holder, holder);
   const at = Date.now();
   assert.equal((await a.close('stop')).cleanup, 'unconfirmed');
   assert.ok(Date.now() - at < 30_000);
   for (const pid of [nested, reset, holder, a.child.pid]) assert.equal(exists(pid), false);
+  for (const group of [reset, holder]) assert.equal(signalable(-group), false);
   assert.deepEqual(f.records().filter(rec => rec.signal).map(rec => rec.pid), [-reset, -holder]);
   assert.deepEqual(f.launches('owner', 'release'), []);
+  t.diagnostic(`Reset group ${reset} including child ${nested}, then holder group ${holder} interrupted. Service ${a.child.pid} exited in ${Date.now() - at} ms, with EOF.`);
 });

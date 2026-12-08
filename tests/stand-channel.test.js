@@ -260,6 +260,7 @@ test('CH22/24 CLI return codes, bounded client wait and retrieval with the origi
 function ticketFixture(t, dependencies = {}) {
   const children = [];
   const signals = [];
+  const attempts = [];
   let pid = 100;
   const launches = createLaunches({
     kill(group, signal) {
@@ -287,9 +288,14 @@ function ticketFixture(t, dependencies = {}) {
     },
     ...dependencies,
   });
+  const spawn = launches.spawn;
+  launches.spawn = (file, args, options, operation) => {
+    attempts.push(operation);
+    return spawn(file, args, options, operation);
+  };
   const result = fixture(t, {}, { launches, openCall: require('../scripts/stand-ticket').openCall });
   const latest = op => children.filter(child => child.operation === op).at(-1);
-  return { ...result, children, signals, latest };
+  return { ...result, attempts, signals, latest };
 }
 
 test('CH11/12/14 waiting replay is frozen at the wait slice and cancel stops only waiting', async t => {
@@ -348,7 +354,7 @@ test('CH16/18/20/26 ordinary close waits for the holder after release and preser
 });
 
 test('CH25 G2 stop over close signals commands first before advancing the deadline', async t => {
-  const { service, latest, stage, send, signals, children } = ticketFixture(t, {
+  const { service, latest, stage, send, signals, attempts } = ticketFixture(t, {
     now: () => 0,
     sleep: () => assert.fail('an already drained fixture needs no grace period'),
   });
@@ -366,7 +372,7 @@ test('CH25 G2 stop over close signals commands first before advancing the deadli
   assert.equal(service.close({ stop: true }), stopped);
   assert.equal((await stopped).cleanup, 'unconfirmed');
   assert.equal((await closing).cleanup, 'unconfirmed');
-  assert.equal(children.some(child => child.operation === 'release'), false);
+  assert.equal(attempts.includes('release'), false);
 });
 
 test('CH18/25 stop timeout measures one 30 second window and keeps the primary code', async t => {
