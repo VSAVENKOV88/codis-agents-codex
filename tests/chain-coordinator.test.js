@@ -32,6 +32,16 @@ try {
   const b = { task: 'b', status: 'done' };
   const finish = (results, exitCode) => put(path.join(dir, 'results.json'), { runId, results, exitCode });
   const running = { state: 'running' };
+  const refusal = { task: 'a', status: 'stopped', why: 'the programmer returned no result',
+    adapter: [{ label: 'prog:a#1', outcome: 'crashed', cause: 'unknown',
+      error: 'turn.failed: This content was flagged for possible cybersecurity risk. Private details' }] };
+  const incident = { state: 'finished', results: [refusal, b], exitCode: 3 };
+  const [notice] = C.actions(dir, req, incident);
+  assert.equal(notice.cause, 'cybersecurity-risk');
+  assert.equal(notice.stage, 'analysis');
+  assert.equal(notice.autoRetry, false);
+  assert(!JSON.stringify(notice).includes('Private details'));
+  assert.equal(C.actions(dir, { ...req, host: 'claude' }, incident).length, 0);
   assert.deepEqual(C.actions(dir, req, running), []);
   put(path.join(dir, 'refused.json'), { a });
   const early = C.actions(dir, req, running);

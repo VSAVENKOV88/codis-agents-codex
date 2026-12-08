@@ -423,6 +423,12 @@ function cleanup() {
     ok('C7 untrusted home stops in host check without gate', c.r && /host check/.test(c.r.why) && !c.recs.length && !c.execs.length && c.hooks.length === 1, JSON.stringify(c.r));
     c = codexRun('x-drift', { trust: 'trusted', afterExecVersion: '99.0.0' }, { 'gp:blockingQuestions,ok,problems': [{ ok: true, problems: [], blockingQuestions: [] }] });
     ok('C19 pre changes cache, programmer never starts and cause is home-version', c.execs.length === 1 && c.recs.some(r => r.outcome === 'home-version') && c.r && c.r.status === 'stopped', JSON.stringify(c.r));
+    c = codexRun('x-cyber', { trust: 'trusted' }, {
+      'gp:blockingQuestions,ok,problems': [{ $turnFailed: 'This content was flagged for possible cybersecurity risk. Details.' }]
+    });
+    ok('explicit service refusal stops after one call and names the cause',
+      c.execs.length === 1 && c.r?.status === 'stopped' && c.r.adapter?.[0]?.cause === 'cybersecurity-risk' &&
+      c.recs.length === 1 && c.r.adapter[0].rc === 1 && c.r.adapter[0].outcome === 'crashed', JSON.stringify(c.r));
     c = codexRun('x1', null);
     ok('A8 codex, no hook of the plugin in the run home: the check (exit 1) keeps pre from starting, no codex exec; the result names the outcome of the adapter',
       c.r && c.r.status === 'stopped' && c.recs.length === 1 && c.recs[0].outcome === 'hook-untrusted' && c.recs[0].host === 'codex' && !c.execs.length && c.hooks.length === 2

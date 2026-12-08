@@ -58,6 +58,8 @@ A queued wake confirms queue acceptance only. Check pending peers even for a rep
 
 For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
 network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.
+For a Codex `cybersecurity-risk` stop, report the service refusal and the saved work, check the authorized
+scope with the owner and do not retry automatically. Keep the original stop and approval requirements.
 Respect a user pause or cancellation. Keep pending work for the next authorized session. A missing result
 requires the role-chain publication recheck. An early task notice while peers run permits read-only diagnosis.
 Use normal handoff for board and restart effects once eligible. For detached train notifications inspect

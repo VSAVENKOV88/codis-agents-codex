@@ -22,7 +22,9 @@ function actions(dir, req, state) {
     const ids = result?.hostMutations;
     const mutations = Array.isArray(ids) && ids.length && ids.length <= 128 &&
       ids.every(x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x));
+    const event = require('./codex-recovery').interruption(result);
     rows.push({ runId: id, task, head, token, reason, report,
+      ...(event?.kind === 'cybersecurity-risk' ? { cause: event.kind, autoRetry: false } : {}),
       ...(ledger ? { ledger } : {}), ...(mutations ? { hostMutations: ids } : {}),
       stage: complete ? saved.route : 'analysis', approvalRequired: ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
   }

@@ -8,11 +8,17 @@ const { readNoFollow } = require('./commit-service');
 const MAX = 64 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+function cyberRefusal(rec) {
+  return rec?.outcome === 'crashed' && typeof rec.error === 'string' &&
+    /^turn\.failed: This content was flagged for possible cybersecurity risk\.(?:\s|$)/.test(rec.error);
+}
+
 function interruption(result) {
   if (result?.status !== 'stopped' || !Array.isArray(result.adapter)) return null;
   const rec = [...result.adapter].reverse().find(r => ['crashed', 'no-result', 'killed', 'auth', 'rate-limited', 'ceiling', 'signalled'].includes(r?.outcome));
   if (!rec || typeof rec.label !== 'string') return null;
   const role = rec.label.split(':')[0];
+  if (cyberRefusal(rec)) return { role, label: rec.label, kind: 'cybersecurity-risk' };
   let status;
   const message = String(rec.error || '').split('turn.failed: ').at(-1);
   const match = /^unexpected status ([1-5]\d\d)\b/.exec(message);
@@ -94,4 +100,4 @@ function record(result, wt, stepDir, head) {
   if (!result.decisionRequired && !result.signal && !result.infrastructureStage)
     result.infrastructureStage = 'adapter-' + event.role;
 }
-module.exports = { interruption, preserve, record };
+module.exports = { cyberRefusal, interruption, preserve, record };

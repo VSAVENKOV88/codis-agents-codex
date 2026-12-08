@@ -691,8 +691,9 @@ function hookGate(o) {
 // (hook-untrusted), installation drift (home-version), a launch the conductor could not register (not-registered) - otherwise unknown: an exit code, a signal
 // from outside, no result, an answer off the schema, a hook check that could not answer.
 const CAUSE_KNOWN = new Set(['rate-limited', 'auth', 'schema-refused', 'refused', 'ceiling', 'signalled', 'hook-untrusted', 'home-version', 'not-registered']);
-function adapterEntry(rec) {
+function adapterEntry(rec, host) {
   const e = { label: rec.label, outcome: rec.outcome, cause: CAUSE_KNOWN.has(rec.outcome) ? rec.outcome : 'unknown', error: rec.error, callDir: rec.callDir, rc: rec.rc, signal: rec.signal };
+  if (host === 'codex' && require('./codex-recovery').cyberRefusal(rec)) e.cause = 'cybersecurity-risk';
   if (e.cause === 'unknown' && rec.callDir) e.stderr = path.join(rec.callDir, 'stderr.log');
   return e;
 }
@@ -947,7 +948,7 @@ async function runScript(o) {
     const recs = {};
     cfg.onRecord = (rec) => {
       if (rec.stepId) recs[rec.stepId] = rec;
-      if (rec.outcome !== 'ok' && rec.task) (failed[rec.task] = failed[rec.task] || []).push(adapterEntry(rec));
+      if (rec.outcome !== 'ok' && rec.task) (failed[rec.task] = failed[rec.task] || []).push(adapterEntry(rec, o.host));
     };
     if (steps) cfg.onLaunch = (i) => steps.launch(i.key, i.stepId, { gated: !i.substitute, pid: i.pid, pgid: i.pgid, lstart: i.lstart, callDir: i.callDir, substitute: i.substitute });
     const run = createAgent(cfg);

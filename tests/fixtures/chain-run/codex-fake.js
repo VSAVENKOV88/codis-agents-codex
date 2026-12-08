@@ -113,6 +113,11 @@ function execRole() {
     };
     a = sub(a);
     out({ type: 'thread.started', thread_id: `fake-${process.pid}` });
+    if (a && a.$turnFailed) {
+      out({ type: 'turn.failed', error: { message: a.$turnFailed } });
+      trace({ ev: 'end', key });
+      process.exit(1);
+    }
     if (a === undefined || (a && a.$exit !== undefined)) { trace({ ev: 'end', key }); process.exit(a === undefined ? 3 : a.$exit); }
     fs.writeFileSync(flag('-o'), JSON.stringify(a));
     out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });

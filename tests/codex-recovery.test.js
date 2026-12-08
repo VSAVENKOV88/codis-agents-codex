@@ -14,6 +14,17 @@ try {
   const head = git('rev-parse', 'HEAD');
   const result = { status: 'stopped', counts: { rejections: 1 }, adapter: [{ label: 'prog:task#1', outcome: 'crashed', error: 'turn.failed: unexpected status 403 Forbidden: <html>' }] };
   const event = interruption(result);
+  const error = 'turn.failed: This content was flagged for possible cybersecurity risk. More details.';
+  const raw = { label: 'prog:task#1', outcome: 'crashed', error };
+  const stopped = { ...result, adapter: [raw] };
+  const security = interruption(stopped);
+  ok('explicit Codex refusal, no message in snapshot', security.kind === 'cybersecurity-risk' && !JSON.stringify(security).includes('details'));
+  for (const other of ['log ' + error, 'turn.failed: cybersecurity risk', error.replace('risk.', 'risks.'), 'turn.failed: unexpected status 429 ' + error]) {
+    ok('unrelated errors stay distinct', interruption({ ...result, adapter: [{ ...raw, error: other }] }).kind !== 'cybersecurity-risk');
+  }
+  record(stopped, wt, root, head);
+  ok('retains clean snapshot and counters without retry', stopped.recovery.kind === 'cybersecurity-risk' &&
+    stopped.recovery.state === 'clean' && stopped.status === 'stopped' && stopped.counts.rejections === 1 && !stopped.retry);
   ok('access classified without response body', event.kind === 'access' && event.status === 403 && !JSON.stringify(event).includes('html'));
   ok('no snapshot for verdict', !interruption({ ...result, status: 'accepted' }) && !interruption({status:'stopped'}));
   ok('clean checkpoint', preserve(wt, root, head, event).state === 'clean');
