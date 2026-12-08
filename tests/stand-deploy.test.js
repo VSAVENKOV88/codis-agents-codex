@@ -19,31 +19,30 @@ test('D07/G3 the channel reserves either operation before admission and still an
       fs.writeFileSync(configPath, '{}');
       const generation = '1'.repeat(32);
       const operations = [];
-      let releaseAdmission;
-      let startAdmission;
-      const admitting = new Promise(resolve => { startAdmission = resolve; });
+      let finish;
+      let started;
+      const blocked = new Promise(resolve => { started = resolve; });
+      const gate = () => new Promise(resolve => {
+        finish = resolve;
+        started();
+      });
       const service = openStandService({
         engine: 'codex', role: 'tester', runId: 'run', taskId: 'task', callId: 'call',
         selection: { decision: 'shared-stand' }, worktree, configPath, channelRoot: root,
         baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), writableRoots: [worktree],
       }, {
         openCall: () => ({
-          request(input) {
+          async request(input) {
             operations.push(input.operation);
+            if (first === 'deploy' && input.operation === first) await gate();
             return { rc: 0 };
           },
           close: async () => ({ rc: 0 }),
         }),
-        admission(operation) {
-          if (operation !== 'reset') return true;
-          return new Promise(resolve => {
-            releaseAdmission = resolve;
-            startAdmission();
-          });
-        },
+        admission: operation => operation === 'reset' ? gate() : true,
       });
       t.after(async () => {
-        releaseAdmission?.(true);
+        finish?.(true);
         await service.close({ stop: true });
         fs.rmSync(root, { force: true, recursive: true });
       });
@@ -52,21 +51,15 @@ test('D07/G3 the channel reserves either operation before admission and still an
       }, { timeout: 500, sleep: async () => { service.scan(); await new Promise(setImmediate); } });
 
       const second = first === 'reset' ? 'deploy' : 'reset';
-      if (first === 'deploy') {
-        // The real medium/worker barrier for this order is covered in the process guard.
-        assert.equal((await send('deploy', 'valid')).rc, 0);
-        assert.deepEqual(operations, ['deploy']);
-        return;
-      }
       const pending = send(first, 'first');
-      await admitting;
+      await blocked;
       assert.equal((await send(second, 'second')).rc, 75);
       assert.equal((await send('release', 'release')).rc, 75);
       assert.equal((await send('status', 'status')).rc, 0);
-      assert.deepEqual(operations, ['status']);
-      releaseAdmission(true);
+      assert.deepEqual(operations, first === 'reset' ? ['status'] : ['deploy', 'status']);
+      finish(true);
       assert.equal((await pending).rc, 0);
-      assert.deepEqual(operations, ['status', 'reset']);
+      assert.deepEqual(operations, first === 'reset' ? ['status', 'reset'] : ['deploy', 'status']);
     });
   }
 });

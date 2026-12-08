@@ -245,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      65 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+├── scripts/      66 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        225 test files of the plugin itself (npm test)
+└── tests/        227 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -460,7 +460,8 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 | `scripts/slots.zsh`, `heavy.sh`, `medium.sh` | memory slots for heavy and medium jobs, with a FIFO queue |
 | `scripts/slot-holder.zsh`, `slot-group.pl`, `slot-hold.sh` | the holder of a slot (its own process group; it stops the command's group), the process groups, exec markers and code files of slot commands (perl: the leader of the command's group waits for it with `waitpid` and writes its code to `<slot>.rc.<pgid>`), and a slot held while stdin stays open (for the adapter of a codex role) |
 | `scripts/stand.sh`, `stand.js`, `stand-ticket.js` | the shared stand ticket, its configured commands and the Codex adapter for an ordinary ticket |
-| `scripts/stand-channel-service.js`, `stand-channel-req.js`, `stand-channel-protocol.js` | the isolated Codex channel for an ordinary shared-stand ticket. A trusted tester launcher supplies the call context, approved config, pinned commits and role write roots. Only the request box is writable by the role. The CLI takes `<operation> [requestId] [generation]` with `CODIS_STAND_CALL`, `CODIS_STAND_BOX` and `CODIS_STAND_ANSWERS` from that launcher. Requests support take, status, wait, cancel, reset and release. A 30-second client timeout returns 75/pending with the same request ID for retry. The service reuses the original signature's decision on retry. Ordinary close waits for release. Emergency stop immediately interrupts the call's command groups and then the holder, with up to 30 seconds to verify termination. Cleanup remains unconfirmed without an ordinary release result and holder exit. Role launcher wiring is a separate step. |
+| `scripts/stand-channel-service.js`, `stand-channel-req.js`, `stand-channel-protocol.js` | the isolated Codex channel for an ordinary shared-stand ticket. A trusted tester launcher supplies the call context, approved config, pinned commits and role write roots. Only the request box is writable by the role. The CLI takes `<operation> [requestId] [generation]` with `CODIS_STAND_CALL`, `CODIS_STAND_BOX` and `CODIS_STAND_ANSWERS` from that launcher. Requests support take, status, wait, cancel, reset, deploy and release. Deploy requires the current generation. A 30-second client timeout returns 75/pending with the same request ID for retry. The service reuses the original signature's decision on retry. Ordinary close waits for release. Emergency stop immediately interrupts the call's command groups and then the holder, with up to 30 seconds to verify termination. Cleanup remains unconfirmed without an ordinary release result and holder exit. Role launcher wiring is a separate step. |
+| `scripts/stand-deploy.js` | pinned deploy for the Codex channel. The trusted launcher supplies an optional `deployAdapter` with `project`, `command` (absolute executable and fixed arguments), `receipt` (absolute file in the project's trusted store) and `address` (HTTP or HTTPS). The project must match the pinned stand configuration. The adapter receives the canonical detached Git copy and the unique holder marker as its final arguments. In the medium slot deploy rechecks the ordinary holder and fresh image, and holds the operation lock through verification. Exit zero and a receipt with `status: "ok"`, the full `commit`, matching `wt` and current `holder` authorize the public commit and address. An unverified receipt yields 75 with `cleanup: "unconfirmed"` and `operationRc: 0`. The address comes from configuration. HTTP checks and live project wiring are separate steps. |
 | `scripts/slot-journal.js` | summary of the slot journal: queue wait and hold per class and per worktree |
 | `scripts/guards-all.sh` | a full guard run of one worktree in a heavy slot, with a shared worker budget; an absolute worktree path brings its own project config (`config.js path --from <dir>`: the nearest `.claude/codis-agents.json` from it upwards, over `$CLAUDE_PROJECT_DIR` and the cwd; an explicit `$CODIS_AGENTS_CONFIG` still wins), a relative name is resolved by the config of the cwd as before - or on the remote runner (`scripts/guards-remote.js`, machine key `remote` with project key `remoteRun`; `--local` keeps it here); `--select <base>` runs only the selection of the task's diff (`guards-select.js --only-args` into `guardSubsetCommand`, its own log `guards-<name>.select.txt`, the quarantine read only, nothing selected - exit 0 and nothing runs, an unknown base - 65; remotely only with `remoteRun.subsetCommand`); `--guards <names file>` runs the same selection mode for the guards of a JSON array of names (the attribution of a red train); new reds rerun alone (`guardRerun`); a run on the same HEAD with a clean tracked tree that ended with exit 0 is not repeated ("reused, HEAD <sha>" and the saved summary; `--force` runs anyway); the main working copy of a repository is refused with 78 (`--main-checkout` runs it, for a project without worktrees); flaky guards go into the project's quarantine (`guardBaseline`); a remote run sends it with the run, the runner's own call `--quarantine-read-only` subtracts it without writing, and this machine writes the flaky guards of the log that comes back (a broken quarantine or a refused transfer: exit 69); `--no-quarantine` neither reads nor writes it; in a guard run of a codex role (`CODIS_GUARDS_EXEC`) the guards of `guardNeeds` never run (`{skipArgs}`, or left out of a selection) and a run that would be green exits 79 incomplete |
 | `scripts/main-checkout.js` | is a directory the main working copy of its repository (git-dir == git-common-dir)? 78 with the reason and `wt-setup.sh`, 0 for a linked worktree or with `--main-checkout`; `GIT_*` variables are ignored, and a git error inside a tree with `.git` above it is 78 with git's error; used by `guards-all.sh` and `env-check.js --worktree` |
@@ -1565,10 +1566,10 @@ turn by ticket. `scripts/stand.sh`:
 
 The Codex adapter runs one ordinary background `take` with the call's pinned config and worktree. A private
 readiness pipe confirms the holder's own issuance reset. The adapter tracks queue position and issuance by PID,
-including for worktree paths containing line breaks. Reset and release verify the PID and acquisition time
-before touching the stand. A stand-only lock serializes resets and releases while the shared slot admission lock
-remains available to other work. A lost adapter's holder exits at the next parent check. The next take must reset
-before reporting a clean ticket.
+including for worktree paths containing line breaks. Reset, release and pinned deploy verify the PID and
+acquisition time before touching the stand. A stand-only lock serializes these operations while the shared slot
+admission lock remains available to other work. A lost adapter's holder exits at the next parent check. The next
+take must reset before reporting a clean ticket.
 
 Registration changes run in the shell that holds the admission lock. `take` and `release` on a free stand can
 recover a complete unpublished registration after confirming that its writer has exited. Recovery retires the
@@ -1588,8 +1589,8 @@ with full base/target SHAs and paths. A failed probe, malformed SHA, missing com
 project status failure is `down`. Without imageBase (legacy configs), without an explicit status target, or with no
 imageFiles, freshness is `unchecked` with the reason. No heuristic file list or target is inferred.
 
-`take` checks the committed HEAD of the requested task worktree before queuing and again under its ticket before
-reset. `deploy` checks that worktree's current HEAD and imageBase inside its acquired medium slot, immediately
+`stand.sh take` checks the committed HEAD of the requested task worktree before queuing and again under its ticket
+before reset. `stand.sh deploy` checks that worktree's current HEAD and imageBase inside its acquired medium slot, immediately
 before the project deploy command. Stale/unknown/down refuse with exit 69; a refused queued take frees its ticket,
 while a refused deploy leaves the existing holder alive. Legacy take/deploy still work. Advancing only the arc
 cannot block a task whose HEAD and image remain compatible.

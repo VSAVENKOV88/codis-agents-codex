@@ -73,8 +73,8 @@ if [[ -n $ST_PARENT ]]; then
   [[ $cmd == take && $ST_PARENT == <1-> ]] || exit 64
   trap '' PIPE
 fi
-if [[ -n $ST_PID || -n $ST_ACQUIRED ]]; then
-  [[ ( $cmd == reset || $cmd == release ) && $OPT_FORCE == 0 &&
+if [[ -n $ST_PID || -n $ST_ACQUIRED || $cmd == deploy-pinned ]]; then
+  [[ ( $cmd == reset || $cmd == release || $cmd == deploy-pinned ) && $OPT_FORCE == 0 &&
      $ST_PID == <1-> && $ST_ACQUIRED == <->.<-> ]] || exit 64
 fi
 if [[ $cmd == take || $cmd == release || $cmd == reset ]]; then
@@ -347,7 +347,25 @@ _st_current() {
 }
 _st_busy() { print -u2 "stand: stand operation is busy or unconfirmed - try again"; return 75; }
 
-# Serialize stand resets and releases without holding admission during project code.
+# Hold the operation lock through pinned deploy and verification. Admission is only for holder identity and locking.
+st_pinned() {
+  local wt=$1 dir=$2 afd opfd rc
+  zsystem flock -t 30 -i 0.1 -f afd "$SLOTS_DIR/admit.lock" || { _st_busy; return; }
+  _st_current "$ST_PID" "$ST_ACQUIRED" "$wt" || return 77
+  _st_no_managed_records || return 73
+  [[ ! -e $REL && ! -L $REL ]] || { _st_busy; return; }
+  zsystem flock -t 0 -f opfd "$OP_LOCK" 2>/dev/null || { _st_busy; return; }
+  zsystem flock -u "$afd"
+  cat > "$dir/context.json" || return 73
+  node "$H/stand-deploy.js" prepare "$dir/context.json" || return $?
+  _st_current "$ST_PID" "$ST_ACQUIRED" "$wt" || return 77
+  node "$H/stand-deploy.js" effect "$dir/context.json"; rc=$?
+  [[ ! -f $dir/result.json ]] || cat "$dir/result.json"
+  _st_current "$ST_PID" "$ST_ACQUIRED" "$wt" || return 77
+  return $rc
+}
+
+# Serialize stand operations without holding admission during project code.
 st_operation() {
   local wt=$1 force=$2 action=$3 afd opfd resetfd msg= rc pid tacq hwt kind i
   zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock || { _st_busy; return; }
@@ -467,6 +485,11 @@ case $cmd in
   take) W=$(_st_wt "$OPT_WT") || exit $?; st_take "$W"; exit $? ;;
   reset) W=$(_st_wt "$OPT_WT") || exit $?; st_operation "$W" 0 reset; exit $? ;;
   release) W=$(_st_wt "$OPT_WT") || exit $?; st_operation "$W" $OPT_FORCE release; exit $? ;;
+  deploy-pinned)
+    W=$(_st_wt "$OPT_WT") || exit $?
+    [[ -n $CODIS_SLOT_HELD && ${#POS} == 1 && -d $POS[1] ]] || exit 64
+    _slot_nested medium st_pinned "$W" "$POS[1]"
+    exit $? ;;
   deploy)
     W=$(_st_wt "${POS[1]:-$OPT_WT}") || exit $?
     _st_need_holder "$W" || exit $?

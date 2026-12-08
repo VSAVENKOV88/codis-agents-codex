@@ -13,6 +13,8 @@ const { openStandService, createLaunches } = require('../scripts/stand-channel-s
 const { request, publish, readAnswer } = require('../scripts/stand-channel-req');
 
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const standCli = require.resolve('../scripts/stand.sh');
+const slotCli = require.resolve('../scripts/slot-hold.sh');
 const put = (name, value = '') => fs.writeFileSync(name, value);
 const read = file => fs.readFileSync(file, 'utf8');
 const exists = fs.existsSync;
@@ -24,6 +26,12 @@ async function until(check) {
   assert.fail('process did not reach the barrier');
 }
 function ps(pid, field = 'stat') {
+  if (process.env.CODIS_TEST_REAL_PS !== '1') {
+    try { process.kill(pid, 0); return 'alive'; } catch (e) {
+      if (e.code === 'ESRCH') return '';
+      throw e;
+    }
+  }
   try {
     return execFileSync('/bin/ps', ['-o', field + '=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch (e) {
@@ -41,7 +49,6 @@ function fixture(t) {
   const machine = path.join(root, 'machine.json');
   const store = path.join(root, 'project');
   const otherStore = path.join(root, 'other');
-  const checkout = path.join(root, 'checkout');
   const field = name => path.join(root, name);
   for (const dir of [worktree, bin, store, otherStore]) fs.mkdirSync(dir);
   const env = {
@@ -79,14 +86,36 @@ function fixture(t) {
   stub('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapouts: 0.\\n'");
   stub('df', "printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/dev/test 100000 99679 321 100%% /\\n'");
   stub('git', `
-  case " $* " in
-    *" fetch "*|*" rev-parse --is-inside-work-tree "*)
-      if [ -f ${quote(field('git-gate'))} ]; then
+  for arg do
+    if [ "$arg" = fetch ] || [ "$arg" = --is-inside-work-tree ]; then
+      if [ -f ${quote(root)}/gate-"$arg" ]; then
         printf '%s\\n' "$$" > ${quote(field('git-pid'))}
-        while [ -f ${quote(field('git-gate'))} ]; do sleep 0.05; done
-      fi ;;
-  esac
+        while [ -f ${quote(root)}/gate-"$arg" ]; do sleep 0.05; done
+      fi
+    fi
+  done
   exec /usr/bin/git "$@"`);
+  const receiptGate = field('receipt-gate.js');
+  put(receiptGate, `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = ${JSON.stringify(root)};
+    const open = fs.openSync;
+    fs.openSync = function (file, ...args) {
+      if (typeof file === 'string' && path.basename(file) === 'receipt.json') {
+        fs.writeFileSync(path.join(root, 'read-proof-pid'), String(process.pid));
+        while (fs.existsSync(path.join(root, 'gate-proof'))) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        }
+      }
+      return open.call(this, file, ...args);
+    };
+  `);
+  stub('node', `
+    if [ "${'${1##*/}'}" = stand-deploy.js ] && [ "$2" = effect ]; then
+      exec ${quote(process.execPath)} --require ${quote(receiptGate)} "$@"
+    fi
+    exec ${quote(process.execPath)} "$@"`);
   const project = field('deploy-project.js');
   put(project, `
     const fs = require('node:fs');
@@ -133,11 +162,14 @@ function fixture(t) {
   };
   const services = [];
   const spawned = [];
+  const heldExits = [];
   function track(child) {
+    child.closed = new Promise(resolve => child.once('close', resolve));
     spawned.push(child);
     return child;
   }
   t.after(async () => {
+    for (const flush of heldExits) flush();
     await Promise.all(services.map(service => service.close({ stop: true })));
     for (const child of spawned) {
       if (child.exitCode === null && child.signalCode === null) {
@@ -147,11 +179,31 @@ function fixture(t) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const commands = [];
-  async function service(callId = 'owner', deployAdapter = trusted, dependency = {}) {
+  const cliEnv = { ...env, CODIS_AGENTS_CONFIG: configPath, SLOT_OS: 'darwin', SLOT_POLL: '0.1' };
+  function shellStart(args, stdio = 'ignore') {
+    return track(spawn('/bin/zsh', ['-f', ...args], { detached: true, cwd: worktree, env: cliEnv, stdio }));
+  }
+  async function blockSlot() {
+    const child = shellStart([slotCli, 'medium'], ['pipe', 'pipe', 'ignore']);
+    let output = '';
+    child.stdout.setEncoding('utf8').on('data', data => { output += data; });
+    await until(() => /^acquired /m.test(output));
+    return { child, release: () => { child.stdin.end('release\n'); return child.closed; } };
+  }
+  async function service(callId = 'owner', deployAdapter = trusted, { deferTakeExit, ...dependency } = {}) {
     const launches = createLaunches({
       start(file, args, opts) {
-        const child = track(spawn(file, args, { ...opts, env: { ...opts.env, SLOT_OS: 'darwin' } }));
-        commands.push({ args, pid: child.pid, callId });
+        const child = track(spawn(file, args, { ...opts, env: { ...opts.env, SLOT_OS: 'darwin', SLOT_POLL: '0.1' } }));
+        commands.push({ args, pid: child.pid, callId, child });
+        if (deferTakeExit && args[2] === 'take') {
+          // Leave the cached generation live in the service while a real successor takes the host lock.
+          const emit = child.emit.bind(child);
+          child.emit = (event, ...values) => {
+            if (event !== 'close') return emit(event, ...values);
+            heldExits.push(() => emit(event, ...values));
+            return true;
+          };
+        }
         return child;
       },
     });
@@ -194,14 +246,23 @@ function fixture(t) {
     }
     return { instance, input, cli, send, take, close: opts => instance.close(opts) };
   }
-  async function shell(args) {
-    const child = track(spawn('/bin/zsh', ['-f', ...args], {
-      detached: true, cwd: worktree, env: { ...env, CODIS_AGENTS_CONFIG: configPath, SLOT_OS: 'darwin' }, stdio: ['ignore', 'ignore', 'ignore'],
-    }));
-    return (await once(child, 'close'))[0];
-  }
+  const shell = args => shellStart(args).closed;
   const effects = () => exists(field('effects')) ? read(field('effects')).trim().split('\n').map(JSON.parse) : [];
-  return { root, worktree, checkout, config, prepare, trusted, field, git, baseSha, headSha, service, shell, effects, commands, lockDir };
+  const queued = () => fs.readdirSync(path.join(lockDir, 'queue')).some(name => {
+    if (!/^\d+$/.test(name)) return false;
+    try { return /^medium /m.test(read(path.join(lockDir, 'queue', name))); } catch (e) {
+      if (e.code === 'ENOENT') return false;
+      throw e;
+    }
+  });
+  const copies = owner => fs.readdirSync(path.dirname(owner.instance.box))
+    .filter(name => name.startsWith('deploy-'))
+    .map(name => path.join(path.dirname(owner.instance.box), name, 'repo'));
+  return {
+    root, worktree, config, prepare, trusted, field, git, baseSha, headSha,
+    service, shell, shellStart, blockSlot, effects, commands, lockDir, queued, copies,
+    flushExits: () => { for (const flush of heldExits.splice(0)) flush(); },
+  };
 }
 
 test('D01/02/08/12 and G3 deploy only the current ordinary ticket, publish proof, and require reset for clean', { timeout: 18_000 }, async t => {
@@ -279,7 +340,10 @@ test('D09/12/14 and G1–G2 verify the configured project receipt independently 
 
 test('D04/05/14 reject a changed HEAD or stale, unknown, down or unchecked images before any effect', { timeout: 20_000 }, async t => {
   const f = fixture(t);
-  for (const [mode, adapter] of [['checked', undefined], ['no-adapter', null], ['unchecked', undefined]]) {
+  for (const [mode, adapter] of [
+    ['checked', undefined], ['no-adapter', null],
+    ['foreign-adapter', { ...f.trusted, project: 'another-project' }], ['unchecked', undefined],
+  ]) {
     if (mode === 'unchecked') {
       delete f.config.stand.imageBase;
       f.prepare();
@@ -290,7 +354,6 @@ test('D04/05/14 reject a changed HEAD or stale, unknown, down or unchecked image
       f.git('update-ref', 'HEAD', f.baseSha);
       assert.equal((await owner.send('deploy', 'moved', generation)).rc, 77);
       f.git('update-ref', 'HEAD', f.headSha);
-      put(f.field('unknown-image'), '');
       put(f.field('image'), 'unparseable\n');
       assert.equal((await owner.send('deploy', 'unknown', generation)).rc, 77);
       put(f.field('image'), f.baseSha + '\n');
@@ -304,6 +367,7 @@ test('D04/05/14 reject a changed HEAD or stale, unknown, down or unchecked image
       put(f.field('image'), f.git('rev-parse', 'HEAD') + '\n');
       f.git('reset', '--hard', f.headSha);
       assert.equal((await owner.send('deploy', 'stale', generation)).rc, 77);
+      put(f.field('image'), f.baseSha + '\n');
     } else {
       assert.equal((await owner.send('deploy', mode, generation)).rc, 77);
     }
@@ -330,9 +394,8 @@ test('D06/07/13/15 a pending ID executes once while the pinned copy survives sou
   assert.equal((await owner.send('status', 'one')).rc, 64);
   for (const op of ['deploy', 'reset', 'release']) assert.equal((await owner.send(op, 'busy-' + op, generation)).rc, 75);
   assert.equal((await owner.send('status', 'responsive')).phase, 'holding');
-  const sh = path.resolve(__dirname, '../scripts/stand.sh');
-  assert.equal(await f.shell([sh, 'reset', '--wt', f.worktree]), 75);
-  assert.equal(await f.shell([sh, 'release', '--force', '--wt', f.worktree]), 75);
+  assert.equal(await f.shell([standCli, 'reset', '--wt', f.worktree]), 75);
+  assert.equal(await f.shell([standCli, 'release', '--force', '--wt', f.worktree]), 75);
   f.git('update-ref', 'HEAD', f.baseSha);
   fs.unlinkSync(f.field('before-read'));
   await until(() => exists(f.field('read')));
@@ -346,4 +409,129 @@ test('D06/07/13/15 a pending ID executes once while the pinned copy survives sou
   assert.deepEqual({ ...first, delivery: result.delivery }, result);
   assert.equal(f.effects().length, 1);
   assert.equal(exists(wt), false);
+});
+
+test('D03/04 recheck the original owner and HEAD when medium becomes available', { timeout: 22_000 }, async t => {
+  for (const change of ['owner', 'head']) {
+    await t.test(change, async t => {
+      const f = fixture(t);
+      const owner = await f.service('owner', undefined, { deferTakeExit: change === 'owner' });
+      const generation = await owner.take();
+      const blocker = await f.blockSlot();
+      const deploy = owner.send('deploy', 'queued', generation);
+      await until(f.queued);
+      assert.ok(ps(blocker.child.pid));
+      assert.deepEqual(f.effects(), []);
+      let neighbour;
+      if (change === 'owner') {
+        assert.equal(await f.shell([standCli, 'release', '--force', '--wt', f.worktree]), 0);
+        neighbour = await f.service('neighbour');
+        await neighbour.take();
+      } else {
+        f.git('update-ref', 'HEAD', f.baseSha);
+      }
+      await blocker.release();
+      assert.equal((await deploy).rc, 77);
+      assert.ok(f.commands.some(({ args }) => args[2] === 'deploy-pinned'));
+      assert.deepEqual(f.effects(), []);
+      if (neighbour) {
+        assert.equal((await neighbour.send('status', 'still-holding')).phase, 'holding');
+        f.flushExits();
+      }
+    });
+  }
+});
+
+test('D10/15 fail after a persistent HEAD change or holder loss during the effect', { timeout: 20_000 }, async t => {
+  for (const change of ['head', 'holder']) {
+    await t.test(change, async t => {
+      const f = fixture(t);
+      const owner = await f.service();
+      const generation = await owner.take();
+      put(f.field('after-read'));
+      const deploy = owner.send('deploy', 'in-flight', generation);
+      const [{ pid, wt }] = await until(() => f.effects().length && f.effects());
+      await until(() => exists(f.field('read')));
+      if (change === 'head') {
+        f.git('update-ref', 'HEAD', f.baseSha);
+        fs.unlinkSync(f.field('after-read'));
+      } else {
+        const holder = f.commands.find(({ args }) => args[2] === 'take');
+        assert.ok(ps(holder.pid));
+        process.kill(holder.pid, 'SIGKILL');
+        await holder.child.closed;
+      }
+      const result = await deploy;
+      assert.equal(result.rc, 77);
+      assert.equal(result.commit, undefined);
+      assert.equal(result.address, undefined);
+      if (change === 'head') assert.equal(result.operationRc, 0);
+      else assert.equal(result.cleanup, 'unconfirmed');
+      await until(() => !exists(wt) && !ps(pid));
+      assert.equal((await owner.send('deploy', 'in-flight', generation)).rc, 77);
+      if (change === 'holder') assert.equal((await owner.send('deploy', 'after-loss', generation)).rc, 77);
+      assert.equal(f.effects().length, 1);
+    });
+  }
+});
+
+test('D11/16 stop the call during queueing, copy, admission, effect and receipt verification', { timeout: 24_000 }, async t => {
+  for (const phase of ['queue', 'fetch', '--is-inside-work-tree', 'effect', 'proof']) {
+    await t.test(phase, async t => {
+      const f = fixture(t);
+      const owner = await f.service();
+      const generation = await owner.take();
+      const list = f.git('worktree', 'list', '--porcelain');
+      const neighbour = f.shellStart(['-c', 'exec sleep 120']);
+      const neighbourCopy = f.field('neighbour-copy');
+      fs.mkdirSync(neighbourCopy);
+      put(path.join(neighbourCopy, 'sentinel'), 'neighbour');
+      let blocker;
+      if (phase === 'queue') blocker = await f.blockSlot();
+      else if (phase === 'effect') put(f.field('after-read'));
+      else put(f.field('gate-' + phase));
+      const input = owner.input('deploy', 'stop', generation);
+      const delivery = publish(owner.instance, input);
+      owner.instance.scan();
+      let descendant;
+      if (phase === 'queue') await until(f.queued);
+      else if (phase === 'effect') descendant = await until(() => f.effects()[0]?.pid);
+      else {
+        const barrier = f.field(phase === 'proof' ? 'read-proof-pid' : 'git-pid');
+        descendant = await until(() => exists(barrier) && Number(read(barrier)));
+      }
+
+      const copies = f.copies(owner);
+      if (phase === 'queue') {
+        assert.deepEqual(copies, []);
+      } else {
+        assert.equal(copies.length, 1);
+        assert.equal(exists(path.join(copies[0], '.git')), true);
+        const worker = f.commands.find(({ args }) => args[2] === 'deploy-pinned');
+        assert.ok(ps(descendant));
+        if (process.env.CODIS_TEST_REAL_PS === '1') assert.equal(Number(ps(descendant, 'pgid')), worker.pid);
+      }
+      const began = Date.now();
+      const stopped = await owner.close({ stop: true });
+      assert.equal(stopped.rc, 77);
+      assert.equal(stopped.cleanup, 'unconfirmed');
+      assert.ok(Date.now() - began < 30_000);
+      assert.equal(readAnswer(owner.instance, input, delivery)?.phase, 'closed');
+      for (const { child, pid } of f.commands) {
+        await child.closed;
+        assert.equal(ps(pid), '');
+      }
+      if (descendant) await until(() => !ps(descendant));
+      assert.deepEqual(f.copies(owner), []);
+      assert.equal(read(path.join(neighbourCopy, 'sentinel')), 'neighbour');
+      assert.ok(ps(neighbour.pid));
+      assert.equal(f.git('worktree', 'list', '--porcelain'), list);
+      if (blocker) {
+        assert.ok(ps(blocker.child.pid));
+        await blocker.release();
+        assert.equal(f.queued(), false);
+      }
+      assert.equal(f.effects().length, ['effect', 'proof'].includes(phase) ? 1 : 0);
+    });
+  }
 });

@@ -58,7 +58,9 @@ const DYNAMIC = [
   { file: 'scripts/wt-remove-check.js', has: 'spawnSync(cmd, a,', count: 1, cls: 'not git: the generic run (du, find)' },
   { file: 'scripts/role-leftovers-check.js', has: 'spawnSync(cmd, a,', count: 1, cls: 'not git: the generic run (docker, ps, lsof)' },
   { file: 'scripts/stand-channel-service.js', has: 'spawn(file, args, options, operation)', count: 1,
-    cls: 'only Node for admission (Git through selectStand) or /bin/zsh for the ordinary ticket' },
+    cls: 'only Node for admission or /bin/zsh for the ordinary ticket and its deploy slot' },
+  { file: 'scripts/stand-deploy.js', has: 'cp.spawnSync(file,', count: 1,
+    cls: 'the explicitly configured project adapter with a pinned copy and holder marker' },
 ];
 
 const files = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--', 'scripts', 'workflows'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean)
