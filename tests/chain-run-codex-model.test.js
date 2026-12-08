@@ -161,10 +161,17 @@ try {
   {
     const choices = { analyst: { model: 'gpt-6-luna', effort: 'medium' }, tester: { model: 'gpt-6-luna' } };
     const c = codexRun('mixed', ['--codex-role-models', JSON.stringify(choices)]);
-    ok('per-role argv and status preserve the fallback', c.r?.status === 'done' && c.calls.length === 5 &&
-      c.calls.every(x => x.model === (choices[x.role]?.model || 'gpt-6.1-sol') && x.effort === (choices[x.role]?.effort || 'low'))
-      && c.calls.some(x => x.role === 'analyst')
-      && c.st.codexRoleModels?.tester.model === 'gpt-6-luna', J(c.calls.map(x => [x.role,x.model,x.effort])) + c.out);
+    const selected = (run, keys) => run.execs.map(e => e.key).join('>') === keys.join('>') &&
+      run.calls.length === keys.length && run.calls.every((x, i) =>
+        x.model === (choices[x.role]?.model || 'gpt-6.1-sol') && x.effort === (choices[x.role]?.effort || 'low') &&
+        argOf(run.execs[i].argv, '-m') === x.model && effortOf(run.execs[i].argv) === x.effort) &&
+      run.st.codexRoleModels?.tester.model === 'gpt-6-luna';
+    ok('per-role analyst returns to coordinator before programming', c.r?.status === 'stopped' &&
+      c.r.analysisHandoff && c.r.decisionRequired && c.r.ready && c.calls[1]?.role === 'analyst' &&
+      selected(c, [K_PRE, keyOf(schemaOf('ANALYST_SCHEMA'))]), J(c.r) + J(c.calls));
+    const tail = codexRun('mixed-tail', ['--codex-role-models', JSON.stringify(choices)]);
+    ok('per-role argv and status preserve the fallback', tail.r?.status === 'done' &&
+      tail.calls[2]?.role === 'tester' && selected(tail, [K_PRE, K_PROG, K_TEST, K_REVIEW]), J(tail.r) + J(tail.calls));
     const bad = codexRun('catalog', ['--codex-role-models', JSON.stringify({ analyst: { model: 'unknown' } })]);
     ok('check all role selections before preconditions', !bad.execs.length && bad.r?.why.includes('unsupported Codex selection for analyst'), J(bad.r));
     const typo = codexRun('typo', ['--codex-role-models', '{"testre":{"model":"x"}}']);

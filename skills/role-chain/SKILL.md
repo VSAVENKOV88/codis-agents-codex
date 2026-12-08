@@ -164,14 +164,15 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    session store can be the delivery home while the coordinator home retains the ledger. A successful start may report a null target or an error. For a live run with wake support,
    use `node <plugin>/scripts/chain-run.js status <runId> --wake` once from the intended TUI, with the original config,
    and verify the resulting target. A finished response goes straight to result handling. To move delivery to another
-   TUI, use the same explicit attach from that TUI. The last target published before the sender reads it wins.
+   TUI, use the same explicit attach from that TUI. The sender checks the current delivery target before queueing.
    Tell the owner the runId and whether the subscription was confirmed, then end the turn unless the owner requested active monitoring. Use a manual status
    request if delivery is unavailable. The detached run survives Esc and closing Codex. Stop it explicitly with
    `node <plugin>/scripts/chain-run.js stop <runId>`.
    When asked to wait in this chat, use `node <plugin>/scripts/chain-run.js status <runId> --watch 120 --config <original-config>`
    in bounded slices until completion. Check coordinator rows on every return, including exit 3. If the
    subscription is unavailable use --wait and inspect the inbox between slices. Report meaningful changes.
-   A watched single stop allows up to 120 seconds for the coordinator report before queue fallback.
+   For a subscribed single-task stop or success, the sender allows up to 60 seconds for the coordinator
+   report or success acknowledgment, or 120 seconds with an active watch. It checks every two seconds.
    Never equate queued with displayed. An already queued hint cannot be recalled.
 5. On delivery or a manual request, use the installed plugin and the config of the original launch. Treat the
    notification as a hint and match the runId against the last run line in each relevant brief. In a new
@@ -192,7 +193,9 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    Use only the returned `results` rows in "After the run", including for relaunches and board updates. The command
    selects saved results by the current run line in each task's own brief and verifies it against the shared run
    history. On conflicting evidence it returns a diagnostic and withholds results and admission. An empty list
-   permits read-only diagnosis.
+   permits read-only diagnosis. Once you have processed a successful result with a `wakeAckDigest`,
+   use `node <plugin>/scripts/chain-run.js status <runId> --ack <digest> --config <original-config>`
+   from the subscribed chat to confirm that result.
 8. For board writes and restarts of either done or stopped tasks, use the effect-specific commands below.
    A prepared action that does either uses that same effect slot. The unqualified claim is only for other actions.
    For a stopped task, check the current brief and role report. Verify any prepared coordinator action's inputs,
@@ -247,6 +250,12 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   decision allows caller-supplied resumeAt and head. The conductor verifies a private checkpoint under lock,
   then verifies again after preconditions. Check log.txt for "verified continuation" and the actual role.
   A mismatch falls back to ordinary gates or stops. Never bypass a fresh analyst, ledger block or diagnosis.
+  On Codex, result.leftovers records resources removed successfully. If cleanup leaves resources, reports an
+  error or returns no result after the retry, the task stops. Diagnose and resolve the failure before using
+  the ordinary confirmed restart with exact prior and start. Successful cleanup requires no separate approval.
+  For a historical result without a verified checkpoint, use the ordinary restart and keep the committed work.
+  Until cleanup finishes, keep coordinator checks outside the active role's worktree and omit its path from
+  their arguments. The cleanup check identifies task processes by cwd and argv.
   Before updating the progress board, recheck the task's latest run line against the selected result and look up its
   existing board entry by task. If the run is still current, update the existing entry in place with the saved status
   and runId. Skip the write if those values are already recorded. Use the board's idempotent update by task key

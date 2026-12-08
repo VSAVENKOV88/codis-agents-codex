@@ -101,6 +101,7 @@ assert.equal(state.diagnoses.length, 1);
 
 // Write and consume a checkpoint in the isolated ledger with a confirmed handoff.
 const cp = require('../scripts/codex-continuation');
+const CO = require('../scripts/chain-coordinator');
 const work = require('child_process').execFileSync;
 const git = (cwd, ...args) => work('git', args, { cwd, encoding: 'utf8' }).trim();
 const ticketTree = path.join(config.worktreeRoot, 'resume-checkout');
@@ -116,18 +117,21 @@ report('test', 'missing host evidence');
 const inputs = { key: 'resume-real', branch, codexFacts: { name: 'task', untracked: [] }, noAnalysis: 'tail' };
 const target = { wt: ticketTree, dir: taskDir };
 const counts = { testerReds: 1, trainReds: 0, rejections: 1, mechanism: true };
-const stopped = { task: inputs.key, status: 'stopped', confirmedHead: sha, infrastructureStage: 'tester', counts };
+const stopped = { task: inputs.key, status: 'stopped', stopHead: sha, confirmedHead: sha, infrastructureStage: 'tester', counts,
+  leftovers: ['tester: process 11', 'end: process 12'] };
 const run = 'resume-before';
 const origin = path.join(config.sharedDir, 'runs', run);
 fs.mkdirSync(path.join(origin, 'tasks'), { recursive: true });
 const save = (f, v) => fs.writeFileSync(path.join(origin, f + '.json'), JSON.stringify(v));
 const owner = { pid: process.pid };
+const requestBefore = { host: 'codex', profile: dir, coordinatorVersion: 1, runId: run, args: { config, tasks: [inputs] } };
+const resultBefore = { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [stopped] };
 const startGate = policy.open(dir, config, run, owner);
 startGate.begin(inputs, target, sha);
 startGate.reject(inputs.key);
 report('BRIEF', 'acceptance\nrun: ' + run + ' ' + origin + ' pid 123 host codex 2026-12-07\n');
-save('request', { runId: run, args: { config, tasks: [inputs] } });
-save('results', { runId: run, results: [stopped] });
+save('request', requestBefore);
+save('results', resultBefore);
 save('tasks/' + inputs.key, { state: 'ended', result: stopped });
 startGate.finish(inputs.key, stopped, sha);
 const rr = JSON.parse(fs.readFileSync(ledger)).tasks.find(r => r.key === inputs.key);
@@ -135,9 +139,11 @@ assert.equal(rr.continuation?.at, 'tester', JSON.stringify(rr));
 const claim = { ...auth, runId: run, task: inputs.key };
 save('handoff.restart-' + inputs.key, claim);
 save('handoff.restart.confirmed-' + inputs.key, { ...claim, digest: require('crypto').createHash('sha256').update(proof).digest('hex') });
-const again = { ...inputs, restartOf: run, restartToken: proof, prior: {}, start: 'logs ready' };
+const again = { ...inputs, restartOf: run, restartToken: proof, prior: counts, start: 'logs ready' };
 const getProof = t => cp.inputs(t, target, config, git);
 const valid = getProof(again);
+assert.deepEqual(cp.capture({ ...stopped, leftovers: [] }, sha, valid, valid, 1), rr.continuation,
+  'Empty cleanup and completed removals yield the same checkpoint');
 const matrixTask = { ...inputs, analystFirst: true };
 delete matrixTask.noAnalysis;
 const initial = getProof(matrixTask);
@@ -160,8 +166,8 @@ report('test', 'missing host evidence');
 report('BRIEF', 'changed');
 assert.equal(choose(), null);
 report('BRIEF', 'acceptance\nrun: ' + run + ' ' + origin + ' pid 123 host codex 2026-12-07\n');
-for (const patch of [{ signal: 'SIGTERM' }, { confirmedHead: 'wrong' }, { infrastructureStage: 'programmer' },
-  { status: 'done' }, { leftovers: ['artifact'] }, { infrastructureStage: 'train' }])
+for (const patch of [{ signal: 'SIGTERM' }, { confirmedHead: 'wrong' }, { confirmedHead: undefined },
+  { infrastructureStage: 'programmer' }, { status: 'done' }, { infrastructureStage: 'train' }])
   assert.equal(cp.capture({ ...stopped, ...patch }, sha, valid, valid, 1), null);
 for (const stage of ['review', 'train']) {
   const after = { ...valid, reports: { ...valid.reports, review: 'done' } };
@@ -169,6 +175,18 @@ for (const stage of ['review', 'train']) {
   assert.equal(cp.choose({ ...rr, continuation: point, infrastructure: { stage } }, again, sha, after).resumeAt, stage);
 }
 const successor = policy.open(dir, config, 'resume-after', owner);
+assert.throws(() => successor.begin({ ...again }, target, sha), /diagnosis/);
+const checkpointAction = CO.actions(origin, requestBefore, { ...resultBefore, state: 'finished' })[0];
+assert.equal(checkpointAction.approvalRequired, false);
+CO.record(checkpointAction, { token: checkpointAction.token, diagnosis: 'tester infrastructure',
+  evidence: 'reports on the stopped run', next: again.start, route: 'coordinator' });
+assert.throws(() => successor.begin({ ...again, prior: { ...counts, testerReds: 0 } }, target, sha), /exact prior/,
+  'The coordinator cannot choose a checkpoint with mismatched prior');
+assert.throws(() => successor.begin({ ...again }, target, 'f'.repeat(40)), /diagnosis/);
+save('tasks/' + inputs.key, { state: 'ended', result: { ...stopped, leftovers: [] } });
+assert.throws(() => successor.begin({ ...again }, target, sha), /diagnosis/,
+  'The coordinator cannot choose a checkpoint with a mismatched registered result');
+save('tasks/' + inputs.key, { state: 'ended', result: stopped });
 assert.throws(() => successor.begin({ ...again, restartToken: '0'.repeat(32) }, target, sha), /mismatch/);
 successor.begin(again, target, sha);
 assert.equal(again.resumeAt, 'tester');
@@ -179,6 +197,58 @@ fs.writeFileSync(path.join(ticketTree, 'unexpected.txt'), 'change');
 assert.equal(successor.verify(inputs.key), false);
 assert.equal(JSON.parse(fs.readFileSync(ledger)).tasks.find(r => r.key === inputs.key).continuation, undefined);
 successor.finish(inputs.key, { status: 'done' }, sha);
+
+// A 0.4.73 tester stop after successful removals has no checkpoint to resume from.
+{
+  const key = 'legacy-tester-cleanup';
+  const source = 'legacy-tester-before';
+  const wt = path.join(config.worktreeRoot, key);
+  git(config.repoDir, 'worktree', 'add', '-q', '-b', key, wt, sha);
+  const folder = path.join(config.sharedDir, key);
+  fs.mkdirSync(folder);
+  const context = { wt, dir: folder };
+  const task = { key, branch: key, codexFacts: {}, noAnalysis: 'tail' };
+  const gate = policy.open(dir, config, source, owner);
+  const runDir = path.join(config.sharedDir, 'runs', source);
+  fs.writeFileSync(path.join(folder, 'BRIEF.md'), 'acceptance\nrun: ' + source + ' ' + runDir + ' pid 123 host codex 2026-12-07\n');
+  gate.begin(task, context, sha);
+
+  const counts = { testerReds: 0, trainReds: 0, rejections: 0 };
+  const row = { task: key, status: 'stopped', stopHead: sha, infrastructureStage: 'tester', counts,
+    leftovers: ['tester: process 11', 'tester: process 12'] };
+  const request = { ...requestBefore, runId: source, pluginVersion: '0.4.73', args: { config, tasks: [task] } };
+  const result = { runId: source, exitCode: 3, admission: { version: 1, tasks: { [key]: 'held' } }, results: [row] };
+  fs.mkdirSync(path.join(runDir, 'tasks'), { recursive: true });
+  const save = (name, data) => fs.writeFileSync(path.join(runDir, name + '.json'), JSON.stringify(data));
+  save('request', request);
+  save('results', result);
+  save('tasks/' + key, { state: 'ended', result: row });
+  gate.finish(key, row, sha);
+  const previous = JSON.parse(fs.readFileSync(ledger)).tasks.find(entry => entry.key === key);
+  assert.equal(previous.count, 0);
+  assert.equal(previous.continuation, undefined);
+
+  const handoff = { ...auth, runId: source, task: key };
+  save('handoff.restart-' + key, handoff);
+  save('handoff.restart.confirmed-' + key, { ...handoff,
+    digest: require('crypto').createHash('sha256').update(proof).digest('hex') });
+  const start = 'Continue with the committed implementation after diagnosing the tester stop';
+  const next = { ...task, restartOf: source, restartToken: proof, prior: { ...counts }, start };
+  const restart = policy.open(dir, config, 'legacy-tester-after', owner);
+  assert.throws(() => restart.begin({ ...next }, context, sha), /coordinator diagnosis required/);
+
+  const [action] = CO.actions(runDir, request, { ...result, state: 'finished' });
+  assert.equal(action.approvalRequired, false);
+  CO.record(action, { token: action.token, diagnosis: 'tester infrastructure',
+    evidence: 'two resources were removed and final cleanup succeeded', next: start, route: 'coordinator' });
+  assert.doesNotThrow(() => restart.begin(next, context, sha),
+    'L1: admit an ordinary restart of the historical tester stop after successful removals');
+  assert.deepEqual(next.prior, counts);
+  assert.equal(next.start, start);
+  assert.equal(next.resumeAt, undefined);
+  assert.equal(context.continued, undefined);
+  restart.finish(key, { status: 'done' }, sha);
+}
 
 // A stopped tester after an owner-approved fresh analysis. The local workflow count is not the ledger count.
 fs.unlinkSync(path.join(ticketTree, 'unexpected.txt'));
@@ -198,7 +268,6 @@ Object.assign(entry, { state: 'blocked', count: 4, head: sha, run, infrastructur
 fs.writeFileSync(ledger, JSON.stringify(data));
 const adminTest = (cmd, digest = 'missing') => spawnSync(process.execPath, [require.resolve('../scripts/codex-review'),
   cmd, file, inputs.key, run, sha, 'checked tester evidence', digest], { encoding: 'utf8' });
-const CO = require('../scripts/chain-coordinator');
 const inbox = () => CO.actions(origin, request, { state: 'finished', exitCode: 3, results: [halt] })[0];
 assert.equal(inbox().approvalRequired, true);
 assert.equal(inbox().ledger.count, 4);
@@ -319,8 +388,12 @@ fs.writeFileSync(historyFile, historyText);
 {
   const old = JSON.parse(fs.readFileSync(path.join(origin, 'request.json')));
   const modern = { ...old, coordinatorVersion: 1 };
+  const { confirmedHead, ...legacyStop } = stoppedReview;
+  const done = { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [legacyStop] };
   save('request', modern);
-  const action = () => CO.actions(origin, modern, { state: 'finished', exitCode: 3, results: [stoppedReview] })[0];
+  save('results', done);
+  save('tasks/' + inputs.key, { state: 'ended', result: legacyStop });
+  const action = () => CO.actions(origin, modern, { ...done, state: 'finished' })[0];
   const next = () => ({ ...checkedTask(), start: 'Close G2 and verify the regression' });
   assert.equal(action().approvalRequired, false);
   assert.throws(() => checkGate.begin(next(), target, sha), /diagnosis/);
@@ -333,8 +406,15 @@ fs.writeFileSync(historyFile, historyText);
   }
   for (const bad of [{ prior: {} }, { start: ' ' }, { priorReason: 'reset' }, { resumeAt: 'tester' }])
     assert.throws(() => checkGate.begin({ ...next(), ...bad }, target, sha), /exact prior/);
+  assert.throws(() => checkGate.begin(next(), target, 'f'.repeat(40)), /diagnosis/);
+  assert.throws(() => checkGate.begin({ ...next(), restartToken: '0'.repeat(32) }, target, sha), /mismatch/);
+  save('tasks/' + inputs.key, { state: 'ended', result: { ...legacyStop, leftovers: [] } });
+  assert.throws(() => checkGate.begin(next(), target, sha), /diagnosis/);
+  save('tasks/' + inputs.key, { state: 'ended', result: legacyStop });
   const successor = next();
   checkGate.begin(successor, target, sha);
+  assert.equal(successor.resumeAt, undefined);
+  assert.deepEqual(successor.prior, legacyStop.counts);
   assert.equal(successor.codexFacts.checkedAnalysis, true);
   assert.equal(checkGate.verify(inputs.key), true);
   assert.equal(action().ledger.count, 5);
@@ -368,6 +448,8 @@ fs.writeFileSync(historyFile, historyText);
   fs.rmSync(folder, { recursive: true });
   fs.unlinkSync(action().report);
   save('request', old);
+  save('results', { ...done, results: [stoppedReview] });
+  save('tasks/' + inputs.key, { state: 'ended', result: stoppedReview });
   resetLedger();
 }
 {

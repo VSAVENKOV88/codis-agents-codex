@@ -44,7 +44,7 @@ function fill(cmd, config, wt) {
 }
 
 // Glob -> RegExp by the rule above.
-function globRe(g) {
+function globRe(g, literalPaths = false) {
   let re = '';
   for (let i = 0; i < g.length; i++) {
     const c = g[i];
@@ -53,40 +53,123 @@ function globRe(g) {
     else if (c === '?') re += '[^/]';
     else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
-  return new RegExp(`^${re}$`);
+  return new RegExp(`^${re}$`, literalPaths ? 's' : '');
 }
-const matches = (globs, file) => globs.some((g) => (g.includes('/') ? globRe(g).test(file) : globRe(g).test(path.posix.basename(file))));
+const matches = (globs, file, literalPaths = false) =>
+  globs.some(g => globRe(g, literalPaths).test(g.includes('/') ? file : path.posix.basename(file)));
+const fullSha = /^[a-fA-F0-9]{40}$/;
+const failed = r => r.error || r.status !== 0;
+const gitIn = (cwd, env) => args =>
+  TG.run(['-C', cwd, ...args], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
+
+function imageChanges(git, revisions, globs, pinned) {
+  // With rename detection off, either side can match imageFiles. NUL preserves raw path boundaries.
+  // Pinned comparisons also count gitlink changes regardless of local submodule settings.
+  const submodules = pinned ? ['--ignore-submodules=none'] : [];
+  const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', ...submodules, '--name-only', '-z', ...revisions, '--']);
+  if (failed(diff)) return null;
+  return diff.stdout.split('\0').filter(f => f && matches(globs, f, pinned));
+}
 
 // Freshness is a snapshot of two committed trees, never a comparison of commit identities or merge bases.
-// The probe is project-owned; only its validated SHA may leave this boundary, never its raw diagnostics.
-function freshness(config, { target, wt, env = process.env } = {}) {
+// The selector supplies its verified target and Git context so both comparisons use the same worktree.
+function freshness(config, { target, wt, env = process.env, pinned } = {}) {
   const stand = config.stand;
   if (!stand) return null;
   const result = { project: stand.project, target: wt ? 'HEAD' : target || null, targetSha: null, imageBase: null, files: [] };
   const state = (name, reason) => Object.assign(result, { state: name, ...(reason ? { reason } : {}) });
-  if (!wt && !target) return state('unchecked', 'target not specified');
+  if (!wt && !target && !pinned) return state('unchecked', 'target not specified');
   if (!stand.imageBase) return state('unchecked', 'imageBase not configured');
   if (!stand.imageFiles.length) return state('unchecked', 'no image files configured');
-  const cwd = wt || config.repoDir;
-  const git = args => TG.run(['-C', cwd, ...args], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 });
-  const ref = git(['rev-parse', '--verify', '--end-of-options', `${wt ? 'HEAD' : target}^{commit}`]);
-  if (ref.status !== 0 || !/^[a-f0-9]{40}\n?$/.test(ref.stdout || '')) return state('unknown', 'cannot resolve target commit');
-  result.targetSha = ref.stdout.trim();
+  const git = pinned ? pinned.git : gitIn(wt || config.repoDir, env);
+  if (pinned) {
+    result.targetSha = pinned.baseSha;
+  } else {
+    const ref = git(['rev-parse', '--verify', '--end-of-options', `${wt ? 'HEAD' : target}^{commit}`]);
+    if (failed(ref) || !/^[a-f0-9]{40}\n?$/.test(ref.stdout || '')) return state('unknown', 'cannot resolve target commit');
+    result.targetSha = ref.stdout.trim();
+  }
   const run = command => spawnSync('zsh', ['-c', fill(command, config, wt)], {
     cwd: stand.cwd || config.repoDir, env: { ...env, CODIS_AGENTS_CONFIG: config.configPath || env.CODIS_AGENTS_CONFIG }, encoding: 'utf8',
   });
   const up = run(stand.status);
-  if (up.status !== 0) return state('down', `status exit ${up.status === null ? 'unavailable' : up.status}`);
+  if (failed(up)) return state('down', `status exit ${up.error || up.status === null ? 'unavailable' : up.status}`);
   const probe = run(stand.imageBase);
-  if (probe.status !== 0) return state('unknown', `imageBase exit ${probe.status === null ? 'unavailable' : probe.status}`);
+  if (failed(probe)) return state('unknown', `imageBase exit ${probe.error || probe.status === null ? 'unavailable' : probe.status}`);
   if (!/^[a-fA-F0-9]{40}\n?$/.test(probe.stdout || '')) return state('unknown', 'imageBase must return one full commit SHA');
-  result.imageBase = probe.stdout.trim().toLowerCase();
-  const base = git(['cat-file', '-t', result.imageBase]);
-  if (base.status !== 0 || base.stdout.trim() !== 'commit') return state('unknown', 'imageBase commit unavailable');
-  const diff = git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', result.imageBase, result.targetSha, '--']);
-  if (diff.status !== 0) return state('unknown', 'cannot compare image trees');
-  result.files = diff.stdout.split('\0').filter(f => f && matches(stand.imageFiles, f));
+  const imageBase = probe.stdout.trim().toLowerCase();
+  if (!pinned) result.imageBase = imageBase;
+  const base = git(['cat-file', '-t', imageBase]);
+  if (failed(base) || base.stdout.trim() !== 'commit') return state('unknown', 'imageBase commit unavailable');
+  result.imageBase = imageBase;
+  const files = imageChanges(git, [imageBase, result.targetSha], stand.imageFiles, Boolean(pinned));
+  if (files === null) return state('unknown', 'cannot compare image trees');
+  result.files = files;
   return state(result.files.length ? 'stale' : 'fresh');
+}
+
+// Internal Codex preflight. The caller supplies the launch-time validation result and trusted environment.
+// The decision carries evidence for the caller. A stack declaration only determines whether a stack can be requested.
+function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseSha, headSha, env = process.env }) {
+  const evidence = { baseSha: null, headSha: null, imageBase: null, taskFiles: null, freshnessFiles: null };
+  const decide = (decision, reason) => ({ decision, reason, coordinator: decision === 'unavailable', ...evidence });
+  const refuse = reason => decide('unavailable', reason);
+  if (!needsDocker) return decide('skip', 'docker-not-needed');
+  const { config, errors } = launchConfig || {};
+  if (!config || !Array.isArray(errors) || errors.length ||
+      typeof config.repoDir !== 'string' || !path.isAbsolute(config.repoDir)) {
+    return refuse('invalid-launch-config');
+  }
+  const stand = config.stand;
+  if (stand && (!Array.isArray(stand.imageFiles) || typeof stand.status !== 'string' || !Array.isArray(stand.ports))) {
+    return refuse('invalid-launch-config');
+  }
+  if (typeof worktree !== 'string' || !path.isAbsolute(worktree)) return refuse('invalid-worktree');
+
+  // Git must read the task's actual objects even when the caller's environment points elsewhere.
+  const probeEnv = Object.fromEntries(Object.entries(env).filter(([k]) =>
+    !k.startsWith('GIT_') && k !== 'CODIS_AGENTS_CONFIG' && k !== 'CLAUDE_PROJECT_DIR'));
+  const git = gitIn(worktree, { ...probeEnv, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' });
+  const root = git(['rev-parse', '--is-inside-work-tree', '--show-prefix']);
+  if (failed(root) || root.stdout !== 'true\n\n') return refuse('invalid-worktree');
+  const exactCommit = sha => {
+    if (typeof sha !== 'string' || !fullSha.test(sha)) return null;
+    const normalized = sha.toLowerCase();
+    const object = git(['cat-file', '-t', normalized]);
+    return !failed(object) && object.stdout.trim() === 'commit' ? normalized : null;
+  };
+  evidence.baseSha = exactCommit(baseSha);
+  if (!evidence.baseSha) return refuse('invalid-task-base');
+  evidence.headSha = exactCommit(headSha);
+  if (!evidence.headSha) return refuse('invalid-task-head');
+
+  const checkHead = () => {
+    const head = git(['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (failed(head) || !/^[a-f0-9]{40}\n$/.test(head.stdout || '')) return refuse('head-read-failed');
+    const observedHead = head.stdout.trim();
+    if (observedHead !== evidence.headSha) return { ...refuse('head-changed'), observedHead };
+    return null;
+  };
+  const initialFailure = checkHead();
+  if (initialFailure) return initialFailure;
+
+  const ownStack = reason => stackDeclared === true
+    ? decide('own-stack-required', reason)
+    : refuse('stack-not-declared');
+  function choose() {
+    if (!stand) return ownStack('no-shared-stand');
+    evidence.taskFiles = imageChanges(git, [`${evidence.baseSha}...${evidence.headSha}`], stand.imageFiles, true);
+    if (evidence.taskFiles === null) return refuse('task-diff-failed');
+    if (evidence.taskFiles.length) return ownStack('task-image-changed');
+
+    const r = freshness(config, { pinned: { git, baseSha: evidence.baseSha }, env: probeEnv });
+    evidence.imageBase = r.imageBase;
+    if (r.state !== 'fresh' && r.state !== 'stale') return refuse(r.reason);
+    evidence.freshnessFiles = r.files;
+    return r.state === 'fresh' ? decide('shared-stand', 'image-fresh') : refuse('image-stale');
+  }
+  const selection = choose();
+  return checkHead() || selection;
 }
 
 function freshnessText(r) {
@@ -95,7 +178,7 @@ function freshnessText(r) {
   return `stand ${r.state}: ${r.project}${r.reason ? ': ' + r.reason : ''}${r.imageBase ? '; base ' + r.imageBase : ''}${target}${r.files.length ? '; files ' + r.files.map(f => JSON.stringify(f)).join(', ') : ''}`;
 }
 
-module.exports = { loadStand, fill, globRe, matches, CMDS, freshness, freshnessText };
+module.exports = { loadStand, fill, globRe, matches, CMDS, freshness, freshnessText, selectStand };
 
 if (require.main === module) {
   const a = process.argv.slice(2);

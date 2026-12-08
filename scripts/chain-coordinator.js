@@ -8,6 +8,11 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const valid = r => ['diagnosis', 'evidence', 'next'].every(k => typeof r?.[k] === 'string' && r[k].trim())
   && ['owner', 'coordinator', 'closed'].includes(r.route);
 
+function matchesReport(row, saved) {
+  return valid(saved) && saved.token === row.token && saved.runId === row.runId &&
+    saved.task === row.task && saved.head === row.head;
+}
+
 function actions(dir, req, state) {
   if (req?.host !== 'codex') return [];
   const rows = [];
@@ -80,4 +85,4 @@ function record(row, input) {
   try { fs.linkSync(tmp, row.report); } finally { fs.unlinkSync(tmp); }
   return { recorded: row.report, route };
 }
-module.exports = { actions, inbox, record };
+module.exports = { actions, inbox, matchesReport, record };

@@ -4,6 +4,18 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.74 - 2026-12-08
+
+- Give subscribed single-task Codex completions 60 seconds for a matching stop report or success
+  acknowledgment, or 120 seconds with an active watch. Recheck every two seconds and verify the current
+  result and recipient before the one-shot queue fallback. Early and mixed events keep immediate delivery.
+- Use ordinary CLI stand tickets for Codex acceptance on a configured project stand. Confirm the holder's
+  issuance reset and verify holder identity for later reset and release. Recover complete unpublished
+  registrations from exited writers and leave ambiguous registrations for manual review. The feature
+  depends on the project's stand commands. The packaged process guards exercise those commands with stubs.
+- Allow eligible Codex continuations after successful cleanup. Stop the task if cleanup fails
+  and require diagnosis before restarting.
+
 ## 0.4.73 - 2026-12-08
 
 - After a recorded coordinator diagnosis, start a new chain on the same branch with exact prior counts and explicit start instructions. Preserve review history and confirmed handoffs.

@@ -81,6 +81,9 @@ has a run ID is already in your hands. Diagnose its stderr immediately. Never la
 If asked to wait in this chat, follow the role-chain --watch procedure. Report the stage and next
 action at each stop. When routing to the owner ask the concrete decision in the same response.
 A queued wake confirms queue acceptance only. Check pending peers even for a repeated notice.
+After processing a successful single-task result, use `status <runId> --ack <digest> --config <original-config>`
+from the subscribed chat with the current `wakeAckDigest` from status. Record stop diagnoses through the
+coordinator report procedure below.
 
 For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
 network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.

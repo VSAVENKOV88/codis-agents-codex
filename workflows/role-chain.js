@@ -1209,8 +1209,9 @@ async function chain(t0) {
     r = e.result
   }
   const lf = leftFail(st, 'end', await leftCheck(t, 'end'))
+  // The cleanup result gates the checkpoint. st.leftovers records resources already removed.
   if (!lf && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)
-      && st.head && !t.light && !st.leftovers.length) r.confirmedHead = st.head
+      && st.head && !t.light) r.confirmedHead = st.head
   const out = lf ? (r.status === 'stopped' ? Object.assign({}, r, { why: `${r.why}; ${lf}` }) : stop(t, lf, { review: r.review })) : r
   return withAn(st.leftovers.length ? Object.assign({}, out, { leftovers: st.leftovers }) : out)
 }

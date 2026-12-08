@@ -123,6 +123,15 @@ function observeConductor(cli) {
 }
 fs.appendFileSync(preload, `\n(${observeConductor.toString()})(${JSON.stringify(CR)});\n`);
 
+// Keep real sender and observer processes while shortening only their polling interval.
+function accelerateWake(cli, wake) {
+  const mode = process.argv[2];
+  if (!((process.argv[1] === cli && mode === 'wake') || (process.argv[1] === wake && mode === 'observe'))) return;
+  const timeout = global.setTimeout;
+  global.setTimeout = (fn, ms, ...args) => timeout(fn, ms === 2000 ? 1 : ms, ...args);
+}
+fs.appendFileSync(preload, `\n(${accelerateWake.toString()})(${JSON.stringify(CR)}, ${JSON.stringify(path.join(ROOT, 'scripts/chain-wake.js'))});\n`);
+
 function holdFakeRole(claude, codex) {
   const invoked = process.argv[1];
   const mode = process.argv[2];

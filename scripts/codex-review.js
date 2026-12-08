@@ -326,7 +326,7 @@ function coordinatorReturn(r, config, t, head) {
   if (req.profile !== profile(true) || req.runId !== r.run || done.exitCode !== 3 ||
       done.admission?.tasks?.[r.key] !== 'held' || registration.state !== 'ended' ||
       !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== head ||
-      head !== r.head || row.leftovers?.length || action?.stage !== 'coordinator' || action.cause)
+      head !== r.head || action?.stage !== 'coordinator' || action.cause)
     fail('coordinator diagnosis required for ' + r.run);
   const record = JSON.parse(readText(action.report));
   if (record.token !== action.token || record.head !== head || record.runId !== r.run ||
@@ -358,7 +358,7 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
   const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
   const legacyMechanism = row?.decisionRequired === undefined && row?.counts?.mechanism === true &&
     typeof row.mechanism === 'string' && row.mechanism.trim() && !row.infrastructureStage && !row.signal &&
-    !row.leftovers?.length && !r.continuation && row.why === row.fail && typeof row.why === 'string' &&
+    !r.continuation && row.why === row.fail && typeof row.why === 'string' &&
     /^programmer [1-9][0-9]*m?: status mechanism again after the analyst's pass( made in an earlier run \(prior\.mechanism\))? - the coordinator decides on the mechanism: $/.test(
       row.why.slice(0, -row.mechanism.length)) && row.why.endsWith(row.mechanism);
   if (req.host !== 'codex' || req.profile !== profile(true) || done.exitCode !== 3 ||

@@ -4,9 +4,21 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { createHash } = require('crypto');
+const { isDeepStrictEqual } = require('util');
+const { performance } = require('perf_hooks');
 const CJ = require('./chain-journal');
+const CB = require('./chain-brief');
+const CO = require('./chain-coordinator');
 const targetFile = (dir) => path.join(dir, 'wake-target.json');
 const recordFile = (dir) => path.join(dir, 'wake.json');
+const ackFile = (dir) => path.join(dir, 'wake-ack.json');
+const read = (dir, name) => CJ.readJsonSafe(path.join(dir, name));
+const readTarget = dir => CJ.readJsonSafe(targetFile(dir));
+const validTarget = target => !target?.error && typeof target?.thread === 'string' && target.thread.trim()
+  && !/[\x00-\x1f\x7f]/.test(target.thread)
+  && [target.codexHome, target.bin].every(value => typeof value === 'string' && path.isAbsolute(value) && !value.includes('\0'));
+
 function childEnv(base) {
   const env = { ...base };
   delete env.CODEX_THREAD_ID;
@@ -51,26 +63,95 @@ function watch(dir, thread, seconds) {
   CJ.writeAtomic(path.join(dir, 'watch.json'), { thread, until: Date.now() + seconds * 1000 + 5000 });
   return true;
 }
-async function handled(dir, target, req, result, task, pause = ms => new Promise(r => setTimeout(r, ms))) {
-  // Mixed outcomes and incomplete publication need their own signal.
-  if (task || req?.host !== 'codex' || req.args?.tasks?.length !== 1 ||
-      result?.runId !== path.basename(dir) || result.exitCode !== 3 ||
-      result.results?.length !== 1 || result.results[0]?.status !== 'stopped' ||
-      result.results[0].task !== req.args.tasks[0].key) return false;
-  const lease = CJ.readJsonSafe(path.join(dir, 'watch.json'));
-  const waiting = lease?.thread === target.thread && Number.isSafeInteger(lease.until) && lease.until > Date.now();
-  const state = { ...result, state: 'finished' };
-  // Receipt checks do not need the review ledger lock.
-  const identity = { host: req.host, args: req.args };
-  for (let i = 0; ; i++) {
-    const [row] = require('./chain-coordinator').actions(dir, identity, state);
-    if (!row || !row.task) return false;
-    if (row.stage !== 'analysis') {
-      const current = CJ.readJsonSafe(path.join(dir, 'results.json'));
-      return JSON.stringify(current) === JSON.stringify(result) &&
-        CJ.readJsonSafe(targetFile(dir))?.thread === target.thread;
-    }
-    if (!waiting || i >= 60) return false;
+function requestKeys(req, id) {
+  const tasks = req?.args?.tasks;
+  if (req?.host !== 'codex' || req.runId !== id || !Array.isArray(tasks) || !tasks.length) return;
+  const keys = tasks.map(task => task?.key);
+  if (!keys.every(key => typeof key === 'string' && CJ.KEY_RE.test(key))) return;
+  const unique = new Set(keys);
+  if (unique.size === keys.length) return unique;
+}
+
+function publicationMatches(result, id, keys) {
+  const rows = result?.results;
+  return keys && result?.runId === id && Number.isInteger(result.exitCode) &&
+    Array.isArray(rows) && rows.length === keys.size &&
+    isDeepStrictEqual(keys, new Set(rows.map(row => row?.task))) &&
+    (result.exitCode !== 0 || rows.every(row => row.status === 'done'));
+}
+
+function eligible(dir, req, result) {
+  const id = path.basename(dir);
+  const keys = requestKeys(req, id);
+  if (keys?.size !== 1 || !publicationMatches(result, id, keys)) return false;
+  if (!(result.exitCode === 0 || (result.exitCode === 3 && result.results[0].status === 'stopped'))) return false;
+  try { CB.admission(dir, id, req, result); } catch { return false; }
+  return true;
+}
+
+function ackDigest(dir, req, result, target = readTarget(dir)) {
+  if (!validTarget(target) || result?.exitCode !== 0 || !eligible(dir, req, result)) return;
+  return createHash('sha256').update(JSON.stringify([
+    fs.realpathSync(dir), req.runId, result.results[0].task, target.thread, target.codexHome, result,
+  ])).digest('hex');
+}
+
+function acknowledge(dir, thread, digest) {
+  const target = readTarget(dir);
+  const req = read(dir, 'request.json'), result = read(dir, 'results.json');
+  if (!thread || thread !== target?.thread || digest !== ackDigest(dir, req, result, target) ||
+      !isDeepStrictEqual(target, readTarget(dir)) ||
+      !isDeepStrictEqual(req, read(dir, 'request.json')) || !isDeepStrictEqual(result, read(dir, 'results.json'))) {
+    throw Error('wake acknowledgment requires the subscribed chat and current successful result digest');
+  }
+  CJ.writeAtomic(ackFile(dir), { runId: req.runId, task: result.results[0].task, thread, digest });
+}
+
+function successor(dir, id, key) {
+  try {
+    const runs = path.dirname(dir);
+    const address = CB.requestAddress(runs, id, key);
+    const pointer = CB.pointer(address.brief);
+    const candidates = pointer.id
+      ? [CB.validId(pointer.id) && pointer.id !== id && CB.evidence(runs, pointer.id, key)]
+      : CB.registered(runs, key, id);
+    const matches = candidates.filter(candidate =>
+      candidate?.host === 'codex' && candidate.brief === address.brief &&
+      (!pointer.id || CB.pointsTo(candidate, pointer)) &&
+      read(candidate.runDir, 'request.json')?.args?.tasks?.some(task => task.key === key && task.restartOf === id));
+    if (matches.length === 1) return matches[0].runId;
+  } catch { /* Successor evidence is supplementary to the diagnosis. */ }
+}
+
+function evidence(dir, target, req, result) {
+  if (result.exitCode === 0) {
+    const digest = ackDigest(dir, req, result, target);
+    const ack = CJ.readJsonSafe(ackFile(dir));
+    if (digest && ack?.digest === digest && ack.runId === req.runId &&
+        ack.task === result.results[0].task && ack.thread === target.thread) return { reason: 'success acknowledged' };
+    return;
+  }
+  const [row] = CO.actions(dir, req, { ...result, state: 'finished' });
+  if (!row?.task || row.stage === 'analysis') return;
+  const report = CJ.readLock(row.report).data;
+  if (!CO.matchesReport(row, report)) return;
+  const next = successor(dir, row.runId, row.task);
+  return { reason: 'stop reported', ...(next ? { successor: next } : {}) };
+}
+
+async function handled(dir, target, req, result, task, pause = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  // Early events, mixed outcomes and incomplete publication go straight to the queue.
+  if (task || !eligible(dir, req, result)) return;
+  const lease = read(dir, 'watch.json');
+  const watched = lease?.thread === target.thread && Number.isSafeInteger(lease.until) && lease.until > Date.now();
+  const steps = watched ? 60 : 30;
+  const deadline = performance.now() + steps * 2000;
+  const current = () => isDeepStrictEqual(req, read(dir, 'request.json')) &&
+    isDeepStrictEqual(result, read(dir, 'results.json')) && isDeepStrictEqual(target, readTarget(dir));
+  for (let i = 0; current(); i++) {
+    const proof = evidence(dir, target, req, result);
+    if (proof) return current() ? proof : undefined;
+    if (i >= steps || performance.now() >= deadline) return;
     await pause(2000);
   }
 }
@@ -112,7 +193,7 @@ function queue(target, message, cwd, stderr) {
   });
 }
 async function send(dir, exitCode, task) {
-  const target = CJ.readJsonSafe(targetFile(dir));
+  const target = readTarget(dir);
   if (!target || target.error) return;
   const file = task ? path.join(dir, 'wake-task-' + task + '.json') : recordFile(dir);
   let fd;
@@ -122,24 +203,51 @@ async function send(dir, exitCode, task) {
   const rec = { at: new Date().toISOString(), thread: target.thread, pid: process.pid };
   try { fs.writeSync(fd, JSON.stringify(rec) + '\n'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   try {
-    const result = CJ.readJsonSafe(path.join(dir, 'results.json'));
-    const state = result ? 'finished' : 'results.json missing';
-    const code = result && Number.isInteger(result.exitCode) ? result.exitCode : exitCode;
-    const req = CJ.readJsonSafe(path.join(dir, 'request.json'));
-    const config = req?.host === 'codex' && req.args?.config?.configPath;
-    const quote = x => /^[A-Za-z0-9_./:-]+$/.test(x) ? x : "'" + x.replaceAll("'", "'\\''") + "'";
-    const context = typeof config === 'string' && path.isAbsolute(config) ? ' --config ' + quote(config) : '';
+    const snapshot = () => ({ req: read(dir, 'request.json'), result: read(dir, 'results.json'), target: readTarget(dir) });
+    const req = read(dir, 'request.json'), result = read(dir, 'results.json');
+    const initial = { req, result, target };
+    const codex = req?.host === 'codex';
+    if (codex && validTarget(target)) {
+      try { await handled(dir, target, req, result, task); }
+      catch { /* Always notify on uncertain evidence. */ }
+    }
     const id = path.basename(dir);
+    const keys = requestKeys(req, id);
+    const sameRequest = ({ req }) => keys && isDeepStrictEqual(keys, requestKeys(req, id));
+    let current = codex ? snapshot() : initial;
+
+    // A success ACK binds the current result and recipient. A stop report carries no recipient.
+    let proof;
+    if (!task && sameRequest(current) && validTarget(current.target) &&
+        (current.result?.exitCode === 0 || isDeepStrictEqual(current, initial))) {
+      try {
+        if (eligible(dir, current.req, current.result)) proof = evidence(dir, current.target, current.req, current.result);
+      } catch { /* Always notify on uncertain evidence. */ }
+    }
+    if (proof) {
+      const verified = snapshot();
+      if (isDeepStrictEqual(current, verified)) {
+        return CJ.writeAtomic(file, { ...rec, thread: current.target.thread, suppressed: true,
+          ...proof, checkedAt: new Date().toISOString() });
+      }
+      current = verified;
+    }
+
+    // Only the address may change while this sender owns the claim.
+    const delivery = validTarget(current.target) ? { ...current.target, bin: target.bin } : target;
+    rec.thread = delivery.thread;
+    const finished = codex ? sameRequest(current) && publicationMatches(current.result, id, keys) : Boolean(current.result);
+    const state = finished ? 'finished' : current.result ? 'results.json unverified' : 'results.json missing';
+    const code = finished && Number.isInteger(current.result.exitCode) ? current.result.exitCode : exitCode;
+    const config = (finished ? current.req : keys && req)?.args?.config?.configPath;
+    const quote = x => /^[A-Za-z0-9_./:-]+$/.test(x) ? x : "'" + x.replaceAll("'", "'\\''") + "'";
+    const context = codex && typeof config === 'string' && path.isAbsolute(config) ? ' --config ' + quote(config) : '';
     const event = task ? 'task stopped while peers may still run' : 'ended (' + state + ', exit ' + code + ')';
-    const action = req?.host === 'codex' && (task || code !== 0) ? ' Coordinator: inspect pending stops now. Do not retry automatically.' : '';
+    const action = codex && (task || code !== 0) ? ' Coordinator: inspect pending stops now. Do not retry automatically.' : '';
     const message = 'codis-agents: run ' + id + ' ' + event + '.' + action + ' Read: node ' +
       quote(path.join(__dirname, 'chain-run.js')) + ' status ' + quote(id) + context;
-    let skip = false;
-    try { skip = await handled(dir, target, req, result, task); }
-    catch { /* Always notify on uncertain evidence. */ }
-    if (skip) return CJ.writeAtomic(file, { ...rec, suppressed: true, reason: 'stop reported', checkedAt: new Date().toISOString() });
     rec.queueStartedAt = new Date().toISOString();
-    const child = queue(target, message, dir, 'pipe');
+    const child = queue(delivery, message, dir, 'pipe');
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (s) => { stderr = (stderr + s).slice(-4096); });
     if (child.pid) { rec.queuePid = child.pid; CJ.writeAtomic(file, rec); }
@@ -150,4 +258,4 @@ async function send(dir, exitCode, task) {
     CJ.writeAtomic(file, { ...rec, ...outcome, completedAt: new Date().toISOString(), stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { watch, handled, childEnv, capture, attach, view, launch, send, queue, observe };
+module.exports = { watch, handled, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };

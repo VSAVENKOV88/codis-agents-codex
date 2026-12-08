@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.73-informational" alt="Version 0.4.73"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.74-informational" alt="Version 0.4.74"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -245,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
- ├── scripts/      60 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+ ├── scripts/      62 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        218 test files of the plugin itself (npm test)
+└── tests/        222 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -459,7 +459,7 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 | `hooks/hooks.json` | PreToolUse on Bash: refuses `git add -A` / `git add .`, pushes to protected branches or of protected tags, and `git remote set-head` / writes of `git symbolic-ref refs/remotes/<remote>/HEAD` / `git update-ref` on it and `git update-ref --stdin`, in any letter case, Unicode case folding included (they move the default branch the hooks protect); an abbreviated long option (`--del`, `--mi`) counts as the option; with `--git-dir` / `--work-tree` / `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` the config is looked up from those paths too and a push is refused (use `-C`); git's global options before the subcommand are read by a table measured against git, and one outside it is refused; a commit or a reset of the arc branch under a live train (`<sharedDir>/train/lock/owner.json` names it as `base`): wait for the train (`train.js status`) or ride as a passenger |
 | `scripts/slots.zsh`, `heavy.sh`, `medium.sh` | memory slots for heavy and medium jobs, with a FIFO queue |
 | `scripts/slot-holder.zsh`, `slot-group.pl`, `slot-hold.sh` | the holder of a slot (its own process group; it stops the command's group), the process groups, exec markers and code files of slot commands (perl: the leader of the command's group waits for it with `waitpid` and writes its code to `<slot>.rc.<pgid>`), and a slot held while stdin stays open (for the adapter of a codex role) |
-| `scripts/stand.sh`, `stand.js` | the ticket of the project's shared stand (queue, holder, reset at issue and release) and its commands from the config |
+| `scripts/stand.sh`, `stand.js`, `stand-ticket.js` | the shared stand ticket, its configured commands and the Codex adapter for an ordinary ticket |
 | `scripts/slot-journal.js` | summary of the slot journal: queue wait and hold per class and per worktree |
 | `scripts/guards-all.sh` | a full guard run of one worktree in a heavy slot, with a shared worker budget; an absolute worktree path brings its own project config (`config.js path --from <dir>`: the nearest `.claude/codis-agents.json` from it upwards, over `$CLAUDE_PROJECT_DIR` and the cwd; an explicit `$CODIS_AGENTS_CONFIG` still wins), a relative name is resolved by the config of the cwd as before - or on the remote runner (`scripts/guards-remote.js`, machine key `remote` with project key `remoteRun`; `--local` keeps it here); `--select <base>` runs only the selection of the task's diff (`guards-select.js --only-args` into `guardSubsetCommand`, its own log `guards-<name>.select.txt`, the quarantine read only, nothing selected - exit 0 and nothing runs, an unknown base - 65; remotely only with `remoteRun.subsetCommand`); `--guards <names file>` runs the same selection mode for the guards of a JSON array of names (the attribution of a red train); new reds rerun alone (`guardRerun`); a run on the same HEAD with a clean tracked tree that ended with exit 0 is not repeated ("reused, HEAD <sha>" and the saved summary; `--force` runs anyway); the main working copy of a repository is refused with 78 (`--main-checkout` runs it, for a project without worktrees); flaky guards go into the project's quarantine (`guardBaseline`); a remote run sends it with the run, the runner's own call `--quarantine-read-only` subtracts it without writing, and this machine writes the flaky guards of the log that comes back (a broken quarantine or a refused transfer: exit 69); `--no-quarantine` neither reads nor writes it; in a guard run of a codex role (`CODIS_GUARDS_EXEC`) the guards of `guardNeeds` never run (`{skipArgs}`, or left out of a selection) and a run that would be green exits 79 incomplete |
 | `scripts/main-checkout.js` | is a directory the main working copy of its repository (git-dir == git-common-dir)? 78 with the reason and `wt-setup.sh`, 0 for a linked worktree or with `--main-checkout`; `GIT_*` variables are ignored, and a git error inside a tree with `.git` above it is 78 with git's error; used by `guards-all.sh` and `env-check.js --worktree` |
@@ -768,8 +768,8 @@ Verify the target in the start response. Use `node <plugin>/scripts/chain-run.js
 from the intended TUI to attach or transfer delivery on a supporting live run. Status without the flag
 reads the result without changing the target.
 
-The sender makes one `codex queue` attempt after finalization. Status and `wake.json` show the receipt
-(`sending`, `failed` or `queued`). A live daemon can start the turn with the TUI closed. With the daemon stopped,
+The sender can make one `codex queue` attempt after finalization. Status and `wake.json` show the receipt
+(`sending`, `failed`, `queued` or `suppressed` with its reason). A live daemon can start the turn with the TUI closed. With the daemon stopped,
 the message can remain queued until the thread opens. Queue success confirms enqueueing. Use `results.json`
 for the verdict. If a notice reports a publication failure and status finds no result, check status once more
 and report the runId and failure if it remains unavailable. Use manual status when delivery is unavailable.
@@ -1550,7 +1550,8 @@ turn by ticket. `scripts/stand.sh`:
 - `take` waits in the queue (FIFO, "waiting for the stand ticket <project>, position N in queue" at least every
   `SLOT_SAY` s) and then holds the ticket for as long as it runs: start it in the background; the line
   `ticket taken by <worktree>` says it is yours. Refused while the stand is not up (its `status` fails); the project's
-  `reset` runs before the ticket is given.
+  `reset` runs before the ticket is given. A repeat from the same directory uses no new queue number.
+  It returns 75 during issuance or release, and 0 once the ticket is issued, including during an explicit reset.
 - `deploy [<wt>]` runs the project's deploy of the holder's worktree in a medium slot; `reset` - the project's reset;
   `release` - reset while still held, then free. For another worktree than the holder's all three are refused
   ("the ticket is held by <wt>"); `release --force` is the coordinator's and is journaled.
@@ -1558,10 +1559,23 @@ turn by ticket. `scripts/stand.sh`:
 - `image-diff --base <ref>` - do the worktree's commits since `<ref>` touch `imageFiles` (exit 1: the task builds its
   own stack).
 
+The Codex adapter runs one ordinary background `take` with the call's pinned config and worktree. A private
+readiness pipe confirms the holder's own issuance reset. The adapter tracks queue position and issuance by PID,
+including for worktree paths containing line breaks. Reset and release verify the PID and acquisition time
+before touching the stand. A stand-only lock serializes resets and releases while the shared slot admission lock
+remains available to other work. A lost adapter's holder exits at the next parent check. The next take must reset
+before reporting a clean ticket.
+
+Registration changes run in the shell that holds the admission lock. `take` and `release` on a free stand can
+recover a complete unpublished registration after confirming that its writer has exited. Recovery retires the
+writer's remaining stand queue entry before removing the registration. Ambiguous records stay in place for manual
+review. Only the matching holder removes its release record. Release returns exit 75 when completion cannot be
+confirmed.
+
 Optional `stand.imageBase` enables freshness checks. This read-only project command runs in the pinned
 `stand.cwd` (or `repoDir`) and must print exactly one full 40-digit commit SHA, optionally followed by one newline:
-the actual image base, not the last deployed commit. Diagnostics belong on stderr. The plugin never parses the
-human-readable status output and never prints raw probe stdout/stderr. An adapter for a project's JSON status
+the actual image base, not the last deployed commit. Diagnostics belong on stderr. The freshness check never parses the
+project's status output or prints raw probe stdout/stderr. An adapter for a project's JSON status
 belongs in that project's config.
 
 Freshness compares the two committed trees with the exact `stand.imageFiles` globs, including additions, deletions
@@ -1911,7 +1925,16 @@ MIT
 ### Active monitoring in the subscribed Codex chat
 
 Use `chain-run.js status <runId> --watch 120 --config <file>` for a bounded wait that returns early
-for pending stops, including while peers run. Repeat while monitoring. Ordinary status and --wait
-remain read-only. Only a watched single-task stop gets a reporting window of up to two minutes.
-A matching coordinator report suppresses the pending send. Missing evidence falls back to the queue.
-Already queued messages cannot be recalled. Wake timestamps describe the sender, never display time.
+for pending stops, including while peers run. Repeat while monitoring. Ordinary status and `--wait` are read-only.
+
+For an eligible subscribed single-task Codex result (`3/stopped` or `0/done`), the detached sender checks
+every two seconds for up to 60 seconds, or 120 seconds with an active watch from the subscribed chat.
+A matching diagnosis for a stop or an explicit acknowledgment for a success can end the wait early.
+After processing a successful result, run `chain-run.js status <runId> --ack <digest> --config <file>`
+from the subscribed chat, using the current `wakeAckDigest` from status. The acknowledgment applies to that
+published result and recipient. A registered successor can be included in the stop receipt alongside
+the diagnosis. Early or mixed events and incomplete publications go straight to the queue.
+
+The sender checks the publication and recipient again before deciding. Missing evidence falls back to the
+queue. Results, task lock release and the inbox are available independently of delivery. Already queued
+messages cannot be recalled. Wake timestamps describe queue activity and suppression decisions.

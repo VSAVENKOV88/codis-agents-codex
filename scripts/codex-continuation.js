@@ -47,9 +47,10 @@ function capture(result, head, before, after, count, analyzed = false) {
       !after?.reports?.analyst || !Number.isSafeInteger(result.counts?.rejections) ||
       result.counts.rejections < 0 || result.counts.rejections > count)) return null;
   const at = result?.infrastructureStage;
+  // The workflow confirms HEAD after successful cleanup. leftovers lists completed removals.
   if (!before || !after?.clean || before.digest !== after.digest || !stages.includes(at)
       || (result.recovery && result.recovery.state !== 'clean')
-      || result.status !== 'stopped' || result.signal || result.decisionRequired || result.leftovers?.length
+      || result.status !== 'stopped' || result.signal || result.decisionRequired
       || result.confirmedHead !== head || after.head !== head || !result.counts || (!restricted && result.counts.rejections !== count)
       || (after.needsMatrix && !after.reports.analyst) || !after.reports.prog || !after.reports.test || (at === 'train' && (!after.reports.review
         || (after.security && !after.reports['review-sec']) || result.train?.verdict !== 'environment'))) return null;

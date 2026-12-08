@@ -424,6 +424,40 @@ async function run(script, task = T, extra = {}) {
   x = await run({ pre: [PRE], prog: [PROG], test: [{ verdict: 'green', summary: '' }], review: [D0] });
   ok('passing post-checks are not repeated', !retries(x).length, x.full);
 
+  const removed = { ok: true, found: ['process 11'], removed: ['process 11'], remaining: [] };
+  const remaining = { ...removed, ok: false, remaining: ['process 12'] };
+  const testerEnv = { pre: [PRE], prog: [PROG], test: [{ verdict: 'environment', environment: 'host check unavailable', summary: '' }] };
+  const codexTask = { ...T, codexFacts: facts };
+  for (const [label, left, expected] of [
+    ['empty cleanup', [LOK, LOK], []],
+    ['tester cleanup', [removed, LOK], ['tester: process 11']],
+    ['end cleanup', [LOK, removed], ['end: process 11']],
+    ['tester retry', [remaining, LOK, LOK], ['tester: process 11']],
+    ['end retry', [LOK, remaining, LOK], ['end: process 11']],
+  ]) {
+    x = await run({ ...testerEnv, left }, codexTask);
+    ok(`Codex checkpoint after ${label} preserves the cleanup log`,
+      x.r.infrastructureStage === 'tester' && x.r.confirmedHead === 'T' &&
+      JSON.stringify(x.r.leftovers || []) === JSON.stringify(expected), JSON.stringify(x.r));
+  }
+  for (const [label, failure, reason] of [
+    ['remaining resources', remaining, 'process 12'],
+    ['cleanup error', { ...removed, ok: false, error: 'cleanup failed' }, 'cleanup failed'],
+    ['missing cleanup result', null, 'returned no result'],
+  ]) {
+    x = await run({ ...testerEnv, left: [LOK, failure, failure] }, codexTask);
+    ok(`Codex end check with ${label} prevents a checkpoint`,
+      x.r.status === 'stopped' && !x.r.confirmedHead && x.r.why.includes(reason), JSON.stringify(x.r));
+    x = await run({ ...testerEnv, left: [failure, failure, LOK] }, codexTask);
+    // The conductor validates the combined post-check before the workflow sees its cleanup result.
+    const postReason = CONDUCTOR && failure === null ? '$.left: expected object, got null' : reason;
+    ok(`Codex tester check with ${label} prevents a checkpoint even if end cleanup passes`,
+      x.r.status === 'stopped' && !x.r.confirmedHead && x.r.why.includes(postReason), JSON.stringify(x.r));
+  }
+  x = await run({ ...testerEnv, left: [removed, LOK] });
+  ok('Claude reports cleanup without creating a Codex checkpoint',
+    !x.r.confirmedHead && x.r.leftovers?.join() === 'tester: process 11', JSON.stringify(x.r));
+
   // Security reviewer (t.security): together with the reviewer (p-review P3), one post-check after both; done only if both are done.
   const TS = Object.assign({}, T, { security: true });
   x = await run({ pre: [PRE], prog: [PROG], test: [{ verdict: 'green', summary: '' }], review: [D], sec: [D] }, TS);
