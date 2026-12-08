@@ -535,6 +535,33 @@ test('CH18 ordinary close after holder revocation preserves an already returned 
   assert.equal(outcome.operationRc, 9, 'the completed reset error must survive holder revocation');
 });
 
+test('CH18 ordinary close preserves a reset error when the holder exits during close', async t => {
+  const { service, latest, stage, send, attempts } = ticketFixture(t);
+  const { generation: gen } = await send(msg('take', 'take'));
+  const holder = latest('take');
+  holder.stdio[3].end('1.001\n');
+  await turn();
+  const reset = msg('reset', 'failed-reset', gen);
+  const delivery = stage(reset);
+  service.scan();
+  await turn();
+
+  const closing = service.close();
+  await turn();
+  assert.equal(readAnswer(service, reset, delivery), null);
+  latest('reset').finish(9);
+  holder.finish(0);
+  await turn();
+
+  assert.deepEqual(attempts, ['take', 'reset']);
+  assert.equal(readAnswer(service, reset, delivery)?.rc, 9);
+  const outcome = await closing;
+  assert.equal(outcome.phase, 'revoked');
+  assert.equal(outcome.rc, 77);
+  assert.equal(outcome.cleanup, 'unconfirmed');
+  assert.equal(outcome.operationRc, 9);
+});
+
 for (const phase of ['waiting', 'issuing']) {
   test(`CH17 stop during ${phase} interrupts concurrent status commands and ignores late readiness`, async t => {
     const { service, latest, stage, send, signals, attempts } = ticketFixture(t);
