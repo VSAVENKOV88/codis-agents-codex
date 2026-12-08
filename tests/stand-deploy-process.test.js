@@ -85,6 +85,11 @@ function fixture(t) {
   stub('memory_pressure', "echo 'System-wide memory free percentage: 20%'");
   stub('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapouts: 0.\\n'");
   stub('df', "printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/dev/test 100000 99679 321 100%% /\\n'");
+  stub('cat', `
+    if [ "$#" = 0 ] && [ -f ${quote(field('watch-marker'))} ]; then
+      : > ${quote(field('reading-context'))}
+    fi
+    exec /bin/cat "$@"`);
   stub('git', `
   for arg do
     if [ "$arg" = fetch ] || [ "$arg" = --is-inside-work-tree ]; then
@@ -179,6 +184,7 @@ function fixture(t) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const commands = [];
+  const signals = [];
   const cliEnv = { ...env, CODIS_AGENTS_CONFIG: configPath, SLOT_OS: 'darwin', SLOT_POLL: '0.1' };
   function shellStart(args, stdio = 'ignore') {
     return track(spawn('/bin/zsh', ['-f', ...args], { detached: true, cwd: worktree, env: cliEnv, stdio }));
@@ -190,10 +196,33 @@ function fixture(t) {
     await until(() => /^acquired /m.test(output));
     return { child, release: () => { child.stdin.end('release\n'); return child.closed; } };
   }
-  async function service(callId = 'owner', deployAdapter = trusted, { deferTakeExit, ...dependency } = {}) {
+  async function service(callId = 'owner', deployAdapter = trusted, { deferTakeExit, delayMarker, ...dependency } = {}) {
     const launches = createLaunches({
+      kill(pid, signal) {
+        if (signal !== 0) signals.push({ pid, signal, callId });
+        return process.kill(pid, signal);
+      },
       start(file, args, opts) {
-        const child = track(spawn(file, args, { ...opts, env: { ...opts.env, SLOT_OS: 'darwin', SLOT_POLL: '0.1' } }));
+        const launchOpts = { ...opts, env: { ...opts.env, SLOT_OS: 'darwin', SLOT_POLL: '0.1' } };
+        let child;
+        if (delayMarker && args[2] === 'deploy-pinned') {
+          const diagnostics = field('worker-stderr');
+          const stderr = fs.openSync(diagnostics, 'w');
+          try {
+            child = track(spawn(file, args, { ...launchOpts, stdio: ['pipe', 'pipe', stderr] }));
+          } finally {
+            fs.closeSync(stderr);
+          }
+          // Make the shell reach its input pipe or reject the missing slot marker before this spawn returns.
+          const deadline = Date.now() + 5000;
+          const pause = new Int32Array(new SharedArrayBuffer(4));
+          while (!exists(field('reading-context')) && !read(diagnostics).includes('has no exec marker')) {
+            assert.ok(Date.now() < deadline, 'worker did not reach the slot marker barrier');
+            Atomics.wait(pause, 0, 0, 10);
+          }
+        } else {
+          child = track(spawn(file, args, launchOpts));
+        }
         commands.push({ args, pid: child.pid, callId, child });
         if (deferTakeExit && args[2] === 'take') {
           // Leave the cached generation live in the service while a real successor takes the host lock.
@@ -260,7 +289,7 @@ function fixture(t) {
     .map(name => path.join(path.dirname(owner.instance.box), name, 'repo'));
   return {
     root, worktree, config, prepare, trusted, field, git, baseSha, headSha,
-    service, shell, shellStart, blockSlot, effects, commands, lockDir, queued, copies,
+    service, shell, shellStart, blockSlot, effects, commands, signals, lockDir, queued, copies,
     flushExits: () => { for (const flush of heldExits.splice(0)) flush(); },
   };
 }
@@ -291,6 +320,17 @@ test('D01/02/08/12 and G3 deploy only the current ordinary ticket, publish proof
   assert.equal(exists(f.effects()[0].wt), false);
   assert.equal((await owner.send('status', 'dirty')).clean, false);
   assert.equal((await owner.send('reset', 'reset', generation)).clean, true);
+});
+
+test('D01 waits for marker publication before entering the medium slot', { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  put(f.field('watch-marker'));
+  const owner = await f.service('owner', undefined, { delayMarker: true });
+  const generation = await owner.take();
+  const result = await owner.send('deploy', 'with-marker', generation);
+  assert.equal(result.rc, 0);
+  assert.equal(result.commit, f.headSha);
+  assert.equal(f.effects().length, 1);
 });
 
 test('D09/12/14 and G1–G2 verify the configured project receipt independently of command and release codes', { timeout: 24_000 }, async t => {
@@ -512,7 +552,16 @@ test('D11/16 stop the call during queueing, copy, admission, effect and receipt 
         if (process.env.CODIS_TEST_REAL_PS === '1') assert.equal(Number(ps(descendant, 'pgid')), worker.pid);
       }
       const began = Date.now();
-      const stopped = await owner.close({ stop: true });
+      const closing = owner.close({ stop: true });
+      const slot = f.commands.find(({ args }) => args.at(-1) === 'medium');
+      const holder = f.commands.find(({ args }) => args[2] === 'take');
+      const worker = f.commands.find(({ args }) => args[2] === 'deploy-pinned');
+      assert.deepEqual(f.signals.map(({ pid, signal }) => [pid, signal]), [
+        [-slot.pid, 'SIGTERM'],
+        ...(worker ? [[-worker.pid, 'SIGKILL']] : []),
+        [-holder.pid, 'SIGKILL'],
+      ]);
+      const stopped = await closing;
       assert.equal(stopped.rc, 77);
       assert.equal(stopped.cleanup, 'unconfirmed');
       assert.ok(Date.now() - began < 30_000);
