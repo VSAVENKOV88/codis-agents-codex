@@ -47,10 +47,10 @@ function fixture(t) {
   const lockDir = path.join(root, 'slots');
   const configPath = path.join(root, 'project.json');
   const machine = path.join(root, 'machine.json');
-  const store = path.join(root, 'project');
+  const store = path.join(root, 'receipts', 'project');
   const otherStore = path.join(root, 'other');
   const field = name => path.join(root, name);
-  for (const dir of [worktree, bin, store, otherStore]) fs.mkdirSync(dir);
+  for (const dir of [worktree, bin, store, otherStore]) fs.mkdirSync(dir, { recursive: true });
   const env = {
     PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
     HOME: root, TMPDIR: root, CODIS_AGENTS_MACHINE: machine,
@@ -72,13 +72,14 @@ function fixture(t) {
       project: 'deploy-fixture', ports: [], memLimitMB: 256, imageFiles: ['Dockerfile'],
       imageBase: 'cat ' + quote(field('image')),
       status: 'test ! -f ' + quote(field('down')),
-      up: 'false', down: 'false', deploy: 'false # {wt}',
+      up: 'false', down: 'false', deploy: 'echo {wt} >> ' + quote(field('cli-effects')),
       reset: 'echo reset >> ' + quote(field('resets')) + '; test ! -f ' + quote(field('fail-reset')),
     },
   };
   const prepare = () => put(configPath, JSON.stringify(config));
   prepare();
-  put(machine, JSON.stringify({ configVersion: 1, slots: { lockDir, medium: 1 } }));
+  const mediumSlots = (medium) => put(machine, JSON.stringify({ configVersion: 1, slots: { lockDir, medium } }));
+  mediumSlots(1);
   put(field('image'), baseSha + '\n');
   const stub = (name, text) => fs.writeFileSync(path.join(bin, name), '#!/bin/sh\n' + text + '\n', { mode: 0o700 });
   stub('sysctl', "echo 'total = 30000,00M  used = 1000,00M  free = 20000,00M (encrypted)'");
@@ -101,19 +102,31 @@ function fixture(t) {
   done
   exec /usr/bin/git "$@"`);
   const receiptGate = field('receipt-gate.js');
-  put(receiptGate, `
+  put(receiptGate, String.raw`
     const fs = require('node:fs');
     const path = require('node:path');
     const root = ${JSON.stringify(root)};
     const open = fs.openSync;
+    const descriptors = new Map();
+    // On Darwin, emulate only procfs descriptor paths to exercise Linux's component walk.
+    const emulateProc = process.platform === 'darwin' && fs.existsSync(path.join(root, 'linux-receipt'));
+    if (emulateProc) Object.defineProperty(process, 'platform', { value: 'linux' });
     fs.openSync = function (file, ...args) {
+      if (emulateProc && typeof file === 'string') {
+        const proc = /^\/proc\/self\/fd\/(\d+)\/(.+)$/.exec(file);
+        if (proc) file = path.join(descriptors.get(Number(proc[1])), proc[2]);
+      }
       if (typeof file === 'string' && path.basename(file) === 'receipt.json') {
         fs.writeFileSync(path.join(root, 'read-proof-pid'), String(process.pid));
         while (fs.existsSync(path.join(root, 'gate-proof'))) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         }
       }
-      return open.call(this, file, ...args);
+      const fd = open.call(this, file, ...args);
+      if (emulateProc && typeof args[0] === 'number' && (args[0] & fs.constants.O_DIRECTORY)) {
+        descriptors.set(fd, fs.realpathSync.native(file));
+      }
+      return fd;
     };
   `);
   stub('node', `
@@ -148,7 +161,7 @@ function fixture(t) {
       if (mode === 'holder') proof.holder = 'old-holder';
       if (mode === 'wt') proof.wt = root;
       if (mode !== 'old') {
-        const name = mode === 'store' ? 'other/receipt.json' : 'project/receipt.json';
+        const name = mode === 'store' ? 'other/receipt.json' : 'receipts/project/receipt.json';
         if (mode === 'link') {
           put('other/receipt.json', JSON.stringify(proof));
           fs.symlinkSync(file('other/receipt.json'), file(name));
@@ -293,7 +306,7 @@ function fixture(t) {
     .map(name => path.join(path.dirname(owner.instance.box), name, 'repo'));
   return {
     root, worktree, config, prepare, trusted, field, git, baseSha, headSha,
-    service, shell, shellStart, blockSlot, effects, commands, signals, lockDir, queued, copies,
+    service, shell, shellStart, blockSlot, effects, commands, signals, lockDir, queued, copies, mediumSlots,
     flushExits: () => { for (const flush of heldExits.splice(0)) flush(); },
   };
 }
@@ -405,6 +418,54 @@ test('D14 the receipt directory must remain the one bound at service startup', {
   assert.equal(result.address, undefined);
 });
 
+test('D14/G1 Linux receipt verification rejects a symlink in an ancestor of the bound directory', { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  put(f.field('linux-receipt'));
+  const owner = await f.service();
+  const generation = await owner.take();
+  assert.equal((await owner.cli('deploy', 'first', generation)).rc, 0);
+
+  const directory = path.dirname(f.trusted.receipt);
+  const original = fs.statSync(directory, { bigint: true });
+  const ancestor = path.dirname(directory);
+  const moved = f.field('moved-receipts');
+  fs.renameSync(ancestor, moved);
+  fs.symlinkSync(moved, ancestor);
+
+  const result = await owner.cli('deploy', 'linked-ancestor', generation);
+  assert.equal(f.effects().length, 2);
+  assert.equal(fs.statSync(directory, { bigint: true }).ino, original.ino);
+  assert.equal(JSON.parse(read(f.trusted.receipt)).wt, f.effects()[1].wt);
+  assert.equal(result.rc, 75);
+  assert.equal(result.cleanup, 'unconfirmed');
+  assert.equal(result.operationRc, 0);
+  assert.equal(result.commit, undefined);
+  assert.equal(result.address, undefined);
+});
+
+test('D04/D12 a refused deploy has no command code from an earlier request on the same ticket', { timeout: 18_000 }, async t => {
+  for (const code of [0, 11]) {
+    await t.test(String(code), async t => {
+      const f = fixture(t);
+      const owner = await f.service();
+      const generation = await owner.take();
+      put(f.field('code'), String(code));
+      const first = await owner.cli('deploy', 'first', generation);
+      assert.equal(first.rc, code);
+      assert.equal(first.operationRc, code);
+      f.git('update-ref', 'HEAD', f.baseSha);
+
+      const denied = await owner.cli('deploy', 'denied', generation);
+      assert.equal(denied.rc, 77);
+      assert.equal(Object.hasOwn(denied, 'operationRc'), false);
+      assert.equal(f.effects().length, 1);
+      const released = await owner.cli('release', 'release', generation);
+      assert.equal(released.rc, 0);
+      assert.equal(released.operationRc, code);
+    });
+  }
+});
+
 test('D04/05/14 reject a changed HEAD or stale, unknown, down or unchecked images before any effect', { timeout: 20_000 }, async t => {
   const f = fixture(t);
   for (const [mode, adapter] of [
@@ -463,10 +524,10 @@ test('D06/07/13/15 a pending ID executes once while the pinned copy survives sou
   assert.equal((await owner.send('status', 'responsive')).phase, 'holding');
   assert.equal(await f.shell([standCli, 'reset', '--wt', f.worktree]), 75);
   assert.equal(await f.shell([standCli, 'release', '--force', '--wt', f.worktree]), 75);
-  f.git('update-ref', 'HEAD', f.baseSha);
+  f.git('reset', '--hard', f.baseSha);
   fs.unlinkSync(f.field('before-read'));
   await until(() => exists(f.field('read')));
-  f.git('update-ref', 'HEAD', f.headSha);
+  f.git('reset', '--hard', f.headSha);
   fs.unlinkSync(f.field('after-read'));
   assert.deepEqual(JSON.parse(read(f.field('read'))), { commit: f.headSha, content: 'pinned' });
   assert.equal(f.git('worktree', 'list', '--porcelain'), list);
@@ -476,6 +537,27 @@ test('D06/07/13/15 a pending ID executes once while the pinned copy survives sou
   assert.deepEqual({ ...first, delivery: result.delivery }, result);
   assert.equal(f.effects().length, 1);
   assert.equal(exists(wt), false);
+});
+
+test('D07 ordinary CLI deploy shares the pinned deploy operation lock with two medium slots', { timeout: 18_000 }, async t => {
+  const f = fixture(t);
+  f.mediumSlots(2);
+  const owner = await f.service();
+  const generation = await owner.take();
+  put(f.field('after-read'));
+  const deploy = owner.send('deploy', 'pinned', generation);
+  await until(() => exists(f.field('read')));
+  const command = [standCli, 'deploy', '--wt', f.worktree];
+  try {
+    assert.equal(await f.shell(command), 75);
+    assert.equal(exists(f.field('cli-effects')), false);
+    assert.equal(f.effects().length, 1);
+  } finally {
+    fs.unlinkSync(f.field('after-read'));
+  }
+  assert.equal((await deploy).rc, 0);
+  assert.equal(await f.shell(command), 0);
+  assert.equal(read(f.field('cli-effects')), f.worktree + '\n');
 });
 
 test('D07/G3 the real channel stays responsive during admission in either direction', { timeout: 20_000 }, async t => {
