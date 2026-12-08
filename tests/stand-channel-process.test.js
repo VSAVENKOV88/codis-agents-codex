@@ -87,7 +87,7 @@ test('CH17/25/26 G2 signal the live command group before the holder, synchronous
   assert.equal(exists(neighbour.pid), true);
 });
 
-function fixture(t, { stubHolder = false } = {}) {
+function fixture(t, { stubHolder = false, revokeHolder = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'stand-channel-process-')));
   const worktree = path.join(root, 'repo');
   const bin = path.join(root, 'bin');
@@ -145,9 +145,18 @@ exec /usr/bin/git "$@"`);
     const scripts = path.join(root, 'scripts');
     fs.cpSync(path.dirname(servicePath), scripts, { recursive: true });
     servicePath = path.join(scripts, path.basename(servicePath));
+    const revocableHolder = [
+      'const fs = require("node:fs");',
+      'process.on("SIGUSR1", () => process.exit(0));',
+      'fs.writeSync(3, "1.001\\n");',
+      'fs.closeSync(3);',
+      'setInterval(() => {}, 1000);',
+    ].join('\n');
     fs.writeFileSync(path.join(scripts, 'stand.sh'), `
 printf '%s\\n' "$1" >> ${quote(events)}
 case $1 in
+  ${revokeHolder ? `take) exec ${quote(process.execPath)} -e ${quote(revocableHolder)} ;;
+  reset) exit 9 ;;` : ''}
   take) printf '1.001\\n' >&3; exec 3>&-; exec sleep 120 ;;
   reset|release) if [ -f ${quote(root + '/hold-')}"$1" ]; then sleep 120 & echo $! > ${quote(nestedPid)}; wait; fi ;;
   *) exit 0 ;;
@@ -307,6 +316,25 @@ test('CH12 real ordinary queue gives a second call the ticket after the first re
   assert.equal(exists(secondPid), false);
   assert.equal(f.launches('second', 'take').length, 1);
   assert.equal(fs.readFileSync(f.events, 'utf8').trim().split('\n').length, 4);
+});
+
+test('CH18 ordinary close preserves a reset error reported before the holder was revoked', { timeout: 24_000 }, async t => {
+  const f = fixture(t, { stubHolder: true, revokeHolder: true });
+  const owner = await f.service('owner');
+  const { generation } = await owner.cli('take', 'take');
+  assert.equal((await owner.cli('wait', 'wait', generation)).phase, 'holding');
+  const [{ pid: holder }] = f.launches('owner', 'take');
+  assert.equal((await owner.cli('reset', 'reset', generation)).rc, 9);
+
+  process.kill(holder, 'SIGUSR1');
+  await until(() => !exists(holder));
+  assert.equal((await owner.cli('status', 'revoked')).phase, 'revoked');
+  const result = await owner.close();
+  assert.equal(result.phase, 'revoked');
+  assert.equal(result.rc, 77);
+  assert.equal(result.cleanup, 'unconfirmed');
+  assert.equal(result.operationRc, 9);
+  assert.deepEqual(f.launches('owner', 'release'), []);
 });
 
 test('CH25 stop interrupts an ordinary close waiting for a reset with a descendant', { timeout: 39_000 }, async t => {
