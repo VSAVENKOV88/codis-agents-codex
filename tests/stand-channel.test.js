@@ -353,6 +353,28 @@ test('CH16/18/20/26 ordinary close waits for the holder after release and preser
   assert.equal(result.cleanup, 11);
 });
 
+test('CH18 a failed release preserves the prior operation code without claiming cleanup', async t => {
+  const { service, latest, stage, send } = ticketFixture(t);
+  const take = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  stage(msg('reset', 'reset', take.generation));
+  service.scan();
+  await turn();
+  latest('reset').finish(9);
+  await turn();
+  const release = msg('release', 'release', take.generation);
+  const delivery = stage(release);
+  service.scan();
+  await turn();
+  latest('release').finish(11);
+  await turn();
+  const outcome = readAnswer(service, release, delivery);
+  assert.equal(outcome.rc, 11);
+  assert.equal(outcome.cleanup, 'unconfirmed');
+  assert.equal(outcome.operationRc, 9);
+});
+
 test('CH25 G2 stop over close signals commands first before advancing the deadline', async t => {
   let wake;
   const { service, latest, stage, send, signals, attempts } = ticketFixture(t, {
