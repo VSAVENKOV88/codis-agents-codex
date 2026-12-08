@@ -174,6 +174,7 @@ function openCall(options, startCli = runCli) {
     const child = invoke(operation, { owner: ticket.owner });
     const result = child.done.then(async outcome => {
       if (execution && !interrupted && (operation === 'reset' || !ticket.operationRc)) ticket.operationRc = outcome.rc;
+      const primary = execution && operation === 'release' ? { operationRc: ticket.operationRc } : {};
       if (operation === 'release') {
         ticket.release = outcome;
         if (outcome.confirmed) await ticket.exited.promise;
@@ -183,20 +184,17 @@ function openCall(options, startCli = runCli) {
       if (ticket.takeExit !== undefined) {
         finish(ticket);
         if (operation === 'reset' || !outcome.confirmed) {
-          if (ticket.phase === 'revoked') return { ...snapshot(ticket), rc: 77 };
-          if (ticket.phase === 'lost') return snapshot(ticket);
+          if (ticket.phase === 'revoked') return { ...snapshot(ticket), ...primary, rc: 77 };
+          if (ticket.phase === 'lost') return { ...snapshot(ticket), ...primary };
         }
       } else {
         ticket.phase = 'holding';
         ticket.clean = operation === 'reset' && outcome.rc === 0;
       }
       if (operation === 'release' && ticket.phase !== 'released') {
-        return { ...snapshot(ticket), rc: outcome.rc || 75, cleanup: 'unconfirmed' };
+        return { ...snapshot(ticket), ...primary, rc: outcome.rc || 75, cleanup: 'unconfirmed' };
       }
-      return {
-        ...snapshot(ticket), rc: outcome.rc,
-        ...(execution && operation === 'release' ? { operationRc: ticket.operationRc } : {}),
-      };
+      return { ...snapshot(ticket), ...primary, rc: outcome.rc };
     });
     ticket.pending = { operation, result, child };
     return result;
