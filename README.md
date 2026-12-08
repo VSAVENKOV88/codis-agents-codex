@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.72-informational" alt="Version 0.4.72"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.73-informational" alt="Version 0.4.73"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -725,14 +725,17 @@ Enroll each project once, between waves. Never allowlist the administration scri
 node <plugin>/scripts/codex-review.js init <config>
 ```
 
-The second review rejection sends the task to analysis. The third stops it. Inspect the review and the worktree
-before authorizing a single full run starting with a new analysis. Use the stopped run id and exact commit.
-
-```sh
-node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<reason>"
-```
-
-Approval is spent at registration. A failed approved run needs another decision. An unfinished registration or
+The second review rejection sends the task to analysis. The third ends the chain.
+Never retry automatically. Read the verdict, reports and worktree. Record diagnosis, evidence and
+next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
+A closed route ends work. For a coordinator route, start a new chain on the same key, branch,
+worktree and HEAD using the confirmed restart handoff. Copy the last result's complete `counts`
+into `prior` unchanged. Put the concrete correction, remaining checks and evidence in `start`.
+Keep the ledger count across runs. Its blocked state stops blind retries. The count alone requires
+no owner approval. A changed diagnosis requires a checked analysis. After a technical stop,
+reuse an authenticated report only on unchanged HEAD with unchanged evidence and scope.
+Review any brief correction against that scope. Never set a checkpoint by hand.
+An unfinished registration or
 a stale ledger lock requires manual inspection. After confirming a dead conductor and checking its worktree,
 the owner can run `node <plugin>/scripts/codex-review.js recover <config> <key> <run-id> <head> "<reason>"` to
 move an interrupted reservation to blocked. Approval remains a separate step. Do not reset the ledger or switch homes. Historical counts are
@@ -1058,8 +1061,7 @@ names that key, newest first, with a candidate brief for diagnosis. Use `find-ta
 In Codex, a diagnostic analyst always hands the result to the coordinator. Even a ready answer
 ends the run with `analysisHandoff`. This applies to initial analysis, mechanism questions and
 returns from testing, review and the integration train. The coordinator consults the checker,
-resolves findings and starts implementation separately with the checked report. The existing
-owner approval threshold still applies. The conductor rechecks the consultation after preconditions.
+resolves findings and starts implementation separately with the checked report. The conductor rechecks the consultation after preconditions.
 
 Every task carries exactly one of `analystFirst`, `analysis`, `noAnalysis`: `analystFirst: true` runs the analyst
 first; `analysis: "<path>"` reuses an existing analyst or diagnosis report (checked by the preconditions, named in the
@@ -1176,10 +1178,7 @@ as `hostMutations`. Changing an installed profile invalidates its pinned digest.
 In the enrolled coordinator home, status reads the project ledger without writing it. An unavailable
 ledger yields unknown, never permission to retry. Check the recorded run and SHA. A tester stop after
 a fresh analysis can retain its checkpoint even when prior review rejections have accumulated.
-A blocked task still requires explicit one-use owner approval. For tester-only approval use the
-[coordinator procedure](skills/coordinator/SKILL.md) with inspect-tester and approve-tester.
-The old 0.4.62 path requires a separate owner attestation of the current evidence. It cannot prove
-that the pre-upgrade files never changed. Full-run approval still requires a new analysis.
+Use the [coordinator procedure](skills/coordinator/SKILL.md) for a verified checkpoint. Legacy migrations require separate owner attestation.
 
 ### Stopping a run
 

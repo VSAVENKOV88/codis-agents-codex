@@ -73,7 +73,8 @@ function disposition(req, key, run, root) {
       const row = tasks.find(x => x.key === key);
       if (!row) return { state: 'unregistered', approvalRequired: null };
       return { state: row.state, run: row.run, head: row.head, current: row.run === run,
-        approvalRequired: row.state === 'blocked', count: row.count,
+        approvalRequired: !req.coordinatorVersion && row.state === 'blocked',
+        ...(req.coordinatorVersion && row.state === 'blocked' ? { coordinatorRequired: true } : {}), count: row.count,
         checkpoint: row.continuation?.at || null };
     });
   } catch { return { state: 'unknown', approvalRequired: null }; }
@@ -102,9 +103,9 @@ function open(expected, cfg, run, owner) {
   const update = project(dir, cfg);
   const uncertain = new Set();
   const pending = new Map();
-  const consultation = (task, head, wt) => {
+  const consultation = (task, head, wt, checkRun) => {
     const evidence = require('./analysis-check').closureEvidence(cfg.sharedDir, task.analysis,
-      task.key, task.restartOf, head, wt);
+      task.key, checkRun, head, wt);
     return createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
   };
   const continuation = require('./codex-continuation');
@@ -144,8 +145,11 @@ function open(expected, cfg, run, owner) {
         }
         if (r.wt !== wt || r.branch !== branch) fail('task identity changed');
         if (r.state === 'active') fail('unsettled run ' + r.run);
-        if (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved'))
+        const routed = owner && t.codexFacts && t.restartOf && r.run === t.restartOf &&
+          r.state !== 'approved' && coordinatorReturn(r, cfg, t, head);
+        if (!routed && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
           fail('owner decision required for ' + r.run);
+        if (routed) (r.diagnoses ||= []).push({ ...routed, successor: run });
         ctx.previousInfrastructure = r.infrastructure;
         if (r.infrastructure?.count >= 2) {
           const d = t.infrastructureReview;
@@ -157,8 +161,19 @@ function open(expected, cfg, run, owner) {
         if (decision && (decision.targetHead || r.head) !== head) fail('decision HEAD changed');
         if (decision?.targetHead && !decision.analysisDigest) fail('missing advance evidence');
         const testerOnly = r.state === 'approved' && !!r.testerApproval;
-        const checked = r.state === 'approved' && r.decisions.at(-1).analysisDigest;
-        if (checked) {
+        const reuse = routed && !r.continuation && !t.analystFirst && (r.count >= 2 || r.analysisHandoff) && t.analysis;
+        let checkRun = t.restartOf;
+        if (reuse) {
+          const point = analysisPoint(r, cfg, t, head, routed);
+          checkRun = point.sourceRun || r.run;
+          delete point.sourceRun;
+          r.checkedSource = { run: checkRun, head, analysisDigest: approvalDigest({ ...r, run: checkRun }, point) };
+          t.codexFacts.checkedAnalysis = true;
+        } else if (r.state === 'approved' && r.decisions.at(-1).analysisDigest) {
+          r.checkedSource = r.decisions.at(-1);
+        } else delete r.checkedSource;
+        const checked = reuse || (r.state === 'approved' && r.decisions.at(-1).analysisDigest);
+        if (checked && !reuse) {
           if (!owner || !t.codexFacts || testerOnly || r.continuation ||
               checked !== approvalDigest(r, analysisPoint(r, cfg, t, head))) fail('checked analysis changed');
           t.codexFacts.checkedAnalysis = true;
@@ -172,7 +187,7 @@ function open(expected, cfg, run, owner) {
         const fresh = !!checked || !!r.analysisHandoff || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
         if (r.count >= 2 && !fresh && !(owner && t.codexFacts && t.restartOf && r.continuation))
           fail('fresh analyst required');
-        if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
+        if (!routed && r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
         if (owner && (t.restartOf !== undefined || (r.run && r.state !== 'approved'))) {
           const source = t.restartOf;
           const CB = require('./chain-brief');
@@ -195,14 +210,14 @@ function open(expected, cfg, run, owner) {
         if (owner && t.codexFacts) {
           const proof = continuation.inputs(t, ctx, cfg, git);
           if ((checked || r.analysisHandoff) && (!proof?.clean || proof.head !== head)) fail('invalid checked analysis inputs');
-          const next = continuation.choose(r, t, head, proof);
+          const next = continuation.choose(r, t, head, proof, !!routed);
           if (next) {
             Object.assign(t, next);
             ctx.continued = next.resumeAt;
             testerVerified = next.resumeAt === 'tester';
           }
-          const check = t.codexFacts.checkedAnalysis ? consultation(t, head, wt) : null;
-          pending.set(key, { t, ctx, proof, check, count: r.count, analyzed: fresh || next?.resumeAt === 'tester' });
+          const check = t.codexFacts.checkedAnalysis ? consultation(t, head, wt, checkRun) : null;
+          pending.set(key, { t, ctx, proof, check, checkRun, count: r.count, analyzed: fresh || next?.resumeAt === 'tester' });
         }
         if ((testerOnly || (r.count >= 2 && !fresh)) && !testerVerified)
           fail('verified tester checkpoint required');
@@ -219,7 +234,7 @@ function open(expected, cfg, run, owner) {
       const current = continuation.inputs(source.t, source.ctx, cfg, git);
       if (!current || JSON.stringify(current) !== JSON.stringify(source.proof)) return false;
       if (!source.check) return true;
-      try { return consultation(source.t, current.head, fs.realpathSync(source.ctx.wt)) === source.check; }
+      try { return consultation(source.t, current.head, fs.realpathSync(source.ctx.wt), source.checkRun) === source.check; }
       catch { return false; }
     },
     reject(key) {
@@ -294,8 +309,35 @@ function testerPoint(r, config) {
   return point;
 }
 
-// The owner attests a single, independently checked return. No task flag grants this permission.
-function analysisPoint(r, config, candidate, head = r.head) {
+// A recorded diagnosis authorizes no launch by itself. begin still consumes the confirmed handoff.
+function coordinatorReturn(r, config, t, head) {
+  const CB = require('./chain-brief');
+  if (!CB.validId(r.run)) return null;
+  const dir = path.join(config.sharedDir, 'runs', r.run);
+  const read = file => JSON.parse(readText(path.join(dir, file + '.json')));
+  const req = read('request');
+  if (!req.coordinatorVersion) return null;
+  const done = read('results');
+  const row = done.results.find(x => x.task === r.key);
+  const registration = read('tasks/' + r.key);
+  const same = require('util').isDeepStrictEqual;
+  const action = require('./chain-coordinator').actions(dir, req, { ...done, state: 'finished' })
+    .find(x => x.task === r.key);
+  if (req.profile !== profile(true) || req.runId !== r.run || done.exitCode !== 3 ||
+      done.admission?.tasks?.[r.key] !== 'held' || registration.state !== 'ended' ||
+      !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== head ||
+      head !== r.head || row.leftovers?.length || action?.stage !== 'coordinator' || action.cause)
+    fail('coordinator diagnosis required for ' + r.run);
+  const record = JSON.parse(readText(action.report));
+  if (record.token !== action.token || record.head !== head || record.runId !== r.run ||
+      record.task !== r.key || record.route !== 'coordinator') fail('stale coordinator report');
+  if (!row.counts || !same(t.prior, row.counts) || t.priorReason !== undefined ||
+      typeof t.start !== 'string' || !t.start.trim() || t.resume || t.resumeAt || t.resumeSince || t.head)
+    fail('expected exact prior and coordinator start');
+  return record;
+}
+
+function analysisPoint(r, config, candidate, head = r.head, routed) {
   const CB = require('./chain-brief');
   const AC = require('./analysis-check');
   const { key, run, wt } = r;
@@ -303,7 +345,7 @@ function analysisPoint(r, config, candidate, head = r.head) {
   const hash = raw => createHash('sha256').update(raw).digest('hex');
   const same = require('util').isDeepStrictEqual;
   const json = file => JSON.parse(readText(file));
-  if (!CB.validId(key) || !CB.validId(run) || (r.count < 3 && !r.analysisHandoff) || r.testerApproval ||
+  if (!CB.validId(key) || !CB.validId(run) || (r.count < 3 && !r.analysisHandoff && !routed) || r.testerApproval ||
       git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== r.branch ||
       common(wt) !== common(config.repoDir) || git(wt, 'status', '--porcelain', '--untracked-files=all'))
     fail('invalid analysis worktree');
@@ -323,7 +365,7 @@ function analysisPoint(r, config, candidate, head = r.head) {
       done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
       !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== r.head ||
       (r.analysisHandoff && (!row.analysisHandoff || !row.decisionRequired || advanced)) ||
-      (!advanced && !row.decisionRequired && !legacyMechanism) || !row.counts || task.branch !== r.branch ||
+      (!advanced && !routed && !row.decisionRequired && !legacyMechanism) || !row.counts || task.branch !== r.branch ||
       fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
   let advance;
   if (advanced) {
@@ -347,19 +389,31 @@ function analysisPoint(r, config, candidate, head = r.head) {
     if (!evidence.startsWith(header) || !evidence.slice(header.length).trim()) fail('missing coordinator evidence');
     advance = { sourceHead: r.head, targetHead: head, commits, evidence: hash(evidence), stop: hash(JSON.stringify(row)) };
   }
-  const analysis = path.join(path.dirname(src.brief), 'analysis-' + run + '.md');
-  const text = readText(analysis), sha = hash(text), brief = hash(readText(src.brief));
-  if (!text.startsWith('Codex-return: ' + [key, run, head, brief].join(' ') + '\n') ||
+  const previous = r.checkedSource || r.decisions?.at(-1);
+  const reuse = routed && !advanced && !row.decisionRequired && !row.analysisHandoff &&
+    (row.why === 'preconditions' || row.infrastructureStage) && previous?.analysisDigest &&
+    previous.head === head && task.analysis === candidate.analysis &&
+    r.successors?.at(-1)?.run === run && r.successors.at(-1).source === task.restartOf;
+  const sourceRun = reuse ? previous.run : run;
+  if (!CB.validId(sourceRun)) fail('invalid analysis source');
+  const analysis = path.join(path.dirname(src.brief), 'analysis-' + sourceRun + '.md');
+  const text = readText(analysis), sha = hash(text);
+  // A preflight correction may change the brief. Authenticate the original header against the ledger.
+  const brief = reuse ? text.split('\n', 1)[0].split(' ').at(-1) : hash(readText(src.brief));
+  if (!text.startsWith('Codex-return: ' + [key, sourceRun, head, brief].join(' ') + '\n') ||
       !text.slice(text.indexOf('\n')).trim()) fail('analysis source changed');
-  const { report, records } = AC.closureEvidence(config.sharedDir, analysis, key, run, head, wt);
+  const { report, records } = AC.closureEvidence(config.sharedDir, analysis, key, sourceRun, head, wt);
   const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
   if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
       candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||
       candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
-  return { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
+  const point = { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
     evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
+  if (reuse && approvalDigest({ ...r, run: sourceRun }, point) !== previous.analysisDigest)
+    fail('prior analysis evidence changed');
+  return reuse ? { ...point, sourceRun } : point;
 }
 
 function approvalDigest(r, point) {

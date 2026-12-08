@@ -26,7 +26,7 @@ function actions(dir, req, state) {
     rows.push({ runId: id, task, head, token, reason, report,
       ...(event?.kind === 'cybersecurity-risk' ? { cause: event.kind, autoRetry: false } : {}),
       ...(ledger ? { ledger } : {}), ...(mutations ? { hostMutations: ids } : {}),
-      stage: complete ? saved.route : 'analysis', approvalRequired: ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
+      stage: complete ? saved.route : 'analysis', approvalRequired: complete && saved.route === 'owner' ? true : ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
   }
   const done = state.state === 'finished';
   const refused = read(path.join(dir, 'refused.json'));

@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.73 - 2026-12-08
+
+- After a recorded coordinator diagnosis, start a new chain on the same branch with exact prior counts and explicit start instructions. Preserve review history and confirmed handoffs.
+- Recheck the previously authenticated analysis after a technical stop on unchanged HEAD. Keep owner decisions and closed routes separate.
+
 ## 0.4.72 - 2026-12-08
 
 - Keep active requirements, evidence and exclusions at the top of the Codex task brief.

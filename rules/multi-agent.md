@@ -233,7 +233,7 @@ routing the result. See the coordinator and brief skills for the return and chec
   is apart: at most one, its questions go the same way as those of the product chains.
 - **Codex consultation.** One consultation per task, including blocked returns. The checker
   recommends and the coordinator decides. Resolve each significant finding in Closure. Do not
-  ask the checker to approve those decisions. Preserve the owner’s one-use restart permission.
+  ask the checker to approve those decisions. After diagnosis, confirm one new chain on the same branch with exact `prior` and explicit `start`. Keep all rejection counts.
 - **The analysis is checked before the start.** Every analysis a task of the wave runs on (its own matrix, a diagnosis,
   the analysis of the feature it was split from), of a product task and of a plugin task alike, is read by the analysis
   checker (`codis-agents:analysis-checker`, run by the coordinator, at most the model `opus`) before the chain starts;

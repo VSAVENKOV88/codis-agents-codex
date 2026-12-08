@@ -235,7 +235,8 @@ async function run(script, task = T, extra = {}) {
   x = await run({}, bare({ analystFirst: 'yes' }));
   ok('analystFirst must be true, not any truthy value -> stopped', x.r.status === 'stopped' && x.trace === '', JSON.stringify(x.r));
 
-  x = await run(Object.assign({}, G, { pre: [PRE] }), bare({ analysis: '/s/old/analyst.md', feature: 'old' }));
+  x = await run(Object.assign({}, G, { pre: [PRE] }), bare({ analysis: '/s/old/analyst.md', feature: 'old', prior: { testerReds: 1 }, start: 'Verify the FIFO regression' }));
+  ok('restart: programmer receives start and the chain keeps prior', progOf(x).includes('Verify the FIFO regression') && x.r.counts.testerReds === 1, JSON.stringify(x.r));
   ok('analysis: no analyst agent, the chain runs to done', x.r.status === 'done' && x.trace === 'pre>prog>test>review', x.trace);
   ok('analysis: logged "<title>: analyst reused - <path>"', x.logs.includes('X: analyst reused - /s/old/analyst.md'), x.logs.join(' | '));
   ok('analysis: the preconditions check the file exists and is non-empty',

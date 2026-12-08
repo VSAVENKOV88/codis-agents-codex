@@ -317,6 +317,60 @@ for (const bad of [historyText.replace(earlierSha, digestOf(body)), historyText.
 }
 fs.writeFileSync(historyFile, historyText);
 {
+  const old = JSON.parse(fs.readFileSync(path.join(origin, 'request.json')));
+  const modern = { ...old, coordinatorVersion: 1 };
+  save('request', modern);
+  const action = () => CO.actions(origin, modern, { state: 'finished', exitCode: 3, results: [stoppedReview] })[0];
+  const next = () => ({ ...checkedTask(), start: 'Close G2 and verify the regression' });
+  assert.equal(action().approvalRequired, false);
+  assert.throws(() => checkGate.begin(next(), target, sha), /diagnosis/);
+  for (const route of ['closed', 'owner', 'coordinator']) {
+    CO.record(action(), { token: action().token, diagnosis: 'review', evidence: 'G2', next: next().start, route });
+    if (route !== 'coordinator') {
+      assert.throws(() => checkGate.begin(next(), target, sha), /diagnosis/);
+      fs.unlinkSync(action().report);
+    }
+  }
+  for (const bad of [{ prior: {} }, { start: ' ' }, { priorReason: 'reset' }, { resumeAt: 'tester' }])
+    assert.throws(() => checkGate.begin({ ...next(), ...bad }, target, sha), /exact prior/);
+  const successor = next();
+  checkGate.begin(successor, target, sha);
+  assert.equal(successor.codexFacts.checkedAnalysis, true);
+  assert.equal(checkGate.verify(inputs.key), true);
+  assert.equal(action().ledger.count, 5);
+  assert.throws(() => checkGate.begin(next(), target, sha), /unsettled/);
+  // The next chain stops before programming. Keep the authenticated report across a brief correction.
+  const second = 'checked-successor';
+  const folder = path.join(config.sharedDir, 'runs', second);
+  fs.mkdirSync(path.join(folder, 'tasks'), { recursive: true });
+  const put = (name, value) => fs.writeFileSync(path.join(folder, name + '.json'), JSON.stringify(value));
+  const pre = { ...stoppedReview, why: 'preconditions', decisionRequired: false };
+  checkGate.finish(inputs.key, pre, sha);
+  const req2 = { ...modern, runId: second, args: { config, tasks: [next()] } };
+  const done2 = { runId: second, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [pre] };
+  put('request', req2);
+  put('results', done2);
+  put('tasks/' + inputs.key, { state: 'ended', result: pre });
+  put('handoff.restart-' + inputs.key, { ...claim, runId: second });
+  put('handoff.restart.confirmed-' + inputs.key, { ...claim, runId: second, digest: digestOf(proof) });
+  report('BRIEF', 'corrected preflight instructions\nrun: ' + second + ' ' + folder + ' pid 123 host codex 2026-12-07\n');
+  const stop = CO.actions(folder, req2, { ...done2, state: 'finished' })[0];
+  CO.record(stop, { token: stop.token, diagnosis: 'preflight', evidence: 'brief', next: 'verify', route: 'coordinator' });
+  const third = policy.open(dir, config, 'after-preflight', owner);
+  const resume = () => ({ ...next(), restartOf: second });
+  fs.writeFileSync(doc, body + ' changed');
+  assert.throws(() => third.begin(resume(), target, sha));
+  fs.writeFileSync(doc, body);
+  third.begin(resume(), target, sha);
+  assert.equal(third.verify(inputs.key), true);
+  fs.writeFileSync(path.join(taskDir, 'BRIEF.md'), baseBrief);
+  assert.equal(third.verify(inputs.key), false);
+  fs.rmSync(folder, { recursive: true });
+  fs.unlinkSync(action().report);
+  save('request', old);
+  resetLedger();
+}
+{
   const saveLegacy = row => {
     save('results', { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [row] });
     save('tasks/' + inputs.key, { state: 'ended', result: row });

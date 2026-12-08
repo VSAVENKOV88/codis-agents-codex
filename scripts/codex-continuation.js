@@ -56,10 +56,10 @@ function capture(result, head, before, after, count, analyzed = false) {
   return { at, head, digest: hash(after), counts: result.counts, ledgerCount: count };
 }
 
-function choose(r, t, head, proof) {
+function choose(r, t, head, proof, coordinated = false) {
   const p = r.continuation;
   const restricted = r.count >= 2;
-  const admitted = r.count < 3 ? r.state === 'idle' : r.state === 'approved' && r.testerApproval === p?.digest;
+  const admitted = r.count < 3 ? r.state === 'idle' : coordinated || r.state === 'approved' && r.testerApproval === p?.digest;
   if (!p || !admitted || (restricted && (p.at !== 'tester' || p.ledgerCount !== r.count))
       || r.run !== t.restartOf || !proof?.clean
       || t.resumeAt || t.head || t.priorReason || t.analystFirst || t.useCasesFirst || t.mode === 'light'

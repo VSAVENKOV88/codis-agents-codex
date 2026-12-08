@@ -27,8 +27,7 @@ example is `${CLAUDE_PLUGIN_ROOT}/examples/codis-agents.example.json` and the sc
 For new work or a changed diagnosis require the completed brief, separate Astra low analysis and
 coordinator verification from the coordinator skill before launching implementation. Check the
 task, HEAD and report digest. Pass the checked report as analysis so preconditions lead directly
-to programming. For a blocked review use the owner-approved inspect-analysis and approve-analysis
-route in the coordinator skill. Preserve the exact approved analysis path and prior counts.
+to programming. Follow the coordinator diagnosis and confirmed restart procedure. Preserve the exact analysis path.
 An analysis check with decisionRequired goes directly to the coordinator. Never start another
 check or a programmer to work around it. Follow Codex limits and closure in the coordinator skill.
 On Codex every completed diagnostic analyst returns to the coordinator, even when ready.
@@ -124,9 +123,9 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    chain-run.js status --inbox with the original config. Start the diagnosis immediately. A retry ban leaves
    read-only investigation available. Save the diagnosis before asking for an owner decision.
    Use the enrolled coordinator home. If enrollment is missing, stop and follow the Codex setup in the coordinator skill.
-   Never fall back to plain start or a different coordinator home. On `decisionRequired`, report the task, run id,
-   HEAD and review findings to the owner. Stop all retries until the owner records a decision. After ordinary full-run approval use
-   `analystFirst: true` in full mode, with the same key, worktree and branch.
+   Never fall back to plain start or a different coordinator home. On `decisionRequired`, stop and return to
+   the coordinator. After diagnosis use a new chain on the same branch with exact `prior` from the last
+   `counts` and concrete `start` instructions. Escalate only decisions that require the owner.
    For mixed Codex models add `--codex-role-models '{"analyst":{"model":"gpt-6.2-astra","effort":"low"}}'`.
    Other roles inherit the usual settings. Match the owner's choices. See README, "Codex role models and host evidence".
    When a task requires an installed owner-reviewed host profile, pass `--codex-host-checks '{"task-key":"profile-name"}'`.
@@ -239,8 +238,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
   with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.
   On Codex check ledger.state, ledger.current and approvalRequired in status first. Unknown requires
-  verification in the enrolled home. For blocked tester stops follow the owner-only inspect-tester and
-  approve-tester procedure in the coordinator skill. Include hostMutations evidence from test.md in
+  verification in the enrolled home. Follow the coordinator procedure for checkpoints. Include hostMutations evidence from test.md in
   the handoff. Use only the confirmed restart token. Never set resumeAt or head for a checkpoint.
   Codex 0.4.58+. After a tester environment stop, a missing first review verdict or a train environment
   stop, repair the cause and use the ordinary confirmed restart above. Keep the accepted inputs unchanged.
