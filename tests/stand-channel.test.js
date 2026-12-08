@@ -257,7 +257,7 @@ test('CH22/24 CLI return codes, bounded client wait and retrieval with the origi
   assert.equal((await request(service, input)).phase, 'closed');
 });
 
-function ticketFixture(t, dependencies = {}) {
+function ticketFixture(t, { deferHolderExit = false, ...dependencies } = {}) {
   const children = [];
   const signals = [];
   const attempts = [];
@@ -268,7 +268,7 @@ function ticketFixture(t, dependencies = {}) {
       if (!child || child.exited) throw Object.assign(new Error(), { code: 'ESRCH' });
       if (signal === 'SIGKILL') {
         signals.push(child.operation);
-        child.finish(null, 'SIGKILL');
+        if (!deferHolderExit || child.operation !== 'take') child.finish(null, 'SIGKILL');
       }
     },
     start(file, args) {
@@ -354,9 +354,11 @@ test('CH16/18/20/26 ordinary close waits for the holder after release and preser
 });
 
 test('CH25 G2 stop over close signals commands first before advancing the deadline', async t => {
+  let wake;
   const { service, latest, stage, send, signals, attempts } = ticketFixture(t, {
+    deferHolderExit: true,
     now: () => 0,
-    sleep: () => assert.fail('an already drained fixture needs no grace period'),
+    sleep: () => new Promise(resolve => { wake = resolve; }),
   });
   const take = await send(msg('take', 'take'));
   latest('take').stdio[3].end('1.001\n');
@@ -367,12 +369,23 @@ test('CH25 G2 stop over close signals commands first before advancing the deadli
   await turn();
   const closing = service.close();
   const stopped = service.close({ stop: true });
-  assert.deepEqual(new Set(signals.slice(0, -1)), new Set(['reset', 'status']));
-  assert.equal(signals.at(-1), 'take');
-  assert.equal(service.close({ stop: true }), stopped);
+  let attemptedRelease;
+  try {
+    assert.deepEqual(new Set(signals.slice(0, -1)), new Set(['reset', 'status']));
+    assert.equal(signals.at(-1), 'take');
+    assert.equal(service.close({ stop: true }), stopped);
+    await turn();
+    attemptedRelease = attempts.includes('release');
+  } finally {
+    for (const operation of ['reset', 'status', 'take']) {
+      const child = latest(operation);
+      if (!child.exited) child.finish(null, 'SIGKILL');
+    }
+    wake?.();
+  }
   assert.equal((await stopped).cleanup, 'unconfirmed');
   assert.equal((await closing).cleanup, 'unconfirmed');
-  assert.equal(attempts.includes('release'), false);
+  assert.equal(attemptedRelease, false);
 });
 
 test('CH18/25 stop timeout measures one 30 second window and keeps the primary code', async t => {
