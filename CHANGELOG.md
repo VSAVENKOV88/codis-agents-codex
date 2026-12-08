@@ -4,6 +4,12 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.70 - 2026-12-08
+
+- Return every completed Codex diagnostic analysis to the coordinator, including ready answers
+  and repeat admissions. Implementation starts in a separate run after consultation and closure.
+- Recheck consultation evidence after preconditions and preserve the existing owner approval threshold.
+
 ## 0.4.69 - 2026-12-08
 
 - Report explicit Codex cybersecurity risk refusals as `cybersecurity-risk` in the adapter,
