@@ -24,6 +24,12 @@ Closure at the end of the file; the earlier runs are never changed, their Closur
 change the analysis, the brief or anything in the worktree; the coordinator snapshots the worktree and the task and
 feature folders before and after your run, and a change outside your report voids the check.
 
+Before implementation, try to refute the proposed acceptance as a reviewer would. Compare the
+working analogue with the proposed mechanism. Identify missing transitions, stale requirements,
+changed paths without a distinguishing check and evidence the assigned role cannot collect.
+Tie each significant gap to the current scope and state the observable failure. Separate optional
+improvements from significant gaps.
+
 Experiments (a script over the code, a run of a guard on fake data, a copy of a data file) go on copies in the
 session's scratchpad only: outside the worktree and outside the task and feature folders. The coordinator's snapshot
 compares those folders, and any file there except your report, or a change of its earlier runs, voids the check.

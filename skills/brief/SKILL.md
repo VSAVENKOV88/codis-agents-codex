@@ -14,11 +14,31 @@ A brief is the one document every role reads. It lives at `<sharedDir>/<task>/BR
 `.claude/codis-agents.json`; `node "${CLAUDE_PLUGIN_ROOT}/scripts/config.js" get sharedDir`). Only the coordinator
 writes it.
 
+## Current scope on Codex
+
+Keep one BRIEF.md. Put the active contract first, before dated history and run links. Update it in
+place when decisions change. Preserve verbatim owner decisions, old IDs, reports and machine-managed
+run lines. Keep superseded decisions in a clearly marked history section or link existing reports.
+Use Replaces to name the retired mechanism, its cases and the guarantees that still apply.
+
+State which sources govern disagreements. Explicit current owner decisions govern within their scope.
+Identify applicable principles, spec sections and approved exceptions. The brief maps those decisions
+to cases. The selected analysis explains the mechanism. An unresolved conflict affecting acceptance
+goes to the coordinator before coding. A later log entry alone cannot change a requirement.
+For a small task combine these facts in a few lines. No additional file or heading is required.
+
 ## Template
 
 ```markdown
 # <task> - <one line: what changes for the owner>
 Owner <date>, verbatim: "<the owner's words>".
+
+## Current scope
+Outcome and smallest change: <existing flow, working analogue, reuse, exclusions>.
+Diagnosis: <observed failure and control, or obstacle and planned check, if applicable>.
+Authority: <current decisions, governing sections, Replaces, surviving guarantees>.
+Analysis: <selected path and applicable sections when available, or preparation status>.
+Review: <required cases and evidence, accepted limits, deferred work, open findings on return>.
 
 ## Where
 Worktree <worktreeRoot>/<name>, branch <branch> from <base>. Sources to read: <files, docs, earlier reports>.

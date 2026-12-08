@@ -195,6 +195,15 @@ Larger changes run as a chain of agents, each in its own role:
   guard run only at a seam: when the merged branch and another branch merged since the last full run touched the same
   files; otherwise the CI of the branch decides (each task already had its one full run).
 
+## Codex coordinator handoff
+
+The coordinator maintains one current contract at the top of BRIEF.md. Before analysis, identify the
+existing mechanism, closest working example and minimal scope. After consultation reconcile cases,
+evidence and exclusions with the current owner decisions. Before launch give all roles the same
+analysis selection and comparison base. Preserve history separately from active instructions.
+For each rejection trace the applicable requirement or review rule and the missed boundary before
+routing the result. See the coordinator and brief skills for the return and checkpoint procedures.
+
 ## Task folder and reports
 
 - **One shared directory per task**: `<sharedDir>/<task>/` holds `BRIEF.md` and one report per role (`analyst.md`,

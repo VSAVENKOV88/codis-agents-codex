@@ -26,6 +26,32 @@ and the acceptance evidence. Follow "Check the analysis" below. Record the verdi
 report digest. Resolve material gaps before starting the chain. Repeat for changed scope or diagnosis.
 A verified continuation with no new implementation preserves its existing analysis.
 
+### Prepare and maintain the current brief on Codex
+
+Use the brief skill before analysis and again before handing off implementation. Apply this to
+product and plugin tasks, including returns. Use the existing brief, consultation and preconditions.
+
+1. Before analysis, trace the existing producer and consumer in source. Find the closest working
+   analogue and state what can be reused. For a defect reproduce it with a control or record the
+   precise obstacle, what is still unknown and how to distinguish it. Do not prescribe a replacement
+   architecture before comparing the smallest change. Name the user outcome and explicit exclusions.
+2. After analysis, resolve decisions within your authority. Check the proposed mechanism against the
+   analogue, main flow, failure boundaries and cleanup. For every material consultation gap record
+   Closure with the affected case, decision and evidence, an owner question or a reason for exclusion.
+   Separate mandatory cases, accepted limitations and backlog tails. Reassess the split using the
+   actual case count, subsystems and dependencies. Keep unanswered acceptance decisions with the owner.
+3. Before launch, consolidate the current contract at the top of BRIEF.md. Reconcile it with the
+   selected analysis, use cases, spec and task base. Send the exact analysis path in the task's
+   analysis field. Keep start for round-specific instructions. Never leave a decision only in start.
+   Preserve hashes and evidence of an approved checkpoint. Do not rewrite inputs for an unchanged
+   continuation or use an old approval for a changed scope.
+4. On rejection, compare each finding to the active criteria and the diff. Record its basis, evidence,
+   affected IDs, and where the gap arose (brief, analysis, implementation or verification). Include
+   closed findings and the evidence that would reopen them. Route an unsupported new requirement for
+   clarification or backlog triage. Never silently turn a rejection into acceptance or reset counters.
+   If the mechanism changes, retire incompatible criteria explicitly, recheck affected dependencies
+   and refresh the analysis and consultation before implementation. Keep the same task and history.
+
 ### Codex rolling waves (product and plugin)
 
 At session entry, after every delivery and before filling a free place, apply "Waves" in

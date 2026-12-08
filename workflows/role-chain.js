@@ -179,7 +179,13 @@ const RULE_LIST = (t) => [
   ['gitadd', 'git add only by path (never -A or .): synced folders spawn conflict copies "name 2.ext".'],
   ['report', `Write your role report as you go, in the task folder, in ${LANG}; if it already exists, continue from it and git log, not from scratch. Its last line is "Next step: ...".`],
 ]
-const RULES = (t) => RULE_LIST(t).map((r) => r[1]).join('\n')
+// Keep round-specific instructions separate from the task contract shared by all Codex roles.
+const currentScope = t => {
+  if (!t.codexFacts) return ''
+  const selection = t.an.mode === 'run' ? `Analysis output for this round: ${t.an.path}` : analysisLine(t.an)
+  return `\n${selection}\nComparison base: ${nonBlankS(t.base) ? t.base.trim() : 'see BRIEF.md'}. Use the current scope and explicit replacements in BRIEF.md. Superseded requirements and run history are context only. Do not substitute a different analysis by filename. Report unresolved acceptance conflicts to the coordinator.`
+}
+const RULES = (t) => RULE_LIST(t).map((r) => r[1]).join('\n') + currentScope(t)
 const note = (role) => (NOTES[role] ? `\nProject notes: ${NOTES[role]}` : '')
 
 const PRE_SCHEMA = { type: 'object', properties: {
@@ -660,6 +666,9 @@ function baseOf(t) {
   if (/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(t.base.trim())) return `base ${t.base.trim()} is a commit, not a branch: with guardSubsetCommand the base is the branch of the arc (the train moves it after a green ride)`
   return ''
 }
+const initialInstructions = t => t.start || (t.codexFacts
+  ? 'Start with red guards for the cells of the current brief and any selected analysis.'
+  : 'Start with red guards for the cells of the brief (and analyst.md, if any).')
 const analysisLine = (a) => (a.mode === 'none' ? `No analysis: ${a.reason}` : `The analysis to follow: ${a.path}`)
 // Who wrote the section "Mechanism" of analyst.md last in this run (st.mechSection): the analyst's pass after a status
 // mechanism, or a later analyst (second rejection, second red tester round, second red train) that answered "mechanism";
@@ -713,7 +722,7 @@ const AGENTS_MD_PRE = (t) => ` the project's AGENTS.md files are fresh: run ${ag
 const AGENTS_MD_PROG = (t) => ` When the task changes a CLAUDE.md or a file it imports: before your last commit run ${agentsMdCheck(t, false)}; AGENTS.md missing or stale -> node ${SCRIPTS}/agents-md.js write --root ${sq(t.wt)} and commit each AGENTS.md it names by path; edited by hand, foreign, an AGENTS.override.md or a chain over the budget -> fix the source, or write "❓ coordinator: ..." into prog.md.`
 const AGENTS_MD_REVIEW = (t) => ` Run ${agentsMdCheck(t, false)}: exit 1 is a rejection with its lines (the diff changes a CLAUDE.md or a file it imports without write, or removes an AGENTS.md); "agents-md: not used" - the project does not use them; exit 69 is not a rejection: write "❓ coordinator: environment: <its lines>" under "Tails" in review.md.`
 const pre = (t, env) => agent(`You check PRECONDITIONS (read only, change nothing). ${RULES(t)}
-Check: ${t.dir}/BRIEF.md exists and contains an acceptance scenario in the real environment;${t.codexFacts && !t.ucFirst ? ' Check the coordinator case matrix in BRIEF.md (inline or linked). Require applicable boundaries, expected outcomes, basis and evidence owners. Accept one inline case for a single path. Report missing facts as precondition problems before implementation.' : ''}${preAnalysis(t)}${ONE_RUN && nonBlankS(t.base) ? ` the base ${t.base.trim()} is a branch of the repository: git -C ${sq(t.wt)} show-ref --verify --quiet ${sq(`refs/heads/${t.base.trim()}`)} exits 0 (the integration train moves that branch after a green ride; a commit or a missing branch fails);` : ''}${t.uc ? ` the use cases ${t.uc} exist, are non-empty and have no open questions to the owner left unanswered (they were reviewed with the owner);` : ''}${t.specs.length ? ` the arc specification ${t.specs.join(', ')} exists;` : ''} ${t.codexFacts ? `The conductor verified the branch and clean tracked files. Only these git status entries require classification as build output or probes: ${JSON.stringify(t.codexFacts.untracked)}. Do not infer untracked files from directory listings.` : `${t.wt} exists and is on branch ${t.branch}; there are no uncommitted changes (except untracked build output or probes)`}; the brief has no unanswered questions to the owner on which acceptance depends;${AGENTS_MD_PRE(t)}${envLine(t, env)} ok=false if any of this fails.`,
+Check: ${t.dir}/BRIEF.md exists and contains an acceptance scenario in the real environment;${t.codexFacts && !t.ucFirst ? ' Check the coordinator case matrix in BRIEF.md (inline or linked). Require applicable boundaries, expected outcomes, basis and evidence owners. Accept one inline case for a single path. Check the active scope, exclusions and evidence against the selected analysis if available, use cases and base. Report unresolved acceptance conflicts and missing facts as precondition problems before implementation. Accept equivalent wording in existing briefs.' : ''}${preAnalysis(t)}${ONE_RUN && nonBlankS(t.base) ? ` the base ${t.base.trim()} is a branch of the repository: git -C ${sq(t.wt)} show-ref --verify --quiet ${sq(`refs/heads/${t.base.trim()}`)} exits 0 (the integration train moves that branch after a green ride; a commit or a missing branch fails);` : ''}${t.uc ? ` the use cases ${t.uc} exist, are non-empty and have no open questions to the owner left unanswered (they were reviewed with the owner);` : ''}${t.specs.length ? ` the arc specification ${t.specs.join(', ')} exists;` : ''} ${t.codexFacts ? `The conductor verified the branch and clean tracked files. Only these git status entries require classification as build output or probes: ${JSON.stringify(t.codexFacts.untracked)}. Do not infer untracked files from directory listings.` : `${t.wt} exists and is on branch ${t.branch}; there are no uncommitted changes (except untracked build output or probes)`}; the brief has no unanswered questions to the owner on which acceptance depends;${AGENTS_MD_PRE(t)}${envLine(t, env)} ok=false if any of this fails.`,
   Object.assign({ label: `pre:${t.key}`, phase: 'Preconditions', schema: PRE_SCHEMA, effort: 'low', agentType: 'general-purpose' }, modelOf('preconditions')))
 
 // The mechanism step (p-mechanism, owner 2026-11-01: "yes to the step 'challenge the mechanism'"; diagnosis mechanism-gap):
@@ -777,13 +786,13 @@ const guardsPart = (t) => (ONE_RUN && !INNER
 // with the findings and the HEAD before the round (the previous role's); the first round passes none.
 const fixPart = (t, n, fix) => (fix ? `\nFix round ${n} (not the first): do not reread the whole task. Read the findings of this round in ${fix.report} and the task's diff (git -C ${sq(t.wt)} log --oneline ${baseArg(t)}..HEAD, git -C ${sq(t.wt)} diff ${baseArg(t)}..HEAD); read BRIEF.md, the analysis and the arc specification only in the sections the findings cite, and of prog.md only its last round. Mutations in this round only for the guards new or changed in it (git -C ${sq(t.wt)} diff --name-only ${fix.before ? sq(fix.before) : '<the HEAD before this round>'}..HEAD after your commits), the guards the findings name (a finding "guard G has no mutation" is fixed by mutating G) and the guards that cover the product code changed in it (a fix under an unchanged guard is still mutation-tested): a table of this round's mutants; the tables of earlier rounds stay as they are.` : '')
 const prog = (t, task, n, fix, st) => (t.light ? progLight(t, task, n, fix, st) : agent(`You are the PROGRAMMER. ${RULES(t)} Report: ${t.dir}/prog.md (round ${n}).
-${analysisLine(t.an)}${mechLine(t, st)}
+${t.codexFacts ? '' : analysisLine(t.an)}${mechLine(t, st)}
 ${task}${fixPart(t, n, fix)}${AGENTS_MD_PROG(t)}
 Order: red guard -> commit -> code -> commit -> mutations AFTER the commit (table in prog.md) -> ${guardsPart(t)}. status=blocked if you cannot go on without the owner's answer; ${MECH_STATUS}${note('programmer')}`,
   Object.assign({ label: `prog:${t.key}#${n}`, phase: 'Programmer', schema: PROG_SCHEMA, agentType: roleType('programmer') }, modelOf('programmer'))))
 // Light mode: one programmer-checker does the programmer's work and the tester's acceptance; the reviewer follows.
 const progLight = (t, task, n, fix, st) => agent(`You are the PROGRAMMER-CHECKER of a task in the light mode: there is no tester role, so you also run the acceptance. ${RULES(t)} Reports: ${t.dir}/prog.md (round ${n}) and ${t.dir}/test.md (your acceptance, round ${n}; keep earlier rounds).
-${analysisLine(t.an)}${mechLine(t, st)}
+${t.codexFacts ? '' : analysisLine(t.an)}${mechLine(t, st)}
 ${task}${fixPart(t, n, fix)}${AGENTS_MD_PROG(t)}
 Order: red guard -> commit -> code -> commit -> mutations AFTER the commit (table in prog.md) -> ${guardsPart(t)} -> your own acceptance in the real environment: ${t.accept} Evidence (logs, numbers, screenshots) goes into ${t.dir}/test.md and files with the prefix test-; put the result and where its evidence is into acceptance. status=ready only when the acceptance is met; status=blocked if you cannot go on without the owner's answer; ${MECH_STATUS}${note('programmer')}`,
   Object.assign({ label: `prog:${t.key}#${n}`, phase: 'Programmer', schema: PROG_SCHEMA, agentType: roleType('programmer') }, modelOf('programmer')))
@@ -805,7 +814,7 @@ const reviewSchema = t => !t.codexFacts || t.light || t.security ? REVIEW_SCHEMA
     description: 'True only on rejection solely for missing tests or evidence within tester permissions. False for any implementation, design, documentation or security issue.' } }
 }
 const review = (t, n, scope, st) => agent(`You are the REVIEWER (read only; you may rerun guards). ${RULES(t)} Report: ${t.dir}/review.md (round ${n}).${FULL ? `\nThe full guard run of the task was run by the workflow (${fullSeen(st)}): do not repeat it; check that its HEAD is the HEAD you review.` : ''}
-Read BRIEF.md, analyst.md (if any), prog.md, test.md, git log/diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}. Try to refute "done": cells of the matrix,${t.uc ? ` the alternative flows and errors of the use cases ${t.uc} (closed, not only the main flow),` : ''} guesses instead of data (thresholds, name lists), guards without mutations, the tester's evidence against the acceptance scenario (do not rerun the scenario). Write a section "What is not in the diff" in review.md: the sources of each new channel, state or data path (input events, existing data and old frames, nesting, parallel paths) that have no handling or no guard; such a finding is not docsOnly. One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for what the task does - name it, or "no". When reviewing a repeated failure, challenge the diagnosis against the distinguishing check and the original acceptance scenarios. A design preference alone does not justify rejection.${t.light ? ` This task runs in the light mode: there is no tester role; the programmer-checker ran the acceptance - check its evidence in ${t.dir}/test.md against the acceptance scenario and its mutation table in prog.md.` : ''}${AGENTS_MD_REVIEW(t)} Verdict with file:line.${note('reviewer')}`,
+Read BRIEF.md, ${t.codexFacts ? (t.an.mode === 'none' ? '' : 'the selected analysis, ') : 'analyst.md (if any), '}prog.md, test.md, git log/diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}. Try to refute "done": cells of the matrix,${t.uc ? ` the alternative flows and errors of the use cases ${t.uc} (closed, not only the main flow),` : ''} guesses instead of data (thresholds, name lists), guards without mutations, the tester's evidence against the acceptance scenario (do not rerun the scenario). Write a section "What is not in the diff" in review.md: the sources of each new channel, state or data path (input events, existing data and old frames, nesting, parallel paths) that have no handling or no guard; such a finding is not docsOnly. One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for what the task does - name it, or "no". When reviewing a repeated failure, challenge the diagnosis against the distinguishing check and the original acceptance scenarios. A design preference alone does not justify rejection.${t.light ? ` This task runs in the light mode: there is no tester role; the programmer-checker ran the acceptance - check its evidence in ${t.dir}/test.md against the acceptance scenario and its mutation table in prog.md.` : ''}${AGENTS_MD_REVIEW(t)} Verdict with file:line.${t.codexFacts ? ' For each blocker name the active acceptance case or rejection rule, trigger, expected and actual effects, and supporting evidence. Put optional improvements in Tails. Reopen closed findings only with new evidence.' : ''}${note('reviewer')}`,
   Object.assign({ label: `review:${t.key}#${n}`, phase: 'Reviewer', schema: reviewSchema(t), agentType: roleType('reviewer') }, modelOf('reviewer')))
 
 const secReview = (t, n, scope) => agent(`You are the SECURITY REVIEWER (read only; you may rerun guards). ${RULES(t)} Report: ${t.dir}/review-sec.md (round ${n}).
@@ -1232,7 +1241,7 @@ async function work(t, st) {
   const at = t.resume ? t.resume.at : ''
   if (at === 'train') return ride(t, st, RESUMED)
   if (at !== 'review') {
-    const b = await buildAndTest(t, st, t.start || 'Start with red guards for the cells of the brief (and analyst.md, if any).', '', 3, at === 'tester')
+    const b = await buildAndTest(t, st, initialInstructions(t), '', 3, at === 'tester')
     if (b.redAnalyst) return afterRedAnalyst(t, st, b)
     if (b.fail) return stop(t, b.stopWhy || b.fail, b)
   }
@@ -1312,7 +1321,7 @@ async function redAnalystRound(t, st, x) {
 // chain against about 0.6 h in one session (measurement 2026-10-20).
 async function light(t, st) {
   // resumeAt review (the only entry of a light task): the programmer's round is the one a decision of resolve took
-  const s1 = t.resume ? {} : await progStep(t, st, t.start || 'Start with red guards for the cells of the brief (and analyst.md, if any).', '1')
+  const s1 = t.resume ? {} : await progStep(t, st, initialInstructions(t), '1')
   if (s1.fail) return stop(t, s1.fail, s1)
   const x1 = await reviewChecked(t, st, '1')
   if (x1.fail) return stop(t, x1.fail, x1)

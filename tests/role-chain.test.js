@@ -267,6 +267,25 @@ async function run(script, task = T, extra = {}) {
   ok('spec: the preconditions check it exists', x.prompts[0].prompt.includes(`the arc specification ${SPEC} exists`), x.prompts[0].prompt);
   ok('analysis: the preconditions check it is a matrix or diagnosis of this task, not an arc specification',
     /\/d\/diagnosis\.md exists, is non-empty and is a matrix of cases or a diagnosis written for this task[^;]*not a specification of the whole arc/.test(x.prompts[0].prompt), x.prompts[0].prompt);
+  const facts = { name: 'w', untracked: [] };
+  const selected = '/d/analysis-reviewed.md';
+  const handoff = await run({ ...G, sec: [D1] }, bare({ analysis: selected, codexFacts: facts, base: 'arc', security: true }));
+  const participants = handoff.prompts.filter(p => ['pre', 'prog', 'test', 'review', 'sec'].includes(p.role));
+  ok('Codex shares the exact analysis and base across all implementation roles without an extra pass',
+    handoff.r.status === 'done' && new Set(participants.map(p => p.role)).size === 5 && participants.length === 5 &&
+    participants.every(p => !p.prompt.includes('analyst.md, if any') && p.prompt.includes('The analysis to follow: ' + selected) &&
+      p.prompt.includes('Comparison base: arc.') && p.prompt.includes('Superseded requirements')), handoff.trace);
+  const reviewText = participants.find(p => p.role === 'review')?.prompt || '';
+  ok('Codex review requires grounds and never directs the reviewer to a stale default analysis',
+    reviewText.includes('active acceptance case or rejection rule') && !reviewText.includes('analyst.md (if any)') &&
+    participants[0].prompt.includes('unresolved acceptance conflicts'), handoff.trace);
+  const small = await run(G, { ...T, codexFacts: facts });
+  ok('Codex noAnalysis preserves the reason for the reviewer without an invented path',
+    small.prompts.some(p => p.role === 'review' && p.prompt.includes('No analysis: one-line fix') &&
+      !p.prompt.includes('the selected analysis,') && !p.prompt.includes('analyst.md (if any)')), small.trace);
+  ok('the original Workflow reviewer instructions stay unchanged without Codex facts',
+    x.prompts.some(p => p.role === 'review' && p.prompt.includes('analyst.md (if any)') &&
+      !p.prompt.includes('Superseded requirements')), x.trace);
   x = await run(G, bare({ analysis: '/s/q3/analyst.md', feature: ' q3 ' }));
   ok('analysis in the folder of the feature -> done', x.r.status === 'done' && x.r.analysis.path === '/s/q3/analyst.md', JSON.stringify(x.r));
   ok('the result carries the feature (chain-cost sums parts by it)', x.r.feature === 'q3', JSON.stringify(x.r));

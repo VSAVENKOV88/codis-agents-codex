@@ -81,6 +81,11 @@ workflow stops that task before any agent and does not guess it from the other f
 and without `useCasesFirst` stops before any agent too, with "feature without use cases: add useCasesFirst (the analyst
 writes them) or useCases (a path)". A defect or a tail needs no use cases (it may carry them).
 
+On Codex, follow the coordinator's current-brief pass before launch. Compare task base, analysis,
+spec and use cases with the active scope. Keep superseded reports out of the active spec list on a
+new implementation. Preserve approved inputs on checkpoint continuation. All roles receive the
+analysis selection from the task. Do not rely on start or a default filename to convey scope.
+
 Check before starting: `BRIEF.md` exists in the task folder, the worktree is on the branch, the task has its analysis
 marker (and the `analysis` file exists), and the brief has no unanswered question on which acceptance depends. If something is missing, write it into the brief as a question for
 the owner and ask, instead of starting.
