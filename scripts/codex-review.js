@@ -1,8 +1,9 @@
 'use strict';
-// Only the owner runs this file as a command. Keep init and approve out of the conductor allowlist.
+// Only the owner runs this file as a command. Keep the commands out of the conductor allowlist.
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
+const { isDeepStrictEqual: same } = require('util');
 const { readText, writeAtomic } = require('./chain-journal');
 const fail = message => { throw new Error('review policy: ' + message); };
 
@@ -119,6 +120,7 @@ function open(expected, cfg, run, owner) {
       const wt = fs.realpathSync(ctx.wt);
       const { key, branch } = t;
       if (!head || !branch) fail('missing HEAD or branch');
+      let rollback;
       const legacy = update(({ tasks, shared, repo }) => {
         if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt)
           fail('worktree does not belong to the enrolled repository');
@@ -145,7 +147,19 @@ function open(expected, cfg, run, owner) {
         }
         if (r.wt !== wt || r.branch !== branch) fail('task identity changed');
         if (r.state === 'active') fail('unsettled run ' + r.run);
-        const routed = owner && t.codexFacts && t.restartOf && r.run === t.restartOf &&
+        const decisionIndex = r.state === 'idle' ? (r.stopDecisions || []).findIndex(d => d.run === r.run) : -1;
+        const stopDecision = r.stopDecisions?.[decisionIndex];
+        let stoppedRow;
+        if (stopDecision) {
+          if (!owner || !t.codexFacts || t.restartOf !== r.run || stopDecision.successor)
+            fail('expected owner-approved restart of ' + r.run);
+          const point = ownerStop(r, cfg, head, dir, repo, ctx);
+          if (stopDecision.head !== head || stopDecision.cause !== point.cause || stopDecision.digest !== point.digest)
+            fail('owner stop approval digest changed');
+          exactRestart(t, point.counts);
+          stoppedRow = structuredClone(r);
+        }
+        const routed = !stopDecision && owner && t.restartOf && r.run === t.restartOf &&
           r.state !== 'approved' && coordinatorReturn(r, cfg, t, head);
         if (!routed && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
           fail('owner decision required for ' + r.run);
@@ -187,7 +201,7 @@ function open(expected, cfg, run, owner) {
         const fresh = !!checked || !!r.analysisHandoff || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
         if (r.count >= 2 && !fresh && !(owner && t.codexFacts && t.restartOf && r.continuation))
           fail('fresh analyst required');
-        if (!routed && r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
+        if (!routed && !stopDecision && r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
         if (owner && (t.restartOf !== undefined || (r.run && r.state !== 'approved'))) {
           const source = t.restartOf;
           const CB = require('./chain-brief');
@@ -225,8 +239,25 @@ function open(expected, cfg, run, owner) {
         delete r.testerApproval;
         delete r.continuation;
         Object.assign(r, { run, head, owner, state: 'active', testerPolicy: 1 });
+        if (stoppedRow) {
+          stopDecision.successor = run;
+          const reserved = structuredClone(r);
+          rollback = () => {
+            update(({ tasks }) => {
+              const index = tasks.findIndex(x => x.key === key);
+              const current = tasks[index];
+              if (current?.run !== run || !same(current.owner, owner) || !same(current, reserved))
+                fail('owner stop reservation changed');
+              // Require a finished refusal before the restored decision can be used again.
+              (stoppedRow.stopDecisions[decisionIndex].failedRegistrations ||= []).push(run);
+              tasks[index] = stoppedRow;
+            });
+            pending.delete(key);
+          };
+        }
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);
+      return rollback;
     },
     verify(key) {
       const source = pending.get(key);
@@ -309,6 +340,70 @@ function testerPoint(r, config) {
   return point;
 }
 
+function exactRestart(t, counts) {
+  if (!counts || !same(t.prior, counts) || t.priorReason !== undefined ||
+      typeof t.start !== 'string' || !t.start.trim() || t.resume || t.resumeAt || t.resumeSince || t.head)
+    fail('expected exact prior and coordinator start');
+}
+
+function ownerStop(r, config, head, profileDir, repo, ctx) {
+  const CB = require('./chain-brief');
+  const CO = require('./chain-coordinator');
+  const { key, run, wt, branch, count } = r;
+  if (r.state !== 'idle' || count >= 3 || !CB.validId(run) || !CB.validId(key) || !head || r.head !== head)
+    fail('no matching idle stop');
+  if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||
+      git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== branch ||
+      git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'))
+    fail('invalid or dirty owner stop worktree');
+
+  const runs = fs.realpathSync(path.join(config.sharedDir, 'runs'));
+  const load = (id, name) => JSON.parse(readText(path.join(runs, id, name + '.json')));
+  const registered = CB.registered(runs, key);
+  const current = registered.filter(source => CB.pointsTo(source, CB.pointer(source.brief)));
+  const source = current[0];
+  if (current.length !== 1 || source.runId !== run ||
+      (ctx && source.brief !== fs.realpathSync(path.join(ctx.dir, 'BRIEF.md'))) ||
+      r.successors?.some(s => s.source === run))
+    fail('stale owner stop registration');
+
+  const req = load(run, 'request'), done = load(run, 'results'), rec = load(run, 'tasks/' + key);
+  if (registered.some(candidate => {
+    if (candidate.runId === run) return false;
+    const later = load(candidate.runId, 'tasks/' + key);
+    const registeredAt = later.since || later.endedAt;
+    return later.reconcile?.restartOf === run ||
+      (candidate.brief === source.brief && typeof rec.endedAt === 'string' &&
+        typeof registeredAt === 'string' && registeredAt > rec.endedAt);
+  })) fail('stale owner stop registration');
+  const task = req.args.tasks.find(t => t.key === key);
+  const row = done.results.find(x => x.task === key);
+  const counts = row?.counts;
+  const rejections = counts?.rejections ?? 0;
+  if (req.host !== 'codex' || req.profile !== profileDir || req.coordinatorVersion !== 1 ||
+      done.exitCode !== 3 || done.admission?.tasks?.[key] !== 'held' || rec.state !== 'ended' ||
+      !same(row, rec.result) || row?.status !== 'stopped' || row.stopHead !== head ||
+      task.branch !== branch || fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt ||
+      fs.realpathSync(path.resolve(req.args.config.worktreeRoot, task.wt)) !== wt ||
+      !counts || typeof counts !== 'object' || Array.isArray(counts) || !Number.isSafeInteger(rejections) ||
+      rejections < 0 || count !== rejections + (counts.analyst === 'rejection' ? 2 : 0))
+    fail('invalid owner stop evidence');
+
+  const decision = r.stopDecisions?.find(d => d.run === run);
+  for (const id of decision?.failedRegistrations || []) {
+    if (!CB.validId(id) || CB.admission(path.join(runs, id), id, load(id, 'request'), load(id, 'results'), key)?.tasks[key] !== 'refused')
+      fail('owner stop registration outcome is unknown');
+  }
+  const action = CO.actions(source.runDir, req, { ...done, state: 'finished' }).find(x => x.task === key);
+  if (action?.cause !== 'cybersecurity-risk' || action.stage !== 'owner' || action.head !== head)
+    fail('owner stop requires a cybersecurity-risk report routed to the owner');
+  const raw = readText(action.report);
+  const report = JSON.parse(raw);
+  if (!CO.matchesReport(action, report) || report.route !== 'owner') fail('stale owner stop report');
+  const digest = approvalDigest(r, [profileDir, source.brief, req.coordinatorVersion, count, raw]);
+  return { cause: action.cause, report, counts, digest };
+}
+
 // A recorded diagnosis authorizes no launch by itself. begin still consumes the confirmed handoff.
 function coordinatorReturn(r, config, t, head) {
   const CB = require('./chain-brief');
@@ -316,11 +411,20 @@ function coordinatorReturn(r, config, t, head) {
   const dir = path.join(config.sharedDir, 'runs', r.run);
   const read = file => JSON.parse(readText(path.join(dir, file + '.json')));
   const req = read('request');
-  if (!req.coordinatorVersion) return null;
+  if (!req.coordinatorVersion || !t.codexFacts) {
+    // A missing protocol marker cannot convert a service refusal into a legacy restart.
+    let done;
+    try { done = read('results'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    const row = done?.results?.find(x => x.task === r.key);
+    const registration = read('tasks/' + r.key);
+    const { interruption } = require('./codex-recovery');
+    if ([row, registration.result].some(result => interruption(result)?.kind === 'cybersecurity-risk'))
+      fail('coordinator diagnosis required for ' + r.run);
+    return null;
+  }
   const done = read('results');
   const row = done.results.find(x => x.task === r.key);
   const registration = read('tasks/' + r.key);
-  const same = require('util').isDeepStrictEqual;
   const action = require('./chain-coordinator').actions(dir, req, { ...done, state: 'finished' })
     .find(x => x.task === r.key);
   if (req.profile !== profile(true) || req.runId !== r.run || done.exitCode !== 3 ||
@@ -331,9 +435,7 @@ function coordinatorReturn(r, config, t, head) {
   const record = JSON.parse(readText(action.report));
   if (record.token !== action.token || record.head !== head || record.runId !== r.run ||
       record.task !== r.key || record.route !== 'coordinator') fail('stale coordinator report');
-  if (!row.counts || !same(t.prior, row.counts) || t.priorReason !== undefined ||
-      typeof t.start !== 'string' || !t.start.trim() || t.resume || t.resumeAt || t.resumeSince || t.head)
-    fail('expected exact prior and coordinator start');
+  exactRestart(t, row.counts);
   return record;
 }
 
@@ -429,6 +531,22 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     fs.mkdirSync(config.sharedDir, { recursive: true });
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
+  }
+  if (cmd === 'inspect-stop' || cmd === 'approve-stop') {
+    const dir = profile(true);
+    const inspect = cmd === 'inspect-stop';
+    if (!inspect && (!reason?.trim() || !digest)) fail('expected approve-stop CONFIG KEY RUN HEAD REASON DIGEST');
+    const point = project(dir, config, inspect)(({ tasks, repo }) => {
+      const row = tasks.find(x => x.key === key);
+      if (!row || row.run !== run) fail('no matching idle stop');
+      const point = ownerStop(row, config, head, dir, repo);
+      if (inspect) return point;
+      if (point.digest !== digest) fail('owner stop approval digest changed');
+      if (row.stopDecisions?.some(d => d.run === run)) fail('owner stop already approved');
+      (row.stopDecisions ||= []).push({ run, head, cause: point.cause, reason, digest, at: new Date().toISOString() });
+    });
+    if (inspect) console.log(JSON.stringify(point));
+    return;
   }
   if (cmd === 'inspect-analysis' || cmd === 'inspect-advance') {
     const row = project(profile(true), config, true)(({ tasks }) => tasks.find(x => x.key === key));

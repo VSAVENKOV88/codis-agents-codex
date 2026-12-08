@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.76 - 2026-12-09
+
+- Let the owner inspect and authorize one continuation of an idle Codex task after a service refusal.
+  Preserve the refusal, review counts and normal restart checks. No automatic retry is enabled.
+
 ## 0.4.75 - 2026-12-08
 
 - Preserve each admitted Codex task's prior counts when the host check stops the run before the first role.

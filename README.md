@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.75-informational" alt="Version 0.4.75"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.76-informational" alt="Version 0.4.76"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -248,7 +248,7 @@ codis-agents/
  ├── scripts/      62 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        223 test files of the plugin itself (npm test)
+└── tests/        224 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -726,6 +726,18 @@ node <plugin>/scripts/codex-review.js init <config>
 ```
 
 The second review rejection sends the task to analysis. The third ends the chain.
+
+For a Codex service refusal classified as `cybersecurity-risk`, stop and review the authorized scope with the owner.
+Only the owner may use these commands for a current idle stop with a saved owner report. Run them in the enrolled coordinator home.
+
+    node <plugin>/scripts/codex-review.js inspect-stop <config> <key> <run-id> <head>
+    node <plugin>/scripts/codex-review.js approve-stop <config> <key> <run-id> <head> "<reason>" <digest>
+
+Check the evidence before using the digest from inspection. Approval records one decision and starts nothing.
+Keep the original stop, exact prior counts and confirmed restart handoff. Never repeat a launch automatically.
+An uncertain registration requires investigation. A new service refusal requires a new decision.
+The service restrictions and existing review and analysis requirements still apply.
+
 Never retry automatically. Read the verdict, reports and worktree. Record diagnosis, evidence and
 next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
 A closed route ends work. For a coordinator route, start a new chain on the same key, branch,

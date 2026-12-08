@@ -1,0 +1,406 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync, execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const root = path.resolve(__dirname, '..');
+const script = name => path.join(root, 'scripts', name + '.js');
+require('./lib');
+const policy = require(script('codex-review'));
+const coordinator = require(script('chain-coordinator'));
+
+const successor = '20261208T010000Z-000002';
+const retry = '20261208T010000Z-000003';
+const hash = text => createHash('sha256').update(text).digest('hex');
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+function fixture(homeRoot, { count = 1, cyber = true, route = 'owner' } = {}) {
+  const tmp = fs.mkdtempSync(path.join(homeRoot, 'fixture-'));
+  const repo = path.join(tmp, 'repo');
+  const sharedDir = path.join(tmp, 'shared');
+  const runs = path.join(sharedDir, 'runs');
+  const worktreeRoot = path.join(tmp, 'worktrees');
+  const dir = path.join(sharedDir, 'stop');
+  for (const folder of [repo, runs, worktreeRoot, dir]) fs.mkdirSync(folder, { recursive: true });
+  git(repo, 'init', '-q');
+  fs.writeFileSync(path.join(repo, 'tracked.txt'), 'base\n');
+  git(repo, 'add', 'tracked.txt');
+  git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Base');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const branch = 'test-stop';
+  const wt = path.join(worktreeRoot, branch);
+  git(repo, 'worktree', 'add', '-qb', branch, wt, head);
+
+  const file = path.join(tmp, 'codis-agents.json');
+  write(file, { repoDir: repo, sharedDir, worktreeRoot, guardCommand: 'true {wt}',
+    testerWritable: ['-run\\.js$'], conductorFullRun: false, commitAuthor: { name: 'Test', email: 'test@example.com' } });
+  const { config, errors } = require(script('config')).load(file);
+  assert.deepEqual(errors, []);
+  process.env.CODEX_HOME = path.join(tmp, 'profile');
+  const admin = (...args) => spawnSync(process.execPath, [script('codex-review'), ...args], { encoding: 'utf8', timeout: 10000 });
+  const init = admin('init', file);
+  assert.equal(init.status, 0, init.stderr);
+  const profile = policy.profile(true);
+  const ledger = path.join(profile, fs.readdirSync(profile).find(name => name.endsWith('.json')));
+  const state = () => read(ledger).tasks.find(row => row.key === task.key);
+  const source = '20261208T010000Z-000001';
+  const task = { key: 'stop', branch, wt, dir, title: 'Temporary test task', accept: 'Verify status', kind: 'tail', noAnalysis: 'Test fixture' };
+  const ctx = { wt, dir };
+  const owner = { pid: process.pid };
+  const proof = 'f'.repeat(32);
+  const brief = path.join(dir, 'BRIEF.md');
+  fs.writeFileSync(brief, '# Test task\n');
+  const counts = { rejections: count, testerReds: 0, trainReds: 0 };
+  const stopped = { task: task.key, status: 'stopped', why: 'Programmer returned no result', stopHead: head, counts,
+    adapter: [{ outcome: 'crashed', label: 'prog:stop#1', error: cyber ? 'turn.failed: This content was flagged for possible cybersecurity risk.' : 'turn.failed: unexpected status 503' }] };
+  const gate = run => policy.open(profile, config, run, owner);
+  gate(source).begin(task, ctx, head);
+  for (let i = 0; i < count; i++) assert.equal(gate(source).reject(task.key), i === 2);
+  gate(source).finish(task.key, stopped, head);
+
+  function publish(run, result, route = 'owner', endedAt = '2026-12-08T01:00:00.000Z') {
+    const origin = path.join(runs, run);
+    fs.mkdirSync(path.join(origin, 'tasks'), { recursive: true });
+    const files = {
+      request: path.join(origin, 'request.json'), results: path.join(origin, 'results.json'),
+      registration: path.join(origin, 'tasks', task.key + '.json'),
+      claim: path.join(origin, 'handoff.restart-' + task.key + '.json'),
+      confirmation: path.join(origin, 'handoff.restart.confirmed-' + task.key + '.json'),
+    };
+    const req = { host: 'codex', profile, coordinatorVersion: 1, runId: run, args: { config, tasks: [task] } };
+    const done = { runId: run, exitCode: 3, admission: { version: 1, tasks: { [task.key]: 'held' } }, results: [result] };
+    const claim = { runId: run, task: task.key, effect: 'restart', token: 'c'.repeat(32) };
+    write(files.request, req);
+    write(path.join(origin, 'run.json'), { runId: run });
+    write(files.results, done);
+    write(files.registration, { state: 'ended', endedAt, result });
+    write(files.claim, claim);
+    write(files.confirmation, { ...claim, digest: hash(proof) });
+    fs.writeFileSync(brief, '# Test task\nrun: ' + run + ' ' + origin + ' pid 123 host codex 2026-12-08\n');
+    const [action] = coordinator.actions(origin, req, { ...done, state: 'finished' });
+    coordinator.record(action, { token: action.token, diagnosis: 'Service refused this run',
+      evidence: 'The service classified the content', next: 'Review the task and retry manually', route });
+    return { ...files, report: action.report, token: action.token, cause: action.cause };
+  }
+  const evidence = publish(source, stopped, route);
+  const inspect = (...args) => admin('inspect-stop', file, ...(args.length ? args : [task.key, source, head]));
+  const approve = (digest, key = task.key, run = source, sha = head, reason = 'Reviewed this stop') =>
+    admin('approve-stop', file, key, run, sha, reason, digest);
+  const candidate = patch => ({ ...task, codexFacts: {}, restartOf: source, restartToken: proof,
+    prior: structuredClone(counts), start: 'Review the task and retry manually', ...patch });
+  const begin = (patch, run = successor, sha = head) => {
+    const next = candidate(patch);
+    gate(run).begin(next, { ...ctx }, sha);
+    return next;
+  };
+  return { state, source, task, ctx, head, evidence, candidate, begin, inspect, approve, gate,
+    stopped, counts, publish, proof, config, file, tmp, brief, profile, ledger };
+}
+
+function accepted(command, label) {
+  assert.ifError(command.error);
+  assert.equal(command.status, 0, label + ': ' + command.stderr);
+}
+
+function refused(command, label) {
+  assert.ifError(command.error);
+  assert.equal(command.status, 1, label + ': ' + command.stdout + command.stderr);
+  assert.match(command.stderr, /^review policy:/);
+}
+
+function inspect(f) {
+  const cmd = f.inspect();
+  accepted(cmd, 'inspect-stop');
+  const point = JSON.parse(cmd.stdout);
+  assert.match(point.digest, /^[a-f0-9]{64}$/);
+  assert.equal(point.cause, 'cybersecurity-risk');
+  assert.deepEqual(point.counts, f.counts);
+  assert.deepEqual(point.report, read(f.evidence.report));
+  return point.digest;
+}
+
+function approve(f, digest = inspect(f)) {
+  accepted(f.approve(digest), 'approve-stop');
+  assert.equal(f.state().state, 'idle');
+  assert.equal(f.state().count, f.counts.rejections);
+  assert.deepEqual(f.state().stopDecisions.map(({ run, head, reason, cause, digest, successor }) =>
+    ({ run, head, reason, cause, digest, successor })), [
+    { run: f.source, head: f.head, reason: 'Reviewed this stop', cause: 'cybersecurity-risk', digest, successor: undefined },
+  ]);
+  assert.equal(f.state().successors, undefined);
+  return digest;
+}
+
+function replaceFile(file, change, check) {
+  const before = fs.readFileSync(file);
+  change(before);
+  try { check(); }
+  finally { fs.writeFileSync(file, before); }
+}
+
+function alterJson(file, change, check) {
+  replaceFile(file, before => write(file, change(JSON.parse(before))), check);
+}
+
+function noChange(f, check) {
+  const before = f.state();
+  check();
+  assert.deepEqual(f.state(), before);
+}
+
+function testOneRestart(tmp) {
+  const f = fixture(tmp);
+  assert.equal(f.evidence.cause, 'cybersecurity-risk');
+  assert.equal(f.state().state, 'idle');
+  assert.equal(f.state().count, 1);
+  noChange(f, () => assert.throws(() => f.begin(), /coordinator diagnosis required|owner decision|required.*stop/));
+  const digest = approve(f);
+  noChange(f, () => refused(f.approve(digest), 'second decision for the same stop'));
+
+  const next = f.begin();
+  assert.deepEqual(next.prior, f.counts);
+  assert.equal(f.state().count, 1);
+  assert.equal(f.state().state, 'active');
+  assert.equal(f.state().run, successor);
+  assert.deepEqual(f.state().successors, [{ source: f.source, run: successor }]);
+  assert.equal(f.state().stopDecisions[0].successor, successor);
+  assert.equal(f.state().stopDecisions[0].cause, 'cybersecurity-risk');
+  assert.equal(f.state().stopDecisions[0].digest, digest);
+  noChange(f, () => assert.throws(() => f.begin({}, retry)));
+
+  // A second service refusal has its own report and needs a new owner decision and confirmation.
+  f.gate(successor).finish(f.task.key, f.stopped, f.head);
+  f.publish(successor, f.stopped);
+  assert.equal(read(f.evidence.results).results[0].adapter[0].error, f.stopped.adapter[0].error);
+  noChange(f, () => {
+    assert.throws(() => f.begin({}, retry));
+    assert.throws(() => f.begin({ restartOf: successor }, retry));
+    refused(f.approve(digest), 'old approval after a second service refusal');
+    refused(f.approve(digest, f.task.key, successor), 'old digest on the new refusal');
+  });
+  assert.equal(f.state().stopDecisions.length, 1);
+  assert.equal(f.state().count, 1);
+  console.log('A1, A3, A4: one explicit restart, unchanged refusal evidence, and no reuse');
+}
+
+function testEvidence(tmp) {
+  const f = fixture(tmp);
+  const digest = inspect(f);
+  const badHead = 'e'.repeat(40);
+  noChange(f, () => {
+    for (const [label, key, run, head] of [
+      ['task', 'other', f.source, f.head], ['source run', f.task.key, retry, f.head], ['HEAD', f.task.key, f.source, badHead],
+    ]) {
+      refused(f.inspect(key, run, head), 'inspect with wrong ' + label);
+      refused(f.approve(digest, key, run, head), 'approve with wrong ' + label);
+    }
+    refused(f.approve(digest, f.task.key, f.source, f.head, ' '), 'blank reason');
+    refused(f.approve('0'.repeat(64)), 'wrong digest');
+  });
+  for (const field of ['diagnosis', 'evidence', 'next']) {
+    alterJson(f.evidence.report, report => ({ ...report, [field]: report[field] + ' changed' }), () => {
+      assert.equal(read(f.evidence.report).token, f.evidence.token);
+      noChange(f, () => refused(f.approve(digest), 'changed ' + field + ' with the same report token'));
+    });
+  }
+  alterJson(f.evidence.request, ({ coordinatorVersion, ...request }) => request, () => noChange(f, () => {
+    refused(f.inspect(), 'missing protocol version before approval');
+    refused(f.approve(digest), 'missing protocol version at approval');
+    assert.throws(() => f.begin());
+    const results = fs.readFileSync(f.evidence.results);
+    fs.unlinkSync(f.evidence.results);
+    try { assert.throws(() => f.begin(), 'legacy fallback with only the ended registration'); }
+    finally { fs.writeFileSync(f.evidence.results, results); }
+  }));
+  noChange(f, () => assert.throws(() => f.begin()));
+  approve(f, digest);
+  noChange(f, () => {
+    for (const patch of [
+      { prior: { ...f.counts, rejections: 0 } }, { prior: {} }, { priorReason: 'reset' },
+      { restartToken: '0'.repeat(32) }, { restartToken: undefined }, { restartOf: undefined },
+      { restartOf: retry }, { codexFacts: undefined }, { start: ' ' }, { key: 'other' },
+    ]) assert.throws(() => f.begin(patch), JSON.stringify(patch));
+    assert.throws(() => f.begin({}, successor, badHead));
+  });
+  for (const [file, change] of [
+    [f.evidence.report, report => ({ ...report, evidence: 'changed but still nonempty' })],
+    [f.evidence.report, report => ({ ...report, route: 'coordinator' })],
+    [f.evidence.report, report => ({ ...report, task: 'other' })],
+    [f.evidence.report, report => ({ ...report, token: '0'.repeat(64) })],
+    [f.evidence.request, ({ coordinatorVersion, ...request }) => request],
+    [f.evidence.request, request => ({ ...request, profile: path.join(f.tmp, 'different-profile') })],
+    [f.evidence.confirmation, confirmation => ({ ...confirmation, digest: hash('other') })],
+  ]) alterJson(file, change, () => noChange(f, () => assert.throws(() => f.begin())));
+  f.begin();
+  assert.equal(f.state().run, successor);
+  console.log('A2, A5: report text binds the digest and failed attempts preserve approval');
+}
+
+function testOtherStops(tmp) {
+  for (const [options, label] of [
+    [{ cyber: false }, 'ordinary owner stop'],
+    [{ route: 'coordinator' }, 'coordinator route'],
+    [{ count: 3 }, 'blocked stop'],
+  ]) {
+    const f = fixture(tmp, options);
+    noChange(f, () => {
+      refused(f.inspect(), label);
+      refused(f.approve('0'.repeat(64)), label);
+    });
+  }
+
+  const withTwo = fixture(tmp, { count: 2 });
+  approve(withTwo);
+  noChange(withTwo, () => assert.throws(() => withTwo.begin(), /fresh analyst required/));
+  const active = fixture(tmp);
+  const digest = approve(active);
+  active.begin();
+  noChange(active, () => {
+    refused(active.inspect(active.task.key, successor, active.head), 'active run');
+    refused(active.approve(digest, active.task.key, successor), 'active run');
+  });
+  console.log('A4: ordinary, blocked, and active stops and the fresh-analysis threshold');
+}
+
+function testCurrentSource(tmp) {
+  const f = fixture(tmp);
+  const digest = inspect(f);
+  const tracked = path.join(f.ctx.wt, 'tracked.txt');
+  const untracked = path.join(f.ctx.wt, 'untracked.txt');
+  const changes = [
+    ['modified tracked file', check => replaceFile(tracked, () => fs.writeFileSync(tracked, 'changed\n'), check)],
+    ['untracked file', check => {
+      fs.writeFileSync(untracked, 'new\n');
+      try { check(); } finally { fs.unlinkSync(untracked); }
+    }],
+    ['different branch at the same SHA', check => {
+      git(f.ctx.wt, 'switch', '-qc', 'same-head');
+      assert.equal(git(f.ctx.wt, 'rev-parse', 'HEAD'), f.head);
+      try { check(); } finally {
+        git(f.ctx.wt, 'switch', '-q', f.task.branch);
+        git(f.ctx.wt, 'branch', '-D', 'same-head');
+      }
+    }],
+    ['changed ended registration', check => alterJson(f.evidence.registration,
+      row => ({ ...row, result: { ...row.result, why: 'Different recorded stop' } }), check)],
+    ['stale BRIEF pointer', check => replaceFile(f.brief,
+      before => fs.writeFileSync(f.brief, before.toString().replace(f.source, retry)), check)],
+    ...['explicit restartOf', 'later endedAt'].map(link => [
+      'accepted successor with ' + link + ' while BRIEF still points to the source', check => {
+        const current = fs.readFileSync(f.brief);
+        const endedAt = link === 'later endedAt' ? '2026-12-08T01:01:00.000Z' : undefined;
+        const later = f.publish(retry, f.stopped, 'owner', endedAt);
+        if (link === 'explicit restartOf')
+          write(later.registration, { ...read(later.registration), reconcile: { restartOf: f.source } });
+        fs.writeFileSync(f.brief, current);
+        try { check(); } finally { fs.rmSync(path.dirname(later.request), { recursive: true }); }
+      },
+    ]),
+  ];
+  for (const [label, change] of changes) change(() => noChange(f, () => {
+    refused(f.inspect(), 'inspect: ' + label);
+    refused(f.approve(digest), 'approve: ' + label);
+  }));
+  assert.equal(inspect(f), digest);
+  approve(f, digest);
+  for (const [label, change] of changes) change(() => noChange(f, () => assert.throws(() => f.begin(), label)));
+  f.begin();
+  assert.equal(f.state().run, successor);
+  console.log('A7: clean Git, current registration, and current BRIEF at all three stages');
+}
+
+function runRegistration(f, run, fault) {
+  const dir = path.join(f.config.sharedDir, 'runs', run);
+  fs.mkdirSync(dir);
+  const task = f.candidate();
+  delete task.codexFacts;
+  write(path.join(dir, 'request.json'), { runId: run, host: 'codex', profile: f.profile,
+    coordinatorVersion: 1, admissionVersion: 1, adapter: {}, args: { config: f.config, owner: 'Fixture owner', tasks: [task] } });
+  const preload = path.join(root, 'tests', 'fixtures', 'chain-run', 'owner-stop-registration.js');
+  const result = spawnSync(process.execPath, ['--require', preload, script('chain-run'), 'run', dir], {
+    encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, CODEX_HOME: path.dirname(f.profile),
+      CODIS_OWNER_STOP_REGISTRATION_TEST: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault }) },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 3, result.stderr + result.stdout);
+  const eventsFile = path.join(dir, 'injected-events.txt');
+  return {
+    result: read(path.join(dir, 'results.json')),
+    registration: path.join(dir, 'tasks', f.task.key + '.json'),
+    events: fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8').trim().split('\n') : [],
+    dir,
+  };
+}
+
+function testRegistration(tmp) {
+  for (const [fault, status, visible, restores] of [
+    ['absent', 'refused', false, true], ['visible', 'unknown', true, false],
+    ['unknown', 'unknown', false, false], ['restore', 'unknown', false, true],
+  ]) {
+    const f = fixture(tmp);
+    const digest = approve(f);
+    const foreign = { key: 'other', branch: 'other' };
+    const otherWt = path.join(f.config.worktreeRoot, foreign.branch);
+    git(f.config.repoDir, 'worktree', 'add', '-qb', foreign.branch, otherWt, f.head);
+    f.gate('foreign').begin(foreign, { wt: otherWt }, f.head);
+    f.gate('foreign').finish(foreign.key, { status: 'done' }, f.head);
+    const unrelated = () => read(f.ledger).tasks.find(row => row.key === foreign.key);
+    const previous = f.state();
+    const untouched = unrelated();
+
+    const attempt = runRegistration(f, successor, fault);
+    assert.deepEqual(attempt.events, ['registration write failure', ...(restores ? ['ledger restore under task lock'] : [])], fault);
+    assert.equal(attempt.result.admission.tasks[f.task.key], status, JSON.stringify(attempt.result));
+    assert.match(attempt.result.results[0].why, /Injected (before|after) registration rename/);
+    assert.equal(fs.existsSync(attempt.registration), visible, fault);
+    assert.deepEqual(unrelated(), untouched, fault);
+    assert.equal(read(f.evidence.confirmation).digest, hash(f.proof));
+    assert.equal(fs.existsSync(path.join(f.config.sharedDir, 'runs', '.locks', f.task.key + '.lock')), false);
+
+    if (status === 'refused') {
+      const row = f.state();
+      const [{ failedRegistrations, ...decision }] = row.stopDecisions;
+      assert.deepEqual(failedRegistrations, [successor]);
+      assert.deepEqual({ ...row, stopDecisions: [decision] }, previous);
+      assert.equal(inspect(f), digest);
+      // A restored decision stays unavailable if no durable refusal can be proven.
+      const result = path.join(attempt.dir, 'results.json');
+      alterJson(result, done => ({ ...done, admission: { ...done.admission, tasks: { stop: 'unknown' } } }), () => {
+        noChange(f, () => assert.throws(() => f.begin({}, retry)));
+      });
+      const again = runRegistration(f, retry);
+      assert.equal(again.result.admission.tasks[f.task.key], 'held', JSON.stringify(again.result));
+      assert.deepEqual(again.events, ['host check']);
+      assert.equal(read(again.registration).state, 'ended');
+      assert.deepEqual(f.state().successors, [{ source: f.source, run: retry }]);
+      assert.equal(f.state().stopDecisions[0].successor, retry);
+    } else {
+      assert.equal(f.state().run, successor);
+      assert.equal(f.state().state, 'active');
+      assert.equal(f.state().stopDecisions[0].successor, successor);
+      const again = runRegistration(f, retry);
+      assert.equal(again.result.admission.tasks[f.task.key], 'refused', JSON.stringify(again.result));
+      assert.equal(fs.existsSync(again.registration), false);
+      assert.deepEqual(again.events, []);
+    }
+    assert.deepEqual(unrelated(), untouched, fault);
+  }
+  console.log('A6: real registration restores only a provable refusal under the task lock');
+}
+
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
+try {
+  testOneRestart(tmp);
+  testEvidence(tmp);
+  testOtherStops(tmp);
+  testCurrentSource(tmp);
+  testRegistration(tmp);
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

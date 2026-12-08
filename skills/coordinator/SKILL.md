@@ -270,6 +270,18 @@ node <plugin>/scripts/codex-review.js init <config>
 ```
 
 The second review rejection sends the task to analysis. The third ends the chain.
+
+For a Codex service refusal classified as `cybersecurity-risk`, stop and review the authorized scope with the owner.
+Only the owner may use these commands for a current idle stop with a saved owner report. Run them in the enrolled coordinator home.
+
+    node <plugin>/scripts/codex-review.js inspect-stop <config> <key> <run-id> <head>
+    node <plugin>/scripts/codex-review.js approve-stop <config> <key> <run-id> <head> "<reason>" <digest>
+
+Check the evidence before using the digest from inspection. Approval records one decision and starts nothing.
+Keep the original stop, exact prior counts and confirmed restart handoff. Never repeat a launch automatically.
+An uncertain registration requires investigation. A new service refusal requires a new decision.
+The service restrictions and existing review and analysis requirements still apply.
+
 Never retry automatically. Read the verdict, reports and worktree. Record diagnosis, evidence and
 next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
 A closed route ends work. For a coordinator route, start a new chain on the same key, branch,

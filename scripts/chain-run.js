@@ -1220,10 +1220,11 @@ async function conduct(runDirArg) {
         block(t.key, `journal/run-state not written: ${e.message}`);
         continue;
       }
+      let restoreUnregisteredStop;
       if (gate) {
         try {
           if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key]);
-          gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
+          restoreUnregisteredStop = gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
           if (table[t.key].continued) {
             found[t.key].continued = { from: t.restartOf, at: t.resumeAt, head: t.head };
             note('[' + t.key + '] verified continuation from ' + t.restartOf + ' at ' + t.resumeAt + ' on ' + t.head);
@@ -1243,11 +1244,27 @@ async function conduct(runDirArg) {
       }
       if (gate && t.restartOf) found[t.key].restartOf = t.restartOf;
       const registration = path.join(stateDir, t.key + '.json');
+      const registrationDir = restoreUnregisteredStop && fs.lstatSync(stateDir);
       try { writeJsonAtomic(registration, { state: 'running', since: new Date().toISOString(), reconcile: found[t.key] }); }
       catch (e) {
         // A failed directory fsync after rename can leave a visible, unconfirmed registration.
         try { fs.lstatSync(registration); uncertain.add(t.key); }
-        catch (check) { if (check.code !== 'ENOENT') uncertain.add(t.key); }
+        catch (check) {
+          if (check.code !== 'ENOENT') uncertain.add(t.key);
+          else if (restoreUnregisteredStop) {
+            try {
+              const dir = fs.lstatSync(stateDir);
+              const { data: lock } = CJ.readLock(lockFile);
+              if (!dir.isDirectory() || dir.dev !== registrationDir.dev || dir.ino !== registrationDir.ino ||
+                  lock?.runId !== me.runId || lock.pid !== me.pid || lock.lstart !== me.lstart)
+                throw Error('registration directory or task lock changed');
+              restoreUnregisteredStop();
+            } catch (restore) {
+              uncertain.add(t.key);
+              throw Error(`${e.message}; owner stop reservation could not be restored: ${restore.message}`);
+            }
+          }
+        }
         throw e;
       }
     } catch (e) {
