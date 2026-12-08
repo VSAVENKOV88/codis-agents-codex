@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.74-informational" alt="Version 0.4.74"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.75-informational" alt="Version 0.4.75"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -248,7 +248,7 @@ codis-agents/
  ├── scripts/      62 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        222 test files of the plugin itself (npm test)
+└── tests/        223 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -1046,8 +1046,11 @@ names `low`). `start --codex-model <slug> --codex-effort <level>` picks another 
 with `--host codex`; with `--host claude` they are refused, exit 64): every model alias of the config (`roleModel`,
 `roleModels`) and `default` go to that slug, and the level is the effort of every call that names none. The conductor's
 host check (`role-exec.js check --model --effort`) refuses a slug outside the catalog of the run home
-(`codis-agents-models.json`, from `codex debug models`) or an effort the model does not support, and every task stops
-before any role. `run.json` records `codexModel` and `codexEffort` (the defaults without the flags), and `status`
+(`codis-agents-models.json`, from `codex debug models`) or an effort the model does not support, and every admitted task stops
+before any role. When the Codex host check fails, each admitted task records its normalized `prior` as `counts` in
+`results.json`, its final registration and the journal end entry. A task without prior counts records `{}`. Use these exact
+counts as `prior` for a restart after the coordinator records the diagnosis and confirms the handoff.
+`run.json` records `codexModel` and `codexEffort` (the defaults without the flags), and `status`
 shows them. The command stays a plain argv, so the coordinator's execpolicy rule for `chain-run.js` matches it; a
 `node -e` wrapper, `sh -c`, `env` in front, a node flag before the script, another path to node or a relative script
 path does not match and runs in the sandbox, where `ps` is refused. The conductor names itself in the lock of every task

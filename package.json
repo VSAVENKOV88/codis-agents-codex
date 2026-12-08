@@ -1,6 +1,6 @@
 {
   "name": "codis-agents",
-  "version": "0.4.74",
+  "version": "0.4.75",
   "private": true,
   "description": "A multi-agent delivery process for Codex, packaged as a plugin.",
   "license": "MIT",

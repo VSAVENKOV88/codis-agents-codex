@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.75 - 2026-12-08
+
+- Preserve each admitted Codex task's prior counts when the host check stops the run before the first role.
+  Record an empty count object for a task with no prior counts so a diagnosed stop can restart with exact prior counts.
+
 ## 0.4.74 - 2026-12-08
 
 - Give subscribed single-task Codex completions 60 seconds for a matching stop report or success

@@ -1342,7 +1342,12 @@ async function conduct(runDirArg) {
     else if (!cj || !cj.ok) {
       const why = `the host check failed (role-exec.js check --host ${req.host}): ${cj ? cj.problems.join('; ') : (ck.stderr || ck.stdout || `exit ${ck.status}`).trim()}`;
       note(why);
-      for (const t of runnable) { byKey[t.key] = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' }); endTask(t.key, byKey[t.key]); }
+      for (const t of runnable) {
+        const row = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' });
+        // No roles ran, so the exact prior for a Codex restart is the normalized admitted prior.
+        if (req.host === 'codex') row.counts = RS.normCounts(t.prior);
+        endTask(t.key, row);
+      }
     } else {
       const x = await runScript({ host: req.host, profile: req.profile, runId: req.runId, args: Object.assign({}, args, { tasks: runnable.map((t) => Object.assign({}, t, { stepDir: stepDirOf(runDir, t.key) }, found[t.key].resumeSince ? { resumeSince: found[t.key].resumeSince } : {})) }), adapter: req.adapter, callsDir: runDir,
         codexReview: gate && gate.reject, verifyContinuation: gate && gate.verify, steps, note, log: (m) => note(`log ${m}`), onTaskEnd: endTask });
