@@ -255,8 +255,9 @@ node <plugin>/scripts/codex-review.js approve-analysis <config> <key> <run-id> <
 ```
 
 Pass the approved analysis path as analysis, preserve prior counts and use the confirmed restart.
-Preconditions lead directly to the programmer. Never substitute a generic approval. The older
-explicit full reanalysis route uses analystFirst and requires its own owner decision:
+Preconditions lead directly to the programmer. Never substitute a generic approval. A full reanalysis via analystFirst requires its own owner decision. It stops after the analyst,
+including a ready answer. It never grants implementation. A pending analysisHandoff cannot use plain approve.
+For a different stop eligible for full reanalysis:
 
 ```sh
 node <plugin>/scripts/codex-review.js approve <config> <key> <run-id> <head> "<reason>"
@@ -440,6 +441,13 @@ The ordinary restart handoff and one-use confirmation are still required.
 ## Check the analysis
 
 ### Codex limits and closure
+
+On analysisHandoff, read analyst.md, the questions and the split before doing anything else.
+Preserve the exact run, HEAD, task and counts. Prepare analysis-<run-id>.md with the Codex-return
+header described above. Consult the checker once, reconcile every finding, and record the coordinator
+decision via handoff. With fewer than three ledger rejections, use the checked report and confirmed
+restart directly. A blocked ledger still requires inspect-analysis and owner approve-analysis.
+Do not start a programmer from the raw analyst.md or a new analyst to bypass this stop.
 
 For every task including a blocked Codex-return, consult the checker once. The checker advises.
 You decide each finding, record technical decisions yourself, and bundle product choices for the

@@ -321,6 +321,46 @@ fs.writeFileSync(historyFile, historyText);
     save('results', { runId: run, exitCode: 3, admission: { version: 1, tasks: { [inputs.key]: 'held' } }, results: [row] });
     save('tasks/' + inputs.key, { state: 'ended', result: row });
   };
+  const handoff = { ...stoppedReview, analysisHandoff: true };
+  saveLegacy(handoff);
+  const initialRow = { ...blockedRow };
+  for (const count of [0, 1, 2, 5]) {
+    Object.assign(blockedRow, initialRow, { count, state: 'active' });
+    resetLedger();
+    const sourceGate = policy.open(dir, config, run, owner);
+    sourceGate.finish(inputs.key, handoff, sha);
+    const after = JSON.parse(fs.readFileSync(ledger)).tasks.find(x => x.key === inputs.key);
+    assert.equal(after.analysisHandoff, true);
+    assert.equal(after.count, count);
+    assert.equal(after.state, count < 3 ? 'idle' : 'blocked');
+    if (count >= 3) {
+      assert.notEqual(adminTest('approve').status, 0);
+      const check = allow();
+      assert.equal(check.status, 0, check.stderr);
+      assert.equal(adminTest('approve-analysis', JSON.parse(check.stdout).digest).status, 0);
+    }
+    const without = checkedTask();
+    delete without.analysis;
+    for (const patch of [{ analystFirst: true }, { noAnalysis: 'skip' }, { analysis: doc + '.old' }, { resumeAt: 'tester' }])
+      assert.throws(() => checkGate.begin({ ...without, ...patch }, { ...target }, sha));
+    fs.writeFileSync(historyFile, originalReport);
+    assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha));
+    fs.writeFileSync(historyFile, historyText);
+    const checkedReturn = checkedTask();
+    checkGate.begin(checkedReturn, { ...target }, sha);
+    assert.equal(checkedReturn.codexFacts.checkedAnalysis, true);
+    fs.writeFileSync(historyFile, originalReport);
+    assert.equal(checkGate.verify(inputs.key), false);
+    fs.writeFileSync(historyFile, historyText);
+    fs.writeFileSync(checkFile, '{}');
+    assert.equal(checkGate.verify(inputs.key), false);
+    fs.writeFileSync(checkFile, JSON.stringify(ans));
+    assert.equal(checkGate.verify(inputs.key), true);
+    assert.throws(() => checkGate.begin(checkedTask(), { ...target }, sha));
+    checkGate.finish(inputs.key, { status: 'done' }, sha);
+  }
+  Object.assign(blockedRow, initialRow);
+  resetLedger();
   const why = "programmer 1: status mechanism again after the analyst's pass made in an earlier run (prior.mechanism) - the coordinator decides on the mechanism: protocol";
   const old = { ...stoppedReview, why, fail: why, mechanism: 'protocol' };
   delete old.decisionRequired;

@@ -1055,6 +1055,12 @@ with the same cause, and `status` of a conductor whose liveness `ps` cannot tell
 `why` that names it. `status <key>` with a task key in place of a run id exits 64 and lists the runs whose request
 names that key, newest first, with a candidate brief for diagnosis. Use `find-task` to verify the current brief.
 
+In Codex, a diagnostic analyst always hands the result to the coordinator. Even a ready answer
+ends the run with `analysisHandoff`. This applies to initial analysis, mechanism questions and
+returns from testing, review and the integration train. The coordinator consults the checker,
+resolves findings and starts implementation separately with the checked report. The existing
+owner approval threshold still applies. The conductor rechecks the consultation after preconditions.
+
 Every task carries exactly one of `analystFirst`, `analysis`, `noAnalysis`: `analystFirst: true` runs the analyst
 first; `analysis: "<path>"` reuses an existing analyst or diagnosis report (checked by the preconditions, named in the
 programmer prompt); `noAnalysis: "<reason>"` says why none is needed (for a defect, why the diagnosis is skipped). With

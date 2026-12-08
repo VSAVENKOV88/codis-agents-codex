@@ -1017,9 +1017,9 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
-    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', 'codexHostChecks', src)(
+    const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', 'codexHostChecks', 'codexCoordinator', src)(
       agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
-      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick, hostChecks);
+      parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick, hostChecks, o.host === 'codex');
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
     return { results, threw: null };

@@ -92,6 +92,18 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
     && pOf(x, 'analyst').includes('Derive cases independently') && pOf(x, 'analyst').includes('reconcile stable IDs'), J(x));
   x = await run({ pre: [blockedMatrix] }, { ...matrixTask, kind: 'feature', useCasesFirst: true });
   ok('Codex: use cases precede the matrix', x.trace === 'pre' && !pOf(x, 'pre').includes('coordinator case matrix'), J(x));
+  for (const [source, task, script, cfg] of [
+    ['initial', matrixTask, {}, CFG],
+    ['approved restart', { ...matrixTask, prior: { rejections: 3, mechanism: true } }, {}, CFG],
+    ['mechanism', facts, { prog: [MECH, PROG] }, CFG],
+    ['tester', withP({ testerReds: 1 }, facts), { prog: [PROG, P2], test: [RED(), GREEN] }, CFG],
+    ['review', facts, { prog: [PROG, P2, P3], test: [GREEN, GREEN, GREEN], review: [REJ, REJ, D] }, CFG],
+    ['train', withP({ trainReds: 1 }, { ...facts, base: 'arc' }), { prog: [PROG, P2], test: [GREEN, GREEN], review: [D, D], train: [ride(11), ride(0)] }, ONE]
+  ]) {
+    x = await run({ pre: [PRE], analyst: [AN], prog: [PROG], test: [GREEN], review: [D], ...script }, task, cfg);
+    ok('Codex coordinator handoff: ' + source, x.r.status === 'stopped' && x.r.analysisHandoff === true &&
+      x.r.decisionRequired && x.r.analyst === AN.summary && x.trace.endsWith('>analyst'), J(x));
+  }
   const evidence = { ...REJ, testsOnly: true };
   x = await run({ pre: [PRE], prog: [PROG], test: [GREEN, GREEN], review: [evidence, D] }, facts);
   ok('Codex: evidence-only rejection goes directly to tester and focused review', x.r.status === 'done'

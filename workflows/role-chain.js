@@ -728,7 +728,21 @@ const MECH_OR_CELLS = (t, st) => `First answer "mechanism or cells?" (mechanismO
 const mechBy = (st, a, who) => { if (a && a.mechanismOrCells === 'mechanism') st.mechSection = `the analyst of the second ${who}` }
 const REWORK = (t, a) => (a && a.mechanismOrCells === 'mechanism' ? ` The analyst replaced the mechanism (section "Mechanism" of ${t.dir}/analyst.md): rework the code by it, and rewrite the guards of the old mechanism that no longer hold instead of patching them.` : '')
 const MECH_STATUS = 'status=mechanism (before the code, one line in prog.md: what and why) if your solution needs a protocol, timer or state that the analysis and the brief do not name (a probe, a poll, a wait for an answer, a new state machine): the analyst gets one pass and you continue on its section "Mechanism".'
-const analyst = (t, why) => agent(`You are the ANALYST/DIAGNOSER (read code only; you write only ${t.dir}/analyst.md). ${RULES(t)}
+// Every diagnostic role returns through work(), including nested fixes and train rounds.
+class AnalystReturn {
+  constructor(result) { this.result = result }
+}
+const analyst = async (t, why) => {
+  const answer = await requestAnalysis(t, why)
+  if (answer && (t.codexFacts || typeof codexCoordinator !== 'undefined' && codexCoordinator === true)) {
+    throw new AnalystReturn(stop(t, 'analysis returned to coordinator', {
+      analysisHandoff: true, decisionRequired: true, analyst: answer.summary,
+      ready: answer.ready, split: answer.split, questions: answer.questions
+    }))
+  }
+  return answer
+}
+const requestAnalysis = (t, why) => agent(`You are the ANALYST/DIAGNOSER (read code only; you write only ${t.dir}/analyst.md). ${RULES(t)}
 Reason: ${why}
 ${t.codexFacts ? 'Derive cases independently, then reconcile stable IDs with the coordinator case matrix. Identify missing boundaries, contradictory expectations and evidence gaps. Count unique cases and subsystems before deciding whether to split. Raise unresolved acceptance questions before coding.' : ''}
 Write a matrix of cases (every dimension: states x events x environments) or find the cause of the defect with file:line. Count the cells and subsystems. If by the rule "Split the task" the task must be split, propose subtasks and do not declare ready. Every cell has an expected result and a basis (the brief, documentation, an experiment); no thresholds or name lists. For each new channel (a message, an event), state or data path of the task list every source and consumer (input events, existing data and old frames, nesting, parallel paths), each with its cell; a source without a cell is named "out of the task" with its reason. ${MECH_SECTION}${t.uc ? ` Build the matrix on the use cases ${t.uc}: every cell cites its use case (UC-n and the flow step); a flow without cells is a gap.` : ''}${note('analyst')}`,
@@ -1166,7 +1180,11 @@ async function chain(t0) {
   if (t.codexFacts?.checkedAnalysis && (t.an.mode !== 'reused' ||
       typeof verifyContinuation !== 'function' || !verifyContinuation(t.key)))
     return withAn(stop(t, 'checked analysis changed before implementation'))
-  const r = await work(t, st)
+  let r
+  try { r = await work(t, st) } catch (e) {
+    if (!(e instanceof AnalystReturn)) throw e
+    r = e.result
+  }
   const lf = leftFail(st, 'end', await leftCheck(t, 'end'))
   if (!lf && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)
       && st.head && !t.light && !st.leftovers.length) r.confirmedHead = st.head

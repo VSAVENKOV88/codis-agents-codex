@@ -102,6 +102,11 @@ function open(expected, cfg, run, owner) {
   const update = project(dir, cfg);
   const uncertain = new Set();
   const pending = new Map();
+  const consultation = (task, head, wt) => {
+    const evidence = require('./analysis-check').closureEvidence(cfg.sharedDir, task.analysis,
+      task.key, task.restartOf, head, wt);
+    return createHash('sha256').update(JSON.stringify(evidence)).digest('hex');
+  };
   const continuation = require('./codex-continuation');
   const active = (key, fn) => update(({ tasks }) => {
     const r = tasks.find(x => x.key === key);
@@ -158,7 +163,13 @@ function open(expected, cfg, run, owner) {
               checked !== approvalDigest(r, analysisPoint(r, cfg, t, head))) fail('checked analysis changed');
           t.codexFacts.checkedAnalysis = true;
         }
-        const fresh = !!checked || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
+        if (r.analysisHandoff && !checked) {
+          if (!owner || !t.codexFacts || r.count >= 3 || r.head !== head || r.continuation || testerOnly)
+            fail('checked coordinator return required');
+          analysisPoint(r, cfg, t, head);
+          t.codexFacts.checkedAnalysis = true;
+        }
+        const fresh = !!checked || !!r.analysisHandoff || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
         if (r.count >= 2 && !fresh && !(owner && t.codexFacts && t.restartOf && r.continuation))
           fail('fresh analyst required');
         if (r.count === 1 && !t.prior?.rejections) t.prior = { ...t.prior, rejections: 1 };
@@ -183,17 +194,19 @@ function open(expected, cfg, run, owner) {
         let testerVerified = false;
         if (owner && t.codexFacts) {
           const proof = continuation.inputs(t, ctx, cfg, git);
-          if (checked && (!proof?.clean || proof.head !== head)) fail('invalid checked analysis inputs');
+          if ((checked || r.analysisHandoff) && (!proof?.clean || proof.head !== head)) fail('invalid checked analysis inputs');
           const next = continuation.choose(r, t, head, proof);
           if (next) {
             Object.assign(t, next);
             ctx.continued = next.resumeAt;
             testerVerified = next.resumeAt === 'tester';
           }
-          pending.set(key, { t, ctx, proof, count: r.count, analyzed: fresh || next?.resumeAt === 'tester' });
+          const check = t.codexFacts.checkedAnalysis ? consultation(t, head, wt) : null;
+          pending.set(key, { t, ctx, proof, check, count: r.count, analyzed: fresh || next?.resumeAt === 'tester' });
         }
         if ((testerOnly || (r.count >= 2 && !fresh)) && !testerVerified)
           fail('verified tester checkpoint required');
+        delete r.analysisHandoff;
         delete r.testerApproval;
         delete r.continuation;
         Object.assign(r, { run, head, owner, state: 'active', testerPolicy: 1 });
@@ -204,7 +217,10 @@ function open(expected, cfg, run, owner) {
       const source = pending.get(key);
       if (!source?.ctx.continued && !source?.t.codexFacts?.checkedAnalysis) return false;
       const current = continuation.inputs(source.t, source.ctx, cfg, git);
-      return !!current && JSON.stringify(current) === JSON.stringify(source.proof);
+      if (!current || JSON.stringify(current) !== JSON.stringify(source.proof)) return false;
+      if (!source.check) return true;
+      try { return consultation(source.t, current.head, fs.realpathSync(source.ctx.wt)) === source.check; }
+      catch { return false; }
     },
     reject(key) {
       // A workflow failure can still call finish. Never release a reservation after a lost verdict.
@@ -229,6 +245,7 @@ function open(expected, cfg, run, owner) {
         const point = continuation.capture(result, head, source.proof, proof, r.count, source.analyzed && source.count === r.count);
         if (point) r.continuation = point;
       }
+      if (result?.status === 'stopped' && result.analysisHandoff === true) r.analysisHandoff = true;
       pending.delete(key);
       r.head = head;
       r.state = result && result.status === 'done' ? 'done' : r.count >= 3 ? 'blocked' : 'idle';
@@ -286,7 +303,7 @@ function analysisPoint(r, config, candidate, head = r.head) {
   const hash = raw => createHash('sha256').update(raw).digest('hex');
   const same = require('util').isDeepStrictEqual;
   const json = file => JSON.parse(readText(file));
-  if (!CB.validId(key) || !CB.validId(run) || r.count < 3 || r.testerApproval ||
+  if (!CB.validId(key) || !CB.validId(run) || (r.count < 3 && !r.analysisHandoff) || r.testerApproval ||
       git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== r.branch ||
       common(wt) !== common(config.repoDir) || git(wt, 'status', '--porcelain', '--untracked-files=all'))
     fail('invalid analysis worktree');
@@ -305,6 +322,7 @@ function analysisPoint(r, config, candidate, head = r.head) {
   if (req.host !== 'codex' || req.profile !== profile(true) || done.exitCode !== 3 ||
       done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
       !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== r.head ||
+      (r.analysisHandoff && (!row.analysisHandoff || !row.decisionRequired || advanced)) ||
       (!advanced && !row.decisionRequired && !legacyMechanism) || !row.counts || task.branch !== r.branch ||
       fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
   let advance;
@@ -385,6 +403,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
       return;
     }
     if (!r || r.state !== 'blocked' || r.run !== run || !head || (r.head !== head) !== (cmd === 'approve-advance')) fail('no matching blocked run');
+    if (r.analysisHandoff && cmd !== 'approve-analysis') fail('checked coordinator return required');
     if (cmd === 'approve-analysis' || cmd === 'approve-advance') {
       if (r.continuation || digest !== approvalDigest(r, analysisPoint(r, config, undefined, head))) fail('analysis approval digest changed');
     }
