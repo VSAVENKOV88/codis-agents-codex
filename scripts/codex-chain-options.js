@@ -49,8 +49,18 @@ function profiles(dir, map, tasks) {
   }));
 }
 
+// The pinned profile owns the list. The role supplies only IDs.
+function allowedCases(code) {
+  const line = code.split(/\r?\n/, 1)[0];
+  if (!line.startsWith('// codis-host-cases:')) return [];
+  const ids = line.slice('// codis-host-cases:'.length).split(',').map(x => x.trim());
+  if (ids.length > 64 || new Set(ids).size !== ids.length ||
+      ids.some(id => !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id))) throw Error('invalid host case list');
+  return ids;
+}
+
 function service({ dir, profiles: map, table, repo, runDir, execute }) {
-  return async (key, head, round) => {
+  return async (key, head, round, ids = []) => {
     if (!Object.hasOwn(map, key)) return null;
     const t = table[key], profile = map[key];
     const verify = () => {
@@ -61,9 +71,12 @@ function service({ dir, profiles: map, table, repo, runDir, execute }) {
       verify();
       const code = source(dir, profile.name);
       if (digest(code) !== profile.hash) throw Error('host profile changed');
+      const allowed = allowedCases(code);
+      if (!Array.isArray(ids) || ids.length > allowed.length || new Set(ids).size !== ids.length ||
+          ids.some(id => !allowed.includes(id))) throw Error('unapproved host case');
       const step = { kind: 'hostcheck', label: 'hostcheck:' + key + '#' + round,
         phase: 'Tester', effect: 'never', cwd: path.join(dir, 'host-checks'),
-        argv: [process.execPath, '-e', code, '--', key, head, t.wt, require.resolve('./trusted-git')],
+        argv: [process.execPath, '-e', code, '--', key, head, t.wt, require.resolve('./trusted-git'), ...(ids.length ? [JSON.stringify(ids)] : [])],
         env: { PATH: process.env.PATH, LANG: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_LAZY_FETCH: '1' },
         schema: { type: 'object', properties: Object.fromEntries(['task','head','verdict','log'].map(k => [k, { type: 'string' }])),
           required: ['task','head','verdict','log'] }, noJson: { error: '$error' } };
@@ -71,6 +84,10 @@ function service({ dir, profiles: map, table, repo, runDir, execute }) {
       verify();
       if (!r || r.error || r.task !== key || r.head !== head || !['green','red','environment'].includes(r.verdict)
           || typeof r.log !== 'string' || !r.log.trim()) throw Error(r?.error || 'missing or mismatched host evidence');
+      if (ids.length && r.verdict === 'green' && (!Array.isArray(r.cases) || r.cases.length !== ids.length ||
+          ids.some((id, i) => r.cases[i]?.id !== id || r.cases[i].mutant !== 'red' || r.cases[i].restored !== 'green')))
+        throw Error('incomplete host mutation evidence');
+      if (ids.length) r.log = JSON.stringify({ task: key, head, requested: ids, cases: r.cases }) + '\n' + r.log;
       const file = path.join(runDir, 'host-' + head + '-' + crypto.randomUUID() + '.log');
       fs.writeFileSync(file, r.log, { flag: 'wx', mode: 0o600 });
       const hash = digest(r.log);
@@ -78,7 +95,7 @@ function service({ dir, profiles: map, table, repo, runDir, execute }) {
         verify();
         if (!fs.lstatSync(file).isFile() || digest(readText(file)) !== hash) throw Error('host evidence changed');
       };
-      return { verdict: r.verdict, file, hash, check };
+      return { verdict: r.verdict, file, hash, check, allowed };
     } catch (e) {
       if (e.name === 'StopError') throw e;
       return { error: e.message };

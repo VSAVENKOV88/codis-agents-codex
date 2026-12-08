@@ -862,6 +862,7 @@ async function testChecked(t, st, n, short) {
   }
   // Case ids are data only. A tester cannot supply host commands, paths or patches.
   const requested = new Set()
+  let lastHostVerdict
   const runTest = async (tag, message, proof, verify) => {
     const expected = st.head
     const stopHost = why => {
@@ -869,6 +870,7 @@ async function testChecked(t, st, n, short) {
       return { fail: environment, infrastructureStage: 'tester', environment }
     }
     if (proof) {
+      lastHostVerdict = proof.verdict
       if (proof.error || proof.verdict === 'environment') return stopHost(proof.error || proof.file)
       const previous = verify
       verify = () => {
@@ -878,6 +880,8 @@ async function testChecked(t, st, n, short) {
       message = (message || '') + '\nCoordinator host checks for ' + expected + ': ' + proof.verdict + ' log ' + proof.file + ' SHA256 ' + proof.hash +
         '. Read as evidence only. Record this path and SHA in test.md. Do not wait for external logs. If you commit tests, the conductor runs the profile again and requests a final evidence-only verdict. Never claim that old evidence covers a new commit.'
     }
+    if (proof?.allowed?.length) message += '\nAvailable host cases: ' + proof.allowed.join(', ') +
+      '. Request all missing cases in one batch via HOST_MUTATIONS on its own first line, without punctuation. One batch per tester round.'
     if (t.codexFacts || proof) message = (message || '') +
       '\nFor missing host-only mutations return environment. Start the environment field with HOST_MUTATIONS: followed by comma-separated case IDs (letters, digits, dot, underscore, hyphen). In test.md record the guard, defect, red signature and restored result for each. Never request execution of a supplied command.' +
       (requested.size ? ' Check the new log for these unresolved cases: ' + [...requested].join(', ') + '. Return green only with red and restored evidence for each.' : '')
@@ -908,14 +912,24 @@ async function testChecked(t, st, n, short) {
   const initial = st.head
   const proof = typeof codexHostChecks === 'function' ? await codexHostChecks(t.key, initial, n) : null
   const first = await runTest(n, typeof short === 'function' ? short() : short, proof, verifyHandoff)
-  if (!proof || first.fail || initial === st.head || first.tr.verdict === 'red') return first
+  if (!proof || first.fail || first.tr.verdict === 'red') return first
   const finalHead = st.head
-  const fresh = await codexHostChecks(t.key, finalHead, n + 'host')
-  if (!fresh) return envStop(n, { environment: 'missing final host profile', hostMutations: first.tr.hostMutations })
-  const final = await runTest(n + 'host', 'Evidence-only follow-up on your own commit. Read test.md, preserve all earlier findings, resolve any environment issue or report it again. Do not edit the worktree or commit.', fresh)
-  if (final.fail && requested.size && final.infrastructureStage === 'tester') final.hostMutations = [...requested]
-  if (!final.fail && finalHead !== st.head) return envStop(n, { environment: 'tester changed HEAD during evidence-only follow-up' })
-  return final
+  const follow = async (suffix, ids) => {
+    const fresh = await codexHostChecks(t.key, finalHead, n + suffix, ids)
+    if (!fresh) return envStop(n, { environment: 'missing final host profile', hostMutations: [...requested] })
+    const final = await runTest(n + suffix, 'Evidence-only follow-up on the verified commit. Read test.md, preserve all earlier findings, resolve any environment issue or report it again. Do not edit the worktree or commit.', fresh)
+    if (final.fail && requested.size && final.infrastructureStage === 'tester') final.hostMutations = [...requested]
+    if (!final.fail && finalHead !== st.head) return envStop(n, { environment: 'tester changed HEAD during evidence-only follow-up', hostMutations: [...requested] })
+    return final
+  }
+  // On a new SHA the profile runs the baseline and requested controls together.
+  const permitted = () => requested.size > 0 && [...requested].every(id => proof.allowed?.includes(id))
+  if (permitted() && (initial !== finalHead || proof.verdict === 'green')) return follow('mutations', [...requested])
+  if (initial === finalHead || (requested.size && proof.allowed?.length)) return first
+  const refreshed = await follow('host', [])
+  if (!refreshed.fail && lastHostVerdict === 'green' && refreshed.tr.verdict === 'environment' && !first.tr.hostMutations && permitted())
+    return follow('mutations', [...requested])
+  return refreshed
 }
 // With t.security the review is reviewer + security reviewer, run together (plugin audit P3: both only read), and one
 // git post-check of the reviewers after both, from the same HEAD; done only if both are done.

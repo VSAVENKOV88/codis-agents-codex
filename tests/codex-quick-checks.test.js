@@ -154,7 +154,7 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
       testers++;
       if (hostCase) {
         prompts.push(plan.stdin);
-        if ((['commit','request'].includes(hostCase) && testers === 1) || hostCase === 'loop') {
+        if ((['commit','request','batchCommit','batchLate'].includes(hostCase) && testers === 1) || hostCase === 'loop') {
           put(wt, 'tests/extra.test.js', '// ' + testers);
           const { stdout } = await runFile(process.execPath, [path.join(ROOT, 'scripts', 'commit-req.js'), '-m', 'tester update', '--', 'tests/extra.test.js'], {
             cwd: wt, env: { ...process.env, CODIS_COMMIT_BOX: plan.commit.box, CODIS_COMMIT_ANSWERS: plan.commit.answers },
@@ -163,6 +163,9 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
         }
       }
       testerHeads.push(head);
+      if (hostCase?.startsWith('batch') && (testers === (hostCase === 'batchLate' ? 2 : 1) || hostCase === 'batchAgain'))
+        return { verdict: 'environment', head, summary: 'see test.md', environment: 'HOST_MUTATIONS: ' +
+          (hostCase === 'batchUnknown' ? 'A.1,unknown' : 'A.1,B-2,A.1') };
       if (hostCase === 'request' || hostCase === 'unsafe') return { verdict: 'environment', head, summary: 'see test.md',
         environment: testers > 1 ? 'still missing' : 'HOST_MUTATIONS: ' + (hostCase === 'unsafe' ? '../bad, a;id' : 'A.1, B-2, A.1') };
       return { verdict: ((repeat && testers === 1) || (train && testers === 2)) ? 'red' : 'green', head, summary: 'tester result' };
@@ -253,8 +256,13 @@ async function runFixtures(fixtures, verifyContinuation) {
   for (const f of fixtures.filter(x => x.hostCase)) {
     const name = f.branch;
     const profile = 'host-checks/' + name + '.js';
-    put(state, profile, `const [task, head] = process.argv.slice(1);
-      console.log(JSON.stringify({task, head: ${f.hostCase === 'stale' ? "'stale'" : 'head'},
+    put(state, profile, `${f.hostCase.startsWith('batch') ? '// codis-host-cases: A.1,B-2' : ''}
+      const [task, head,,, batch] = process.argv.slice(1);
+      const ids = JSON.parse(batch || '[]');
+      if (batch && ids.join() !== 'A.1,B-2') throw Error('unexpected cases');
+      const cases = ids.map(id => ({id, mutant:'red', restored:'green'}));
+      if (${f.hostCase === 'batchPartial'}) cases.pop();
+      console.log(JSON.stringify({task, cases, head: ${f.hostCase === 'stale' ? "'stale'" : 'head'},
         verdict: '${['red','environment'].includes(f.hostCase) ? f.hostCase : 'green'}', log: 'proof ' + head}));
       process.exitCode = ${f.hostCase === 'exit' ? 7 : 0};`);
     Object.assign(hostChecks, require('../scripts/codex-chain-options').profiles(state, { [name]: name }, [f.task]));
@@ -297,6 +305,15 @@ const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ 
     refuses(() => options.profiles(state, {t:'valid'}, [{key:'t', mode:'light'}])) &&
     refuses(() => options.profiles(null, {t:'valid'}, [{key:'t'}])));
 
+  for (const hostCase of ['batch','batchCommit','batchLate','batchUnknown','batchAgain','batchPartial']) cases.push(async () => {
+    const x = await scenario({ hostCase, enabled: false });
+    const pass = ['batch','batchCommit','batchLate'].includes(hostCase);
+    const hosts = hostCase === 'batchLate' ? 3 : hostCase === 'batchUnknown' ? 1 : 2;
+    ok('bounded tester requests: ' + hostCase, x.trace.filter(r => r === 'host').length === hosts &&
+      x.trace.filter(r => r === 'prog').length === 1 && x.prompts[1].includes('Available host cases: A.1, B-2') &&
+      (pass ? x.result.status === 'done' && x.prompts.at(-1).includes('checks for ' + x.head)
+        : x.result.infrastructureStage === 'tester' && !x.trace.includes('review') && x.result.hostMutations?.includes('A.1')), diagnostic(x));
+  });
   for (const hostCase of ['request','unsafe']) cases.push(async () => {
     const x = await scenario({ hostCase, enabled: false });
     ok('untrusted mutation ids reach the coordinator as data only: ' + hostCase,
@@ -376,9 +393,11 @@ const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ 
   });
   cases.push(async () => {
     const x = await scenario({ reject: 'twice' });
-    ok('the round after the analyst checks its own new SHA before the tester',
-      x.trace.join(' ') === 'pre prog quick test review prog quick test review analyst prog quick test review train'
-      && x.checks[2]?.head === x.head && x.testerHeads[2] === x.head && x.checks[1]?.head !== x.head, diagnostic(x));
+    ok('each revision gets its own quick checks before analysis returns to the coordinator',
+      x.trace.join(' ') === 'pre prog quick test review prog quick test review analyst'
+      && x.result.analysisHandoff && x.result.decisionRequired && x.result.status === 'stopped'
+      && x.checks.length === 2 && x.checks[0].head !== x.head && x.checks[1].head === x.head
+      && x.checks.every((check, i) => check.head === x.testerHeads[i]), diagnostic(x));
   });
   for (const internal of ['select', 'full']) cases.push(async () => {
     const x = await scenario({ internal });

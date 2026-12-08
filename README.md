@@ -1151,12 +1151,27 @@ including negative controls. No profile is installed automatically.
 
 ### Codex tester handoff
 
-For a missing host-only mutation, the tester reports an environment stop with a first line such as
-`HOST_MUTATIONS: C23a, C28b` in the environment field. Each case in test.md names the guard, intended
-defect, expected failure and restoration. Status and the coordinator inbox expose the IDs as
-`hostMutations`. IDs are data only. The coordinator checks the scope, obtains evidence on the stopped
-commit and passes the log path and hash to the tester. The ticket example includes C23a and C28b
-when those guards are present. Installed profiles remain under owner control.
+A tester can request one batch per round by returning `environment` with a separate first line
+`HOST_MUTATIONS: C23a, C28b`. Record the guard, defect, expected failure and restoration in test.md.
+The conductor accepts only IDs advertised on the first line of the pinned, owner-installed JavaScript profile:
+
+```js
+// codis-host-cases: C23a,C28b
+```
+
+A baseline run has no extra argument. For a request, `JSON.parse(process.argv[5])` is the ordered,
+deduplicated ID list (at most 64). Never accept commands, paths or patches from roles. Run the baseline
+and requested controls in a disposable copy of the exact trusted commit. Return the usual task, head,
+verdict and log plus an ordered `cases` array with one `{"id":"C23a","mutant":"red","restored":"green"}`
+per requested ID for green. Include raw diagnostics so the tester can check the actual failure signatures.
+See [the CLI ticket profile](examples/stand-ticket-cli-host.js) for a complete example using stand-ticket.repo.
+Only install profiles for trusted repositories. Tests from the selected commit run with host access.
+
+The tester reads the hashed result in the same chain, without a new programmer round. A tester commit
+can combine the baseline refresh and requested controls. The evidence-only pass cannot commit.
+Missing permissions, incomplete evidence or another request stop for the coordinator. Profiles without
+the declaration keep the original coordinator handoff. Status and the inbox expose valid unresolved IDs
+as `hostMutations`. Changing an installed profile invalidates its pinned digest.
 
 In the enrolled coordinator home, status reads the project ledger without writing it. An unavailable
 ledger yields unknown, never permission to retry. Check the recorded run and SHA. A tester stop after

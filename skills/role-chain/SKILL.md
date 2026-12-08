@@ -127,6 +127,8 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    When a task requires an installed owner-reviewed host profile, pass `--codex-host-checks '{"task-key":"profile-name"}'`.
    Use full mode. Preserve both maps from the previous request on restart unless the owner changes them.
    Check the hostcheck step and the final SHA. A tester commit triggers one fresh evidence pass.
+   A pinned profile declaring `// codis-host-cases: A,B` accepts one tester-selected batch per round.
+   Inspect the host log and test.md on escalation. Never translate role text into a shell command.
    Never treat an old report as evidence for a changed commit. Keep role sandboxes and review limits intact.
    Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home> --wake`
    (add `--config <codis-agents.json>` when the config is not found from the working directory). The roles run `gpt-6.1-sol` with effort `low`; for
