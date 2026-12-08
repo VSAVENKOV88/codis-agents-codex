@@ -149,7 +149,7 @@ exec /usr/bin/git "$@"`);
 printf '%s\\n' "$1" >> ${quote(events)}
 case $1 in
   take) printf '1.001\\n' >&3; exec 3>&-; exec sleep 120 ;;
-  reset) if [ -f ${quote(root + '/hold-reset')} ]; then sleep 120 & echo $! > ${quote(nestedPid)}; wait; fi ;;
+  reset|release) if [ -f ${quote(root + '/hold-')}"$1" ]; then sleep 120 & echo $! > ${quote(nestedPid)}; wait; fi ;;
   *) exit 0 ;;
 esac
 `);
@@ -251,6 +251,8 @@ test('CH17/19 G1 Git stopped at its barrier leaves status responsive and stop dr
   assert.equal((await first.cli('reset', 'stale-reset', firstTake.generation)).rc, 77);
   f.git('update-ref', 'HEAD', f.headSha);
   assert.equal((await first.cli('reset', 'stale-reset', firstTake.generation)).rc, 77);
+  assert.equal((await first.cli('status', 'stale-reset')).rc, 64);
+  assert.deepEqual(f.launches('owner', 'reset'), []);
   fs.writeFileSync(f.gate, '');
   const input = {
     callId: 'owner', operation: 'reset', requestId: 'reset', generation: firstTake.generation,
@@ -333,4 +335,31 @@ test('CH25 stop interrupts an ordinary close waiting for a reset with a descenda
   assert.deepEqual(f.records().filter(rec => rec.signal).map(rec => rec.pid), [-reset, -holder]);
   assert.deepEqual(f.launches('owner', 'release'), []);
   t.diagnostic(`Reset group ${reset} including child ${nested}, then holder group ${holder} interrupted. Service ${a.child.pid} exited in ${Date.now() - at} ms, with EOF.`);
+});
+
+test('CH25 stop interrupts an ordinary close already waiting for release', { timeout: 39_000 }, async t => {
+  const f = fixture(t, { stubHolder: true });
+  const owner = await f.service('owner');
+  const ticket = await owner.cli('take', 'take');
+  assert.equal((await owner.cli('wait', 'wait', ticket.generation)).phase, 'holding');
+  const [{ pid: holder }] = f.launches('owner', 'take');
+  fs.writeFileSync(path.join(f.root, 'hold-release'), '');
+  const began = once(owner.child, 'message');
+  owner.child.send('begin-close');
+  assert.deepEqual((await began)[0], { closing: true });
+  const nested = await until(() => fs.existsSync(f.nestedPid) && Number(fs.readFileSync(f.nestedPid, 'utf8')));
+  const [{ pid: release }] = f.launches('owner', 'release');
+  assertGroup(nested, release);
+  assertGroup(holder, holder);
+
+  const at = Date.now();
+  const result = await owner.close('stop');
+  assert.equal(result.rc, 77);
+  assert.equal(result.cleanup, 'unconfirmed');
+  assert.ok(Date.now() - at < 30_000);
+  for (const pid of [nested, release, holder, owner.child.pid]) assert.equal(exists(pid), false);
+  for (const group of [release, holder]) assert.equal(signalable(-group), false);
+  assert.deepEqual(f.records().filter(rec => rec.signal).map(rec => rec.pid), [-release, -holder]);
+  assert.equal(f.launches('owner', 'release').length, 1);
+  t.diagnostic(`Release group ${release} including child ${nested}, then holder group ${holder} interrupted. Service ${owner.child.pid} exited in ${Date.now() - at} ms, with EOF.`);
 });

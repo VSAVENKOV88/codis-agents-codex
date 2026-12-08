@@ -473,3 +473,125 @@ test('CH15 a revoked holder interrupts the active reset without a cleanliness cl
   assert.equal(outcome.cleanup, 'unconfirmed');
   assert.deepEqual(signals, ['reset']);
 });
+
+test('CH13/24 joining a pending release and retrying a timed-out delivery launch only one release', async t => {
+  const { service, latest, stage, send, attempts } = ticketFixture(t);
+  const { generation: gen } = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+
+  const first = msg('release', 'first-release', gen);
+  let elapsed = 0;
+  assert.deepEqual(await request(service, first, {
+    now: () => elapsed,
+    sleep: async ms => { service.scan(); await turn(); elapsed += ms; },
+  }), { callId: 'call', requestId: first.requestId, rc: 75, phase: 'pending' });
+  assert.equal(elapsed, 30_000);
+  const retry = stage(first);
+  const second = msg('release', 'second-release', gen);
+  const joined = stage(second);
+  const status = msg('status', 'during-release');
+  const observation = stage(status);
+  service.scan();
+  await turn();
+  latest('status').finish(0);
+  await turn();
+  assert.equal(readAnswer(service, status, observation)?.phase, 'releasing');
+  assert.equal(readAnswer(service, first, retry), null);
+  assert.equal(readAnswer(service, second, joined), null);
+  assert.deepEqual(attempts, ['take', 'release', 'status']);
+
+  latest('release').stdout.write('stand fixture: released ticket\n');
+  latest('release').finish(0);
+  latest('take').finish(0);
+  await turn();
+  for (const [input, delivery] of [[first, retry], [second, joined]]) {
+    const result = readAnswer(service, input, delivery);
+    assert.equal(result?.phase, 'released');
+    assert.equal(result?.cleanup, 0);
+    assert.equal(result?.rc, 0);
+  }
+});
+
+test('CH18 ordinary close after holder revocation preserves an already returned reset error', async t => {
+  const { service, latest, stage, send } = ticketFixture(t);
+  const { generation: gen } = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  const reset = msg('reset', 'failed-reset', gen);
+  const delivery = stage(reset);
+  service.scan();
+  await turn();
+  latest('reset').finish(9);
+  await turn();
+  assert.equal(readAnswer(service, reset, delivery)?.rc, 9);
+
+  latest('take').finish(0);
+  await turn();
+  const outcome = await service.close();
+  assert.equal(outcome.phase, 'revoked');
+  assert.equal(outcome.rc, 77);
+  assert.equal(outcome.cleanup, 'unconfirmed');
+  assert.equal(outcome.operationRc, 9, 'the completed reset error must survive holder revocation');
+});
+
+for (const phase of ['waiting', 'issuing']) {
+  test(`CH17 stop during ${phase} interrupts concurrent status commands and ignores late readiness`, async t => {
+    const { service, latest, stage, send, signals, attempts } = ticketFixture(t);
+    const { generation: gen } = await send(msg('take', 'take'));
+    const holder = latest('take');
+    if (phase === 'issuing') {
+      const sample = msg('status', 'issuing-sample');
+      const delivery = stage(sample);
+      service.scan();
+      await turn();
+      latest('status').stdout.write(`owner ${holder.pid}\n`);
+      latest('status').finish(0);
+      await turn();
+      assert.equal(readAnswer(service, sample, delivery)?.phase, phase);
+    }
+
+    for (const id of ['observe-1', 'observe-2']) stage(msg('status', id));
+    const wait = msg('wait', 'wait', gen);
+    const delivery = stage(wait);
+    service.scan();
+    await turn();
+    assert.equal(readAnswer(service, wait, delivery), null);
+    holder.stdio[3].write('1.001\n');
+    const stopped = service.close({ stop: true });
+    assert.deepEqual(signals, ['status', 'status', 'take']);
+    holder.stdio[3].emit('end');
+    const outcome = await stopped;
+    await turn();
+    assert.equal(outcome.phase, phase);
+    assert.equal(outcome.cleanup, 'unconfirmed');
+    assert.equal(readAnswer(service, wait, delivery)?.phase, 'closed');
+    assert.equal(attempts.at(-1), 'status');
+  });
+}
+
+test('CH19/M2 a lost reset refusal survives restored admission and a conflicting delivery', async t => {
+  let headMatches = false;
+  const { service, requests, stage, send, finish } = fixture(t, {}, { admission: () => headMatches });
+  const stale = msg('reset', 'stale-reset', generation);
+  const delivery = stage(stale);
+  const answer = path.join(service.answers, delivery + '.json');
+  fs.mkdirSync(answer);
+  service.scan();
+  await turn();
+  assert.equal(readAnswer(service, stale, delivery), null);
+  fs.rmdirSync(answer);
+
+  headMatches = true;
+  assert.equal((await send(stale)).rc, 77);
+  assert.equal((await send(msg('reset', stale.requestId, 'b'.repeat(32)))).rc, 64);
+  assert.deepEqual(requests, []);
+  const fresh = msg('reset', 'fresh-reset', generation);
+  const freshDelivery = stage(fresh);
+  service.scan();
+  await turn();
+  assert.deepEqual(requests, [fresh]);
+  finish({ rc: 0, phase: 'holding' });
+  await turn();
+  assert.equal(readAnswer(service, fresh, freshDelivery)?.rc, 0);
+});
