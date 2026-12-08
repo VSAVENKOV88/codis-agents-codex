@@ -6,8 +6,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { openStandService } = require('../scripts/stand-channel-service');
-const { publish, readAnswer } = require('../scripts/stand-channel-req');
+const { EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { execFileSync } = require('node:child_process');
+const { openStandService, createLaunches } = require('../scripts/stand-channel-service');
+const { publish, readAnswer, request } = require('../scripts/stand-channel-req');
 
 const generation = 'a'.repeat(32);
 const msg = (operation, requestId, gen) => ({
@@ -48,7 +51,9 @@ function fixture(t, overrides = {}, dependencies = {}) {
     const attempt = stage(input);
     service.scan();
     await turn();
-    return readAnswer(service, input, attempt);
+    return readAnswer(service, input, attempt) || JSON.parse(
+      fs.readFileSync(path.join(service.answers, attempt + '.json'), 'utf8'),
+    );
   }
   return { root, service, requests, send, stage, finish: value => finishReset(value) };
 }
@@ -103,15 +108,16 @@ test('CH06/07 complete files only, exact byte cap, no alternate file types or pa
   fs.mkdirSync(outside);
   const foreign = path.join(outside, 'linked.json');
   fs.writeFileSync(foreign, JSON.stringify(msg('take', 'linked')));
-  fs.symlinkSync(outside, path.join(box, 'f'.repeat(32)));
+  fs.symlinkSync(outside, path.join(box, 'f'.repeat(32) + '.linked'));
   for (const [index, [id, bytes]] of [
-    ['exact', 4096], ['large', 4097], ['different', 50], ['broken', 1], ['hard', 0], ['sym', 0], ['tmp', 0],
+    ['exact', 4096], ['large', 4097], ['different', 50], ['broken', 1], ['hard', 0], ['sym', 0], ['fifo', 0], ['tmp', 0],
   ].entries()) {
-    const dir = path.join(box, index.toString(16).padStart(32, '0'));
+    const dir = path.join(box, index.toString(16).padStart(32, '0') + '.' + id);
     fs.mkdirSync(dir);
     const file = path.join(dir, id + '.json');
     if (id === 'hard') fs.linkSync(foreign, file);
     else if (id === 'sym') fs.symlinkSync(foreign, file);
+    else if (id === 'fifo') execFileSync('mkfifo', [file]);
     else if (id === 'tmp') fs.writeFileSync(file + '.tmp', JSON.stringify(msg('take', id)));
     else if (id === 'broken') fs.writeFileSync(file, '{');
     else fs.writeFileSync(file, JSON.stringify(msg('take', id === 'different' ? 'x' : id)).padEnd(bytes));
@@ -137,7 +143,17 @@ test('CH08/09/19/23 M2 remember a refused ID across recovery and failed response
   assert.equal((await send(denied)).rc, 77);
   assert.equal((await send(msg('status', 'denied'))).rc, 64);
   assert.deepEqual(requests, []);
-  assert.equal((await send(msg('take', 'fresh'))).rc, 0);
+  const fresh = msg('take', 'fresh');
+  const freshAttempt = stage(fresh);
+  const freshAnswer = path.join(service.answers, freshAttempt + '.json');
+  fs.mkdirSync(freshAnswer);
+  service.scan();
+  await turn();
+  assert.deepEqual(requests, [fresh]);
+  assert.equal(readAnswer(service, fresh, freshAttempt), null);
+  fs.rmdirSync(freshAnswer);
+  assert.equal((await send(fresh)).rc, 0);
+  assert.deepEqual(requests, [fresh]);
 });
 
 test('CH13/19/24 status during blocked admission, busy reset and no late spawn after stop', async t => {
@@ -168,4 +184,251 @@ test('CH20/21 replies bind delivery, call and signature and hide adapter details
   assert.equal(JSON.stringify(answer).includes('canary'), false);
   assert.equal(readAnswer(service, { ...input, callId: 'another' }, answer.delivery), null);
   assert.equal(readAnswer(service, msg('take', 'status'), answer.delivery), null);
+});
+
+test('CH07 M3 reject a delivery directory replaced between its check and open', async t => {
+  const { root, service, requests } = fixture(t);
+  const input = msg('take', 'victim');
+  const attempt = publish(service, input);
+  const dir = path.join(service.box, attempt + '.' + input.requestId);
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  const file = path.join(outside, 'victim.json');
+  fs.writeFileSync(file, JSON.stringify(input) + ' ');
+  const inode = fs.statSync(file).ino;
+  const open = fs.openSync;
+  const read = fs.readSync;
+  let swapped = false;
+  let foreignRead = false;
+  fs.openSync = function (name, ...args) {
+    if (!swapped && (name === dir || name === path.join(dir, 'victim.json'))) {
+      swapped = true;
+      fs.renameSync(dir, dir + '.saved');
+      fs.symlinkSync(outside, dir);
+    }
+    return open(name, ...args);
+  };
+  fs.readSync = function (fd, ...args) {
+    if (fs.fstatSync(fd).ino === inode) foreignRead = true;
+    return read(fd, ...args);
+  };
+  try { service.scan(); } finally {
+    fs.openSync = open;
+    fs.readSync = read;
+  }
+  await turn();
+  assert.equal(swapped, true);
+  assert.equal(foreignRead, false);
+  assert.deepEqual(requests, []);
+});
+
+test('CH22/24 CLI return codes, bounded client wait and retrieval with the original ID', async t => {
+  const { service, requests, send, finish } = fixture(t);
+  const cli = require.resolve('../scripts/stand-channel-req');
+  for (const [args, expected] of [[['status'], 77], [['deploy', 'id'], 64]]) {
+    let output;
+    try {
+      output = execFileSync(process.execPath, [cli, ...args], {
+        env: expected === 77 ? {} : {
+          CODIS_STAND_CALL: service.callId, CODIS_STAND_BOX: service.box, CODIS_STAND_ANSWERS: service.answers,
+        },
+      });
+    } catch (error) {
+      assert.equal(error.status, expected);
+      output = error.stdout;
+    }
+    assert.equal(JSON.parse(String(output)).rc, expected);
+  }
+
+  let elapsed = 0;
+  const input = msg('reset', 'reset', generation);
+  const pending = await request(service, input, {
+    now: () => elapsed,
+    sleep: async ms => { service.scan(); await turn(); elapsed += ms; },
+  });
+  assert.equal(elapsed, 30_000);
+  assert.deepEqual(pending, { callId: 'call', requestId: 'reset', rc: 75, phase: 'pending' });
+  assert.deepEqual(requests, [input]);
+  finish({ rc: 9, phase: 'holding' });
+  await turn();
+  assert.equal((await send(input)).rc, 9);
+  assert.deepEqual(requests, [input]);
+  await service.close();
+  assert.equal((await request(service, input)).phase, 'closed');
+});
+
+function ticketFixture(t, dependencies = {}) {
+  const children = [];
+  const signals = [];
+  let pid = 100;
+  const launches = createLaunches({
+    kill(group, signal) {
+      const child = children.find(child => -child.pid === group);
+      if (!child || child.exited) throw Object.assign(new Error(), { code: 'ESRCH' });
+      if (signal === 'SIGKILL') {
+        signals.push(child.operation);
+        child.finish(null, 'SIGKILL');
+      }
+    },
+    start(file, args) {
+      const child = new EventEmitter();
+      child.pid = ++pid;
+      child.operation = args[2];
+      child.stdout = new PassThrough();
+      child.stdio = [null, child.stdout, null, new PassThrough()];
+      child.finish = (rc, signal) => {
+        child.exited = true;
+        child.emit('close', rc, signal);
+      };
+      child.kill = () => child.finish(null, 'SIGTERM');
+      child.unref = () => {};
+      children.push(child);
+      return child;
+    },
+    ...dependencies,
+  });
+  const result = fixture(t, {}, { launches, openCall: require('../scripts/stand-ticket').openCall });
+  const latest = op => children.filter(child => child.operation === op).at(-1);
+  return { ...result, children, signals, latest };
+}
+
+test('CH11/12/14 waiting replay is frozen at the wait slice and cancel stops only waiting', async t => {
+  const { service, children, latest, stage, send } = ticketFixture(t);
+  const take = await send(msg('take', 'take'));
+  assert.equal(take.phase, 'waiting');
+  const input = msg('wait', 'wait', take.generation);
+  const delivery = stage(input);
+  let expire;
+  const timer = global.setTimeout;
+  global.setTimeout = (callback, ms, ...args) => {
+    if (ms === 25_000) {
+      expire = () => callback(...args);
+      return undefined;
+    }
+    return timer(callback, ms, ...args);
+  };
+  try {
+    service.scan();
+    await turn();
+  } finally { global.setTimeout = timer; }
+  assert.equal(readAnswer(service, input, delivery), null);
+  expire();
+  await turn();
+  const waiting = readAnswer(service, input, delivery);
+  assert.equal(waiting.phase, 'waiting');
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  assert.equal((await send(input)).phase, 'waiting');
+  assert.equal((await send(msg('wait', 'fresh', take.generation))).phase, 'holding');
+  assert.equal((await send(msg('cancel', 'too-late', take.generation))).rc, 77);
+  assert.deepEqual(children.map(child => child.operation), ['take']);
+});
+
+test('CH16/18/20/26 ordinary close waits for the holder after release and preserves both codes', async t => {
+  const { service, latest, stage, send } = ticketFixture(t);
+  const take = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  stage(msg('reset', 'reset', take.generation));
+  service.scan();
+  await turn();
+  latest('reset').finish(9);
+  await turn();
+  let finished = false;
+  const closing = service.close().then(result => { finished = true; return result; });
+  latest('release').stdout.write('stand: reset failed at release fixture\n');
+  latest('release').finish(11);
+  await turn();
+  assert.equal(finished, false);
+  latest('take').finish(0);
+  const result = await closing;
+  assert.equal(result.rc, 11);
+  assert.equal(result.operationRc, 9);
+  assert.equal(result.cleanup, 11);
+});
+
+test('CH25 G2 stop over close signals commands first before advancing the deadline', async t => {
+  const { service, latest, stage, send, signals, children } = ticketFixture(t, {
+    now: () => 0,
+    sleep: () => assert.fail('an already drained fixture needs no grace period'),
+  });
+  const take = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  stage(msg('reset', 'reset', take.generation));
+  stage(msg('status', 'status'));
+  service.scan();
+  await turn();
+  const closing = service.close();
+  const stopped = service.close({ stop: true });
+  assert.deepEqual(new Set(signals.slice(0, -1)), new Set(['reset', 'status']));
+  assert.equal(signals.at(-1), 'take');
+  assert.equal(service.close({ stop: true }), stopped);
+  assert.equal((await stopped).cleanup, 'unconfirmed');
+  assert.equal((await closing).cleanup, 'unconfirmed');
+  assert.equal(children.some(child => child.operation === 'release'), false);
+});
+
+test('CH18/25 stop timeout measures one 30 second window and keeps the primary code', async t => {
+  let elapsed = 0;
+  let wake;
+  const { service, latest, stage, send } = ticketFixture(t, {
+    now: () => elapsed,
+    sleep: ms => new Promise(resolve => { wake = () => { elapsed += ms; resolve(); }; }),
+    kill: () => { throw Object.assign(new Error(), { code: 'EPERM' }); },
+  });
+  const take = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  stage(msg('reset', 'reset', take.generation));
+  service.scan();
+  await turn();
+  latest('reset').finish(9);
+  await turn();
+  const stopping = service.close({ stop: true });
+  while (elapsed < 30_000) {
+    wake();
+    await turn();
+    assert.equal(service.close({ stop: true }), stopping);
+  }
+  const result = await stopping;
+  assert.equal(elapsed, 30_000);
+  assert.equal(result.rc, 75);
+  assert.equal(result.operationRc, 9);
+  assert.equal(result.cleanup, 'unconfirmed');
+});
+
+test('CH14 cancellation before readiness wins over notification already in transit', async t => {
+  const { service, latest, stage, send } = ticketFixture(t);
+  const take = await send(msg('take', 'take'));
+  const child = latest('take');
+  child.kill = () => child.stdio[3].end('1.001\n');
+  const cancel = msg('cancel', 'cancel', take.generation);
+  const delivery = stage(cancel);
+  service.scan();
+  await turn();
+  child.finish(143);
+  await turn();
+  const result = readAnswer(service, cancel, delivery);
+  assert.equal(result.phase, 'cancelled');
+  assert.equal(result.rc, 143);
+  assert.equal(result.cleanup, 'unconfirmed');
+});
+
+test('CH15 a revoked holder interrupts the active reset without a cleanliness claim', async t => {
+  const { service, latest, stage, send, signals } = ticketFixture(t);
+  const take = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  const reset = msg('reset', 'reset', take.generation);
+  const delivery = stage(reset);
+  service.scan();
+  await turn();
+  latest('take').finish(0);
+  await turn();
+  const outcome = readAnswer(service, reset, delivery);
+  assert.equal(outcome.phase, 'revoked');
+  assert.equal(outcome.rc, 77);
+  assert.equal(outcome.cleanup, 'unconfirmed');
+  assert.deepEqual(signals, ['reset']);
 });

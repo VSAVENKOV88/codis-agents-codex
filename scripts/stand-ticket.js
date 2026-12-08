@@ -36,7 +36,7 @@ async function slice(promise, ms, fallback) {
   }
 }
 
-function runCli({ operation, onReady, owner, worktree, config, env }) {
+function runCli({ operation, onReady, owner, worktree, config, env, execution }) {
   const internal = { ...env, CODIS_AGENTS_CONFIG: config };
   for (const key of ['CODIS_STAND_PARENT', 'CODIS_STAND_PID', 'CODIS_STAND_ACQUIRED', 'CODIS_STAND_STATUS']) {
     delete internal[key];
@@ -50,9 +50,9 @@ function runCli({ operation, onReady, owner, worktree, config, env }) {
   const capture = operation === 'status' || operation === 'release';
   const stdio = ['ignore', capture ? 'pipe' : 'ignore', 'ignore'];
   if (onReady) stdio.push('pipe');
-  const child = spawn('/bin/zsh', ['-f', path.join(__dirname, 'stand.sh'), operation, '--wt', worktree], {
-    cwd: worktree, env: internal, stdio,
-  });
+  const args = ['-f', path.join(__dirname, 'stand.sh'), operation, '--wt', worktree];
+  const options = { cwd: worktree, env: internal, stdio };
+  const child = execution ? execution.spawn('/bin/zsh', args, options, operation) : spawn('/bin/zsh', args, options);
   let output = '';
   child.stdout?.setEncoding('utf8').on('data', chunk => { output += chunk; });
   if (onReady) {
@@ -73,23 +73,30 @@ function runCli({ operation, onReady, owner, worktree, config, env }) {
       confirmed: operation === 'release' && /^stand(?: [^\n]+: released |: reset failed at release )/m.test(output),
     }));
   });
-  return { pid: child.pid, done, stop: () => child.kill('SIGTERM') };
+  return {
+    pid: child.pid, done,
+    stop: () => child.kill('SIGTERM'),
+    interrupt: execution && (() => execution.interrupt(child)),
+  };
 }
 
 function openCall(options, startCli = runCli) {
-  const { callId, selection, killGraceMs = 30_000 } = options;
+  const { callId, selection, execution, killGraceMs = 30_000 } = options;
   if (!isId(callId)) throw new TypeError('Invalid stand call id');
   const admitted = selection === 'shared-stand';
   const launch = admitted && startCli === runCli ? {
     config: realpathSync(options.config),
     worktree: realpathSync(options.worktree),
     env: { ...(options.env ?? process.env) },
+    execution,
   } : {};
   const requests = new Map();
   const generations = new Map();
   let active;
   let closed = false;
   let closing;
+  let stopping;
+  let interrupted = false;
 
   function snapshot(ticket = active) {
     if (!ticket) return { phase: 'idle', rc: 0 };
@@ -98,6 +105,7 @@ function openCall(options, startCli = runCli) {
   }
 
   function invoke(operation, extra = {}) {
+    if (interrupted) return { done: Promise.resolve({ rc: 77 }), stop() {} };
     try {
       return startCli({ ...launch, operation, ...extra });
     } catch {
@@ -136,7 +144,7 @@ function openCall(options, startCli = runCli) {
     active = ticket;
     generations.set(ticket.generation, ticket);
     ticket.child = invoke('take', { onReady(acquired) {
-      if (ticket.cancelled || ticket.takeExit !== undefined) return;
+      if (interrupted || ticket.cancelled || ticket.takeExit !== undefined) return;
       ticket.owner = { pid: ticket.child.pid, acquired };
       Object.assign(ticket, { phase: 'holding', clean: true, position: undefined, number: undefined });
       ticket.issued.resolve(snapshot(ticket));
@@ -146,6 +154,7 @@ function openCall(options, startCli = runCli) {
       ticket.takeExit = rc;
       ticket.exited.resolve();
       if (ticket.pending?.operation === 'release') ticket.clean = false;
+      if (execution && !interrupted && ticket.pending?.operation === 'reset') ticket.pending.child.interrupt?.();
       finish(ticket);
     });
     return snapshot();
@@ -164,11 +173,13 @@ function openCall(options, startCli = runCli) {
     if (operation === 'release') ticket.phase = 'releasing';
     const child = invoke(operation, { owner: ticket.owner });
     const result = child.done.then(async outcome => {
+      if (execution && !interrupted && (operation === 'reset' || !ticket.operationRc)) ticket.operationRc = outcome.rc;
       if (operation === 'release') {
         ticket.release = outcome;
         if (outcome.confirmed) await ticket.exited.promise;
       }
       ticket.pending = undefined;
+      if (interrupted) return { ...snapshot(ticket), rc: 77, clean: false, cleanup: 'unconfirmed' };
       if (ticket.takeExit !== undefined) {
         finish(ticket);
         if (operation === 'reset' || !outcome.confirmed) {
@@ -182,9 +193,12 @@ function openCall(options, startCli = runCli) {
       if (operation === 'release' && ticket.phase !== 'released') {
         return { ...snapshot(ticket), rc: outcome.rc || 75, cleanup: 'unconfirmed' };
       }
-      return { ...snapshot(ticket), rc: outcome.rc };
+      return {
+        ...snapshot(ticket), rc: outcome.rc,
+        ...(execution && operation === 'release' ? { operationRc: ticket.operationRc } : {}),
+      };
     });
-    ticket.pending = { operation, result };
+    ticket.pending = { operation, result, child };
     return result;
   }
 
@@ -212,6 +226,7 @@ function openCall(options, startCli = runCli) {
 
   function dispatch({ operation, generation }) {
     if (!admitted) return { rc: 77, phase: 'denied' };
+    if (execution && closed) return { rc: 77, phase: 'closed' };
     if (operation === 'status') return status();
     const ticket = generations.get(generation);
     if (operation === 'wait') {
@@ -241,6 +256,7 @@ function openCall(options, startCli = runCli) {
     if (ticket.takeExit !== undefined) return ticket.finished.promise;
     if (!ticket.owner) return cancel(ticket);
     if (ticket.pending) await ticket.pending.result;
+    if (interrupted) return stopping;
     if (ticket.takeExit !== undefined) return ticket.finished.promise;
     return change(ticket, 'release');
   }
@@ -256,6 +272,21 @@ function openCall(options, startCli = runCli) {
       return result;
     },
     async close({ stop = false } = {}) {
+      if (execution && stop) {
+        if (stopping) return stopping;
+        closed = interrupted = true;
+        const ticket = active;
+        const proved = snapshot(ticket);
+        const operationRc = ticket?.operationRc ?? (proved.rc || undefined);
+        const unconfirmed = { ...proved, rc: 77, clean: false, cleanup: 'unconfirmed', operationRc };
+        ticket?.issued.resolve(unconfirmed);
+        stopping = execution.stop().then(drained => {
+          if (!drained) return { ...unconfirmed, rc: 75 };
+          if (!ticket || proved.phase === 'released') return { ...proved, operationRc };
+          return unconfirmed;
+        });
+        return stopping;
+      }
       if (!closed) {
         closed = true;
         closing = close();
@@ -267,4 +298,4 @@ function openCall(options, startCli = runCli) {
   };
 }
 
-module.exports = { openCall };
+module.exports = { openCall, isId, validRequest };
