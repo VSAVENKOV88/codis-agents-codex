@@ -356,7 +356,6 @@ st_pinned() {
   [[ ! -e $REL && ! -L $REL ]] || { _st_busy; return; }
   zsystem flock -t 0 -f opfd "$OP_LOCK" 2>/dev/null || { _st_busy; return; }
   zsystem flock -u "$afd"
-  cat > "$dir/context.json" || return 73
   node "$H/stand-deploy.js" prepare "$dir/context.json" || return $?
   _st_current "$ST_PID" "$ST_ACQUIRED" "$wt" || return 77
   node "$H/stand-deploy.js" effect "$dir/context.json"; rc=$?
@@ -488,6 +487,8 @@ case $cmd in
   deploy-pinned)
     W=$(_st_wt "$OPT_WT") || exit $?
     [[ -n $CODIS_SLOT_HELD && ${#POS} == 1 && -d $POS[1] ]] || exit 64
+    # The channel supplies stdin only once this group's slot marker has been published.
+    cat > "$POS[1]/context.json" || exit 73
     _slot_nested medium st_pinned "$W" "$POS[1]"
     exit $? ;;
   deploy)
