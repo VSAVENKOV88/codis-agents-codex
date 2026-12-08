@@ -168,6 +168,7 @@ function fixture(t) {
   const services = [];
   const spawned = [];
   const heldExits = [];
+  const blockers = [];
   function track(child) {
     child.closed = new Promise(resolve => child.once('close', resolve));
     spawned.push(child);
@@ -175,7 +176,9 @@ function fixture(t) {
   }
   t.after(async () => {
     for (const flush of heldExits) flush();
+    for (const child of blockers) if (!child.stdin.writableEnded) child.stdin.end();
     await Promise.all(services.map(service => service.close({ stop: true })));
+    await Promise.all(blockers.map(child => child.closed));
     for (const child of spawned) {
       if (child.exitCode === null && child.signalCode === null) {
         try { process.kill(-child.pid, 'SIGKILL'); } catch {}
@@ -191,6 +194,7 @@ function fixture(t) {
   }
   async function blockSlot() {
     const child = shellStart([slotCli, 'medium'], ['pipe', 'pipe', 'ignore']);
+    blockers.push(child);
     let output = '';
     child.stdout.setEncoding('utf8').on('data', data => { output += data; });
     await until(() => /^acquired /m.test(output));
