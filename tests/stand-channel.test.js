@@ -299,7 +299,7 @@ function ticketFixture(t, { deferHolderExit = false, ...dependencies } = {}) {
 }
 
 test('CH11/12/14 waiting replay is frozen at the wait slice and cancel stops only waiting', async t => {
-  const { service, children, latest, stage, send } = ticketFixture(t);
+  const { service, attempts, latest, stage, send } = ticketFixture(t);
   const take = await send(msg('take', 'take'));
   assert.equal(take.phase, 'waiting');
   const input = msg('wait', 'wait', take.generation);
@@ -327,7 +327,7 @@ test('CH11/12/14 waiting replay is frozen at the wait slice and cancel stops onl
   assert.equal((await send(input)).phase, 'waiting');
   assert.equal((await send(msg('wait', 'fresh', take.generation))).phase, 'holding');
   assert.equal((await send(msg('cancel', 'too-late', take.generation))).rc, 77);
-  assert.deepEqual(children.map(child => child.operation), ['take']);
+  assert.deepEqual(attempts, ['take']);
 });
 
 test('CH16/18/20/26 ordinary close waits for the holder after release and preserves both codes', async t => {
