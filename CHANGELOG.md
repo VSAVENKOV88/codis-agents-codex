@@ -4,6 +4,12 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.69 - 2026-12-08
+
+- Report explicit Codex cybersecurity risk refusals as `cybersecurity-risk` in the adapter,
+  recovery snapshot and coordinator inbox. Preserve the work and review counters without
+  automatically retrying the role. Existing inbox entries retain their original receipts.
+
 ## 0.4.68 - 2026-12-08
 
 - Route repeated programmer mechanism requests to the coordinator for a decision.
