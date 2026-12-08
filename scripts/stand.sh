@@ -497,8 +497,17 @@ case $cmd in
     c=$(node "$H/stand.js" cmd deploy --wt "$W") || exit 78
     print -r -- "stand $PROJECT: deploy of $W, project config $CODIS_AGENTS_CONFIG"
     cd -- $W || exit 66
-    # Read both inputs inside the acquired slot: the queue can outlive either snapshot.
-    SLOT_LABEL="stand deploy ${W:t}" slot_run medium zsh -c 'node "$3/stand.js" freshness --gate --wt "$4" || exit $?; cd -- "$1" || exit 66; eval "$2"' stand-deploy "$STCWD" "$c" "$H" "$W"
+    # Lock only after acquiring medium so a queued CLI deploy cannot keep a pinned deploy from running.
+    SLOT_LABEL="stand deploy ${W:t}" slot_run medium zsh -c '
+      zmodload zsh/system || exit 73
+      zsystem flock -t 0 -f opfd "$5" 2>/dev/null && [[ ! -e $6 && ! -L $6 ]] || {
+        print -u2 "stand: stand operation is busy or unconfirmed - try again"
+        exit 75
+      }
+      node "$3/stand.js" freshness --gate --wt "$4" || exit $?
+      cd -- "$1" || exit 66
+      eval "$2"
+    ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL"
     exit $? ;;
   status) st_status; exit $? ;;
   up) _st_cmd up; exit $? ;;

@@ -42,6 +42,23 @@ function bindAdapter(adapter, project, trustedPath) {
   }
 }
 
+function openLinuxDirectory(parent) {
+  const flags = noFollow | fs.constants.O_DIRECTORY;
+  let directory = fs.openSync('/', flags);
+  try {
+    // O_NOFOLLOW applies to the last component only. Each directory anchors the next open.
+    for (const component of parent.split('/').filter(Boolean)) {
+      const next = fs.openSync('/proc/self/fd/' + directory + '/' + component, flags);
+      fs.closeSync(directory);
+      directory = next;
+    }
+    return directory;
+  } catch (error) {
+    fs.closeSync(directory);
+    throw error;
+  }
+}
+
 function readReceipt(adapter) {
   const parent = path.dirname(adapter.receipt);
   let directory;
@@ -51,7 +68,7 @@ function readReceipt(adapter) {
     const { dev, ino } = adapter.parentIdentity;
     if (!before.isDirectory() || String(before.dev) !== dev || String(before.ino) !== ino) return null;
     if (process.platform === 'linux') {
-      directory = fs.openSync(parent, noFollow | fs.constants.O_DIRECTORY);
+      directory = openLinuxDirectory(parent);
       if (!sameFile(before, fs.fstatSync(directory, stat))) return null;
       fd = fs.openSync('/proc/self/fd/' + directory + '/' + path.basename(adapter.receipt), noFollow);
     } else {

@@ -1590,8 +1590,9 @@ project status failure is `down`. Without imageBase (legacy configs), without an
 imageFiles, freshness is `unchecked` with the reason. No heuristic file list or target is inferred.
 
 `stand.sh take` checks the committed HEAD of the requested task worktree before queuing and again under its ticket
-before reset. `stand.sh deploy` checks that worktree's current HEAD and imageBase inside its acquired medium slot, immediately
-before the project deploy command. Stale/unknown/down refuse with exit 69; a refused queued take frees its ticket,
+before reset. `stand.sh deploy` acquires the stand operation lock inside its medium slot and checks the worktree's
+current HEAD and imageBase before the project deploy command. A concurrent operation holding the lock yields 75.
+Stale/unknown/down refuse with exit 69; a refused queued take frees its ticket,
 while a refused deploy leaves the existing holder alive. Legacy take/deploy still work. Advancing only the arc
 cannot block a task whose HEAD and image remain compatible.
 

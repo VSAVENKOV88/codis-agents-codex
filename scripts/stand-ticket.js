@@ -181,7 +181,9 @@ function openCall(options, startCli = runCli) {
         if (operation === 'deploy' && outcome.operationRc !== undefined) ticket.operationRc = outcome.operationRc;
         if (operation === 'reset' || (operation === 'release' && ticket.operationRc === undefined)) ticket.operationRc = outcome.rc;
       }
-      const primary = execution && operation !== 'reset' ? { operationRc: ticket.operationRc } : {};
+      // Deploy reports its own command code. Release also carries the last command code of the ticket.
+      const operationRc = operation === 'deploy' ? outcome.operationRc : ticket.operationRc;
+      const primary = execution && operation !== 'reset' && operationRc !== undefined ? { operationRc } : {};
       if (operation === 'release') {
         ticket.release = outcome;
         if (outcome.confirmed) await ticket.exited.promise;
