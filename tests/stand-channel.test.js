@@ -365,6 +365,42 @@ test('CH11/12/14 waiting replay is frozen at the wait slice and cancel stops onl
   assert.deepEqual(attempts, ['take']);
 });
 
+test('CH20 late release of a known generation in the same call leaves its successor holding', async t => {
+  const { service, latest, stage, send, attempts } = ticketFixture(t);
+  const first = await send(msg('take', 'first'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+  const release = msg('release', 'release-first', first.generation);
+  const delivery = stage(release);
+  service.scan();
+  await turn();
+  latest('release').stdout.write('stand fixture: released ticket\n');
+  latest('release').finish(0);
+  latest('take').finish(0);
+  await turn();
+  assert.equal(readAnswer(service, release, delivery)?.phase, 'released');
+
+  const second = await send(msg('take', 'second'));
+  assert.notEqual(first.generation, second.generation);
+  const successor = latest('take');
+  successor.stdio[3].end('2.001\n');
+  await turn();
+  const stale = msg('release', 'stale-release', first.generation);
+  const replay = stage(stale);
+  service.scan();
+  await turn();
+  assert.deepEqual(attempts, ['take', 'release', 'take']);
+  const old = readAnswer(service, stale, replay);
+  assert.equal(old?.rc, 0);
+  assert.equal(old?.generation, first.generation);
+  assert.equal(old?.phase, 'released');
+  const current = await send(msg('wait', 'current', second.generation));
+  assert.equal(current.phase, 'holding');
+  assert.equal(current.generation, second.generation);
+  assert.equal(current.cleanup, undefined);
+  assert.equal(successor.exited, undefined);
+});
+
 test('CH16/18/20/26 ordinary close waits for the holder after release and preserves both codes', async t => {
   const { service, latest, stage, send } = ticketFixture(t);
   const take = await send(msg('take', 'take'));
