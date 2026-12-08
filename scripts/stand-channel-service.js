@@ -1,0 +1,294 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
+const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
+const { openCall } = require('./stand-ticket');
+const { selectStand } = require('./stand');
+const config = require('./config');
+const { realish, overlap, within } = require('./role-roots');
+const {
+  DEADLINE_MS, POLL_MS, entryPattern, isId, validRequest, signature, publicResult, readRequest,
+} = require('./stand-channel-protocol');
+
+function createLaunches({
+  kill = process.kill.bind(process), now = () => performance.now(), sleep = delay, start = spawn,
+} = {}) {
+  const live = new Set();
+  let stopped = false;
+  let stopping;
+
+  function groupLives(pid) {
+    try { kill(-pid, 0); } catch (error) { return error.code !== 'ESRCH'; }
+    return true;
+  }
+
+  function reap() {
+    for (const resource of live) {
+      if (!resource.groupGone && !groupLives(resource.child.pid)) resource.groupGone = true;
+      if (resource.closed && resource.groupGone) live.delete(resource);
+    }
+    return live.size === 0;
+  }
+
+  return {
+    spawn(file, args, options, operation) {
+      if (stopped) throw new Error('Stand channel stopped');
+      if (file !== process.execPath && file !== '/bin/zsh') throw new Error('Invalid stand process');
+      const child = start(file, args, { ...options, detached: true });
+      child.on('error', () => {});
+      for (const stream of child.stdio) stream?.on('error', () => {});
+      if (child.pid) {
+        const resource = { child, operation, closed: false };
+        live.add(resource);
+        child.once('close', () => {
+          resource.closed = true;
+          reap();
+        });
+      }
+      return child;
+    },
+    reap,
+    interrupt(child) {
+      reap();
+      for (const resource of live) {
+        if (resource.child !== child || resource.groupGone) continue;
+        try { kill(-child.pid, 'SIGKILL'); } catch { /* The group may have already exited. */ }
+      }
+    },
+    stop() {
+      if (stopped) return stopping;
+      stopped = true;
+      const deadline = now() + DEADLINE_MS;
+      reap();
+      // Stop commands first, so none can act on the ticket while its holder is being removed.
+      for (const holder of [false, true]) {
+        for (const { child, operation, groupGone } of live) {
+          if (groupGone || (operation === 'take') !== holder) continue;
+          try { kill(-child.pid, 'SIGKILL'); } catch { /* The drain check decides whether it exited. */ }
+        }
+      }
+      for (const { child } of live) {
+        for (const stream of child.stdio) stream?.destroy();
+      }
+      stopping = (async () => {
+        while (!reap()) {
+          const remaining = deadline - now();
+          if (remaining <= 0) {
+            for (const { child } of live) child.unref();
+            return false;
+          }
+          await sleep(Math.min(POLL_MS, remaining));
+        }
+        return true;
+      })();
+      return stopping;
+    },
+  };
+}
+
+function checkAdmission(launches, options) {
+  // selectStand uses synchronous Git and project probes. The service must still process stop and status.
+  const child = launches.spawn(process.execPath, [__filename, '--admission'], {
+    env: options.env, cwd: options.worktree, stdio: ['pipe', 'ignore', 'ignore'],
+  }, 'admission');
+  const result = new Promise(resolve => child.on('close', rc => resolve(rc === 0)));
+  child.stdin.end(JSON.stringify(options));
+  return result;
+}
+
+const closedResult = Object.freeze({ rc: 77, phase: 'closed' });
+function refused(reason) {
+  const result = { rc: 77, phase: 'denied', reason };
+  return { ...result, close: async () => result };
+}
+const sha = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
+const absolute = value => typeof value === 'string' && path.isAbsolute(value);
+
+// All options are from the trusted caller. The role may write box contents only.
+function openStandService(options, { openCall: makeCall = openCall, admission, launches = createLaunches() } = {}) {
+  const { engine, role, runId, taskId, callId, selection, baseSha, headSha, writableRoots } = options;
+  if (!['darwin', 'linux'].includes(process.platform) ||
+      engine !== 'codex' || role !== 'tester' || ![runId, taskId, callId].every(isId) ||
+      !sha(baseSha) || !sha(headSha) ||
+      ![options.worktree, options.configPath, options.channelRoot].every(absolute) ||
+      !Array.isArray(writableRoots) || !writableRoots.every(absolute)) return refused('invalid-context');
+  if (selection?.decision !== 'shared-stand') {
+    const decision = selection?.decision;
+    if (!['skip', 'unavailable', 'own-stack-required'].includes(decision)) return refused('missing-selection');
+    const reason = typeof selection.reason === 'string' && selection.reason;
+    return refused(reason || decision);
+  }
+
+  let box;
+  let answers;
+  let adapter;
+  let check;
+  try {
+    const worktree = fs.realpathSync.native(options.worktree);
+    const configPath = fs.realpathSync.native(options.configPath);
+    const channelRoot = fs.realpathSync.native(options.channelRoot);
+    const callRoot = path.join(channelRoot, 'stand-' + runId + '.' + taskId + '.' + callId);
+    const roots = [worktree, ...writableRoots.map(realish)];
+    const trustedPath = file => absolute(file) && !roots.some(root => overlap(realish(file), root));
+    if (![configPath, callRoot].every(trustedPath)) return refused('role-writable-path');
+    const source = fs.statSync(configPath);
+    if (!fs.statSync(worktree).isDirectory() || !source.isFile() || source.nlink !== 1) {
+      return refused('invalid-launch-path');
+    }
+
+    const env = Object.fromEntries(Object.entries(options.env || {}).filter(([key, value]) =>
+      typeof value === 'string' && /^(PATH|HOME|TMPDIR|LANG|LC_[A-Z_]+|XDG_CONFIG_HOME|CODIS_AGENTS_MACHINE)$/.test(key)));
+    // Executables and shell/Git configuration cannot come from a role's writable paths.
+    const envPaths = [env.HOME, env.XDG_CONFIG_HOME, env.CODIS_AGENTS_MACHINE].filter(value => value !== undefined);
+    if (env.PATH !== undefined) envPaths.push(...env.PATH.split(path.delimiter));
+    if (!envPaths.every(file => absolute(file) && !roots.some(root => within(realish(file), root)))) {
+      return refused('invalid-launch-environment');
+    }
+
+    fs.mkdirSync(callRoot, { mode: 0o700 });
+    const snapshot = path.join(callRoot, 'project.json');
+    fs.copyFileSync(configPath, snapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(snapshot, 0o400);
+    const launchConfig = config.resolve(JSON.parse(fs.readFileSync(snapshot, 'utf8')), { file: snapshot, env });
+    if (!admission && (!launchConfig.config?.stand || launchConfig.errors.length)) return refused('invalid-launch-config');
+    if (launchConfig.config) launchConfig.config.configPath = snapshot;
+
+    box = path.join(callRoot, 'requests');
+    answers = path.join(callRoot, 'answers');
+    fs.mkdirSync(box, { mode: 0o700 });
+    fs.mkdirSync(answers, { mode: 0o700 });
+    adapter = makeCall({ callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches });
+    check = admission || (() => checkAdmission(launches, {
+      needsDocker: true, launchConfig, stackDeclared: false, worktree, baseSha, headSha, env,
+    }));
+  } catch {
+    return refused('channel-unavailable');
+  }
+
+  let closed = false;
+  let stopped = false;
+  let checkingReset = false;
+  let closing;
+  let stopping;
+  let resolveStop;
+  const interrupted = new Promise(resolve => { resolveStop = resolve; });
+  const deliveries = new Set();
+  const requests = new Map();
+  const inFlight = new Set();
+
+  async function dispatch(input) {
+    const { operation } = input;
+    if (operation === 'take' || operation === 'reset') {
+      if (operation === 'reset' && checkingReset) return { rc: 75 };
+      if (operation === 'reset') checkingReset = true;
+      try {
+        const admitted = await check(operation);
+        if (closed) return closedResult;
+        if (!admitted) return { rc: 77, phase: 'denied' };
+        return await adapter.request(input);
+      } finally {
+        if (operation === 'reset') checkingReset = false;
+      }
+    }
+    return adapter.request(input);
+  }
+
+  function accept(input, key) {
+    const prior = requests.get(input.requestId);
+    if (prior) return key === prior.key ? prior.result : Promise.resolve({ rc: 64 });
+    // The microtask cannot dispatch until the ID and its immutable signature have been reserved.
+    const result = Promise.resolve().then(() => closed ? closedResult : dispatch(input))
+      .then(publicResult, () => ({ rc: 78, phase: 'unknown' }));
+    requests.set(input.requestId, { key, result });
+    inFlight.add(result);
+    result.then(() => inFlight.delete(result));
+    return result;
+  }
+
+  function answer(delivery, requestId, key, result) {
+    const tmp = path.join(answers, '.' + randomBytes(16).toString('hex'));
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({
+        callId, requestId, delivery, signature: key, ...result,
+      }), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(tmp, path.join(answers, delivery + '.json'));
+    } catch {
+      // The result belongs to the ID even if its delivery fails. A new attempt can retrieve it.
+    } finally {
+      try { fs.unlinkSync(tmp); } catch { /* Already renamed or never created. */ }
+    }
+  }
+
+  function scan() {
+    if (closed) return;
+    launches.reap();
+    let entries;
+    try { entries = fs.readdirSync(box); } catch { return; }
+    for (const entry of entries) {
+      const match = entryPattern.exec(entry);
+      if (!match) continue;
+      const [, delivery, requestId] = match;
+      if (deliveries.has(delivery)) continue;
+      const input = readRequest(box, entry, requestId);
+      if (input === undefined) continue;
+      deliveries.add(delivery);
+      if (!validRequest(input, callId) || input.requestId !== requestId) {
+        answer(delivery, requestId, null, { rc: 64 });
+        continue;
+      }
+      const key = signature(input);
+      accept(input, key).then(result => answer(delivery, requestId, key, stopped ? closedResult : result));
+    }
+  }
+
+  const poll = setInterval(scan, POLL_MS);
+  function closeInput() {
+    closed = true;
+    clearInterval(poll);
+  }
+
+  function publishClosed(result) {
+    try { fs.writeFileSync(path.join(answers, 'closed'), '', { flag: 'wx', mode: 0o600 }); } catch { /* Best effort. */ }
+    return publicResult(result);
+  }
+
+  return {
+    rc: 0, callId, box, answers, scan,
+    close({ stop = false } = {}) {
+      closeInput();
+      if (stop) {
+        if (!stopping) {
+          stopped = true;
+          stopping = Promise.resolve(adapter.close({ stop: true })).then(publishClosed);
+          resolveStop(stopping);
+        }
+        return stopping;
+      }
+      if (!closing) {
+        const complete = (async () => {
+          const result = await adapter.close();
+          await Promise.all(inFlight);
+          while (!stopped && !launches.reap()) await delay(POLL_MS);
+          return stopped ? stopping : publishClosed(result);
+        })();
+        closing = Promise.race([complete, interrupted]);
+      }
+      return stopping || closing;
+    },
+  };
+}
+
+if (require.main === module && process.argv[2] === '--admission') {
+  try {
+    const options = JSON.parse(fs.readFileSync(0, 'utf8'));
+    process.exitCode = selectStand(options).decision === 'shared-stand' ? 0 : 77;
+  } catch {
+    process.exitCode = 78;
+  }
+}
+
+module.exports = { openStandService, createLaunches };
