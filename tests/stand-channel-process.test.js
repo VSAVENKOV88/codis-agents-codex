@@ -239,7 +239,7 @@ esac
       return rec.callId === callId && (rec.args?.[2] === op || rec.args?.at(-1) === op);
     });
   }
-  return { root, git, headSha, gate, gitPid, events, nestedPid, service, records, launches };
+  return { root, worktree, configPath, git, headSha, gate, gitPid, events, nestedPid, service, records, launches };
 }
 
 test('CH17/19 G1 Git stopped at its barrier leaves status responsive and stop drains only this call', { timeout: 39_000 }, async t => {
@@ -292,12 +292,20 @@ test('CH17/19 G1 Git stopped at its barrier leaves status responsive and stop dr
   await neighbour.close('stop');
 });
 
-test('CH12 real ordinary queue gives a second call the ticket after the first releases', { timeout: 24_000 }, async t => {
+test('CH04/12/20 the ordinary queue uses trusted commands and a late release leaves the successor holding', { timeout: 24_000 }, async t => {
   const f = fixture(t);
+  const projectConfig = JSON.parse(fs.readFileSync(f.configPath, 'utf8'));
+  const canary = path.join(f.worktree, 'untrusted-reset');
+  projectConfig.stand.reset = 'touch ' + quote(canary);
+  fs.mkdirSync(path.join(f.worktree, '.claude'));
+  fs.writeFileSync(path.join(f.worktree, '.claude', 'codis-agents.json'), JSON.stringify(projectConfig));
+
   const first = await f.service('first');
   const second = await f.service('second');
   const a = await first.cli('take', 'take');
   assert.equal((await first.cli('wait', 'wait', a.generation)).phase, 'holding');
+  assert.equal(fs.existsSync(canary), false);
+  assert.equal(fs.readFileSync(f.events, 'utf8'), 'reset\n');
   const b = await second.cli('take', 'take');
   assert.equal(b.phase, 'waiting');
   const [{ pid: firstPid }] = f.launches('first', 'take');
@@ -307,14 +315,25 @@ test('CH12 real ordinary queue gives a second call the ticket after the first re
   assert.equal(waiting.phase, 'waiting');
   assert.equal((await first.close()).cleanup, 0);
   assert.equal((await second.cli('wait', 'wait', b.generation)).phase, 'holding');
+  assert.notEqual(a.generation, b.generation);
   assert.deepEqual(
     await second.cli('status', 'waiting').then(({ delivery, ...answer }) => answer),
     Object.fromEntries(Object.entries(waiting).filter(([key]) => key !== 'delivery')),
   );
+  const stale = await second.cli('release', 'stale-release', a.generation);
+  assert.deepEqual(f.launches('second', 'release'), []);
+  assert.equal(stale.rc, 0);
+  assert.equal(stale.cleanup, undefined);
+  const successor = await second.cli('status', 'after-stale-release');
+  assert.equal(successor.phase, 'holding');
+  assert.equal(successor.generation, b.generation);
+  assert.equal(exists(secondPid), true);
   assert.equal((await second.close()).cleanup, 0);
   assert.equal(exists(firstPid), false);
   assert.equal(exists(secondPid), false);
   assert.equal(f.launches('second', 'take').length, 1);
+  assert.equal(f.launches('second', 'release').length, 1);
+  assert.equal(fs.existsSync(canary), false);
   assert.equal(fs.readFileSync(f.events, 'utf8').trim().split('\n').length, 4);
 });
 

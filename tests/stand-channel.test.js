@@ -40,7 +40,7 @@ function fixture(t, overrides = {}, dependencies = {}) {
     selection: { decision: 'shared-stand' }, worktree, configPath, channelRoot: root,
     baseSha: generation + 'a'.repeat(8), headSha: generation + 'a'.repeat(8),
     writableRoots: [worktree], env: {},
-    ...overrides,
+    ...(typeof overrides === 'function' ? overrides({ root, worktree, configPath }) : overrides),
   };
   const service = openStandService(options, {
     openCall: () => adapter, admission: async () => true, ...dependencies,
@@ -71,15 +71,47 @@ test('CH01–04 validate the trusted call and the complete request before dispat
   assert.equal(requests.length, 1);
 });
 
-test('CH02 refused selections and context do not create an adapter', t => {
-  for (const override of [
-    ...['skip', 'unavailable', 'own-stack-required'].map(decision => ({ selection: { decision } })),
-    { role: 'programmer' }, { engine: 'claude' }, { configPath: undefined }, { runId: '' },
+test('CH02 refused selections and context retain their reason without creating an adapter', async t => {
+  for (const [override, reason] of [
+    ...[
+      ['skip', 'docker-not-needed'], ['unavailable', 'image-stale'], ['unavailable', 'head-changed'],
+      ['own-stack-required', 'task-image-changed'], ['skip', undefined],
+    ].map(([decision, reason]) => [{ selection: { decision, reason } }, reason ?? decision]),
+    [{ selection: undefined }, 'missing-selection'],
+    ...[{ role: 'programmer' }, { engine: 'claude' }, { configPath: undefined }, { runId: '' }]
+      .map(override => [override, 'invalid-context']),
   ]) {
-    const { service } = fixture(t, override, { openCall: () => assert.fail('started refused call') });
-    assert.equal(service.rc, 77);
+    await t.test(reason === 'invalid-context' ? 'invalid ' + Object.keys(override)[0] : reason, async t => {
+      let adapterCalls = 0;
+      const { root, service } = fixture(t, override, { openCall: () => { adapterCalls++; } });
+      const expected = { rc: 77, phase: 'denied', reason };
+      const { close, ...outcome } = service;
+      assert.equal(adapterCalls, 0);
+      assert.equal(fs.existsSync(path.join(root, 'stand-run.task.call')), false);
+      assert.deepEqual(outcome, expected);
+      assert.deepEqual(await close(), expected);
+    });
   }
 });
+
+for (const protectedPath of ['channel', 'config']) {
+  test(`CH08 rejects a protected ${protectedPath} path under a role write root before copying`, async t => {
+    let adapterCalls = 0;
+    let callRoot;
+    const { service } = fixture(t, ({ root, worktree, configPath }) => {
+      const writable = path.join(root, 'writable');
+      fs.mkdirSync(writable);
+      const channelRoot = protectedPath === 'channel' ? writable : root;
+      const source = protectedPath === 'config' ? path.join(writable, 'project.json') : configPath;
+      if (source !== configPath) fs.renameSync(configPath, source);
+      callRoot = path.join(channelRoot, 'stand-run.task.call');
+      return { channelRoot, configPath: source, writableRoots: [worktree, writable] };
+    }, { openCall: () => { adapterCalls++; } });
+    assert.equal(fs.existsSync(callRoot), false);
+    assert.equal(adapterCalls, 0);
+    assert.deepEqual(await service.close(), { rc: 77, phase: 'denied', reason: 'role-writable-path' });
+  });
+}
 
 test('CH05/09/10/11 M1 immutable deliveries reserve the first accepted signature', async t => {
   const { service, requests, stage, send } = fixture(t);
@@ -257,7 +289,7 @@ test('CH22/24 CLI return codes, bounded client wait and retrieval with the origi
   assert.equal((await request(service, input)).phase, 'closed');
 });
 
-function ticketFixture(t, { deferHolderExit = false, ...dependencies } = {}) {
+function ticketFixture(t, { deferHolderExit = false, denyResetInterrupt = false, ...dependencies } = {}) {
   const children = [];
   const signals = [];
   const attempts = [];
@@ -268,6 +300,9 @@ function ticketFixture(t, { deferHolderExit = false, ...dependencies } = {}) {
       if (!child || child.exited) throw Object.assign(new Error(), { code: 'ESRCH' });
       if (signal === 'SIGKILL') {
         signals.push(child.operation);
+        if (denyResetInterrupt && child.operation === 'reset') {
+          throw Object.assign(new Error(), { code: 'EPERM' });
+        }
         if (!deferHolderExit || child.operation !== 'take') child.finish(null, 'SIGKILL');
       }
     },
@@ -560,6 +595,41 @@ test('CH18 ordinary close preserves a reset error when the holder exits during c
   assert.equal(outcome.rc, 77);
   assert.equal(outcome.cleanup, 'unconfirmed');
   assert.equal(outcome.operationRc, 9);
+});
+
+test('CH18 ordinary close after revocation retains the result of a reset still in flight', async t => {
+  const { service, latest, stage, send, attempts, signals } = ticketFixture(t, { denyResetInterrupt: true });
+  const { generation: gen } = await send(msg('take', 'take'));
+  const holder = latest('take');
+  holder.stdio[3].end('1.001\n');
+  await turn();
+  const reset = msg('reset', 'pending-reset', gen);
+  const resetDelivery = stage(reset);
+  service.scan();
+  await turn();
+  const child = latest('reset');
+  holder.finish(0);
+  await turn();
+
+  let closing;
+  try {
+    const status = msg('status', 'revoked');
+    const statusDelivery = stage(status);
+    service.scan();
+    await turn();
+    latest('status').finish(0);
+    await turn();
+    assert.equal(readAnswer(service, status, statusDelivery)?.phase, 'revoked');
+    assert.deepEqual(signals, ['reset']);
+    closing = service.close();
+    await turn();
+    assert.equal(readAnswer(service, reset, resetDelivery), null);
+  } finally {
+    child.finish(9);
+  }
+  assert.deepEqual(await closing, { phase: 'revoked', generation: gen, rc: 77, clean: false,
+    cleanup: 'unconfirmed', operationRc: 9 });
+  assert.deepEqual(attempts, ['take', 'reset', 'status']);
 });
 
 for (const phase of ['waiting', 'issuing']) {
