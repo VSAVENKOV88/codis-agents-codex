@@ -4,6 +4,13 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.71 - 2026-12-08
+
+- Let the Codex tester request one batch of preapproved host mutations per round.
+  Verify the profile, commit and results, then return evidence to the tester in the same chain.
+- Keep existing profiles compatible and route missing permissions or incomplete evidence
+  to the coordinator. Include a CLI ticket example with seven controls.
+
 ## 0.4.70 - 2026-12-08
 
 - Return every completed Codex diagnostic analysis to the coordinator, including ready answers
