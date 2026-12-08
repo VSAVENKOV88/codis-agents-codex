@@ -128,7 +128,8 @@ exec /usr/bin/git "$@"`);
   put('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapouts: 0.\\n'");
   put('df', "printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/dev/test 100000 99679 321 100%% /\\n'");
   const env = {
-    PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter), HOME: root, TMPDIR: root, CODIS_AGENTS_MACHINE: machine,
+    PATH: bin + path.delimiter + [path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
+    HOME: root, TMPDIR: root, CODIS_AGENTS_MACHINE: machine,
   };
   fs.writeFileSync(machine, JSON.stringify({ configVersion: 1, slots: { lockDir } }));
   fs.writeFileSync(configPath, JSON.stringify({
@@ -165,18 +166,25 @@ esac
   }
 
   async function service(callId) {
+    const launchEnv = { ...env };
+    launchEnv.SLOT_OS = 'host-slot-os';
     const options = {
       engine: 'codex', role: 'tester', runId: 'run', taskId: 'task', callId,
       selection: { decision: 'shared-stand' }, worktree, configPath, channelRoot: root,
-      baseSha: headSha, headSha, writableRoots: [worktree], env,
+      baseSha: headSha, headSha, writableRoots: [worktree], env: launchEnv,
     };
     const source = `
+      const assert = require('node:assert/strict');
       const fs = require('node:fs');
       const cp = require('node:child_process');
       const { openStandService, createLaunches } = require(process.argv[1]);
       const [options, trace] = JSON.parse(process.argv[2]);
       const launches = createLaunches({
         start(file, args, opts) {
+          // Check the channel's filtered environment before pinning the fixture's machine readings.
+          const inheritedSlotKnobs = Object.keys(opts.env).filter(key => /^(SLOTS?_|GUARDS_|CODIS_SLOT_HELD$)/.test(key));
+          assert.deepEqual(inheritedSlotKnobs, []);
+          if (file === '/bin/zsh') opts = { ...opts, env: { ...opts.env, SLOT_OS: 'darwin' } };
           const child = cp.spawn(file, args, opts);
           fs.appendFileSync(trace, JSON.stringify({ callId: options.callId, args, pid: child.pid }) + '\\n');
           return child;
