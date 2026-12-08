@@ -118,7 +118,9 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
       !Array.isArray(writableRoots) || !writableRoots.every(absolute)) return refused('invalid-context');
   if (selection?.decision !== 'shared-stand') {
     const decision = selection?.decision;
-    return refused(['skip', 'unavailable', 'own-stack-required'].includes(decision) ? decision : 'missing-selection');
+    if (!['skip', 'unavailable', 'own-stack-required'].includes(decision)) return refused('missing-selection');
+    const reason = typeof selection.reason === 'string' && selection.reason;
+    return refused(reason || decision);
   }
 
   let box;

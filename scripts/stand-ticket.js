@@ -251,12 +251,11 @@ function openCall(options, startCli = runCli) {
     const ticket = active;
     if (!ticket) return snapshot();
     if (ticket.pending?.operation === 'release') return ticket.pending.result;
-    if (ticket.takeExit === undefined) {
-      if (!ticket.owner) return cancel(ticket);
-      if (ticket.pending) await ticket.pending.result;
-      if (interrupted) return stopping;
-      if (ticket.takeExit === undefined) return change(ticket, 'release');
-    }
+    if (ticket.takeExit === undefined && !ticket.owner) return cancel(ticket);
+    // The Codex holder can exit before a reset reports its result.
+    if (ticket.pending && (execution || ticket.takeExit === undefined)) await ticket.pending.result;
+    if (interrupted) return stopping;
+    if (ticket.takeExit === undefined) return change(ticket, 'release');
     const result = await ticket.finished.promise;
     return execution && ticket.operationRc !== undefined ? { ...result, operationRc: ticket.operationRc } : result;
   }
