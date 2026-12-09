@@ -616,17 +616,31 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
     const witness = f.file('cli-started');
     f.stub('codex', `touch "${witness}"; cat >/dev/null`);
     const source = `
+      const cp = require('node:child_process');
+      const spawn = cp.spawn;
+      let go = 0;
+      cp.spawn = (bin, argv, opts) => {
+        const child = spawn(bin, argv, opts);
+        if (bin === '/bin/sh' && argv[2] === 'gate') {
+          const end = child.stdin.end.bind(child.stdin);
+          child.stdin.end = (bytes, ...args) => {
+            if (typeof bytes === 'string' && bytes.startsWith('go\\n')) go++;
+            return end(bytes, ...args);
+          };
+        }
+        return child;
+      };
       const { createAgent } = require(${JSON.stringify(require.resolve('../scripts/role-exec'))});
       process.on('message', cfg => {
         delete cfg.launch;
         cfg.standTransition = (at, selection) => {
           if (at !== ${JSON.stringify(boundary)}) return;
           return new Promise(resolve => {
-            process.once('SIGTERM', () => process.send({ acknowledged: true }, resolve));
+            process.once('SIGTERM', () => { process.send({ acknowledged: true }); resolve(); });
             process.send({ at, selection });
           });
         };
-        cfg.onRecord = record => process.send({ record }, () => process.disconnect());
+        cfg.onRecord = record => process.send({ record, go }, () => process.disconnect());
         createAgent(cfg)('Test.', ${JSON.stringify({ ...options('test:example#1'), standHead: f.head })});
       });
     `;
@@ -649,11 +663,13 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
     assert.ok(messages.some(msg => msg.acknowledged));
     assert.equal(fs.existsSync(witness), false);
     assert.deepEqual(roots(), []);
-    const records = messages.filter(msg => msg.record).map(msg => msg.record);
-    assert.equal(records.length, 1);
-    assert.equal(records[0].outcome, 'signalled');
-    assert.deepEqual(records[0].stand.cleanup, { confirmed: true, reason: null });
-    assert.equal(Boolean(records[0].stand.release), boundary === 'before-go');
+    const finals = messages.filter(msg => msg.record);
+    assert.equal(finals.length, 1);
+    assert.equal(finals[0].go, 0, 'parent sent go after accepting stop');
+    const [{ record }] = finals;
+    assert.equal(record.outcome, 'signalled');
+    assert.deepEqual(record.stand.cleanup, { confirmed: true, reason: null });
+    assert.equal(Boolean(record.stand.release), boundary === 'before-go');
   }
 });
 
