@@ -290,3 +290,36 @@ test('G3 rejects incomplete, ambiguous or foreign image-base evidence', async t 
     if (index === 0) assert.equal(value.stdout, f.base + '\n');
   }
 });
+
+test('T2/T3 CA limit and nested fake links are checked before probing', { timeout: 25000 }, async t => {
+  const f = project(t);
+  const witness = f.file('probe');
+  const ca = f.file('worktree/ca.pem');
+  const fake = f.file('task/fake');
+  fs.mkdirSync(fake);
+  f.config.stand.status = `touch '${witness}'`;
+  f.save();
+
+  for (const [label, size, linked, expected] of [
+    ['ca-below', 1048575, false, null],
+    ['ca-equal', 1048576, false, null],
+    ['ca-over', 1048577, false, 'stand-task-input-limit'],
+    ['nested-link', 1, true, 'stand-task-invalid-input'],
+  ]) {
+    fs.writeFileSync(ca, Buffer.alloc(size, 65));
+    if (linked) fs.symlinkSync(ca, path.join(fake, 'entry'));
+    const STAND_TASK = label + '.json';
+    fs.writeFileSync(f.file('task/' + STAND_TASK), JSON.stringify({
+      ca, fakes: { fixture: { dir: fake, run: ['true'] } },
+    }));
+    let launched = false;
+    await f.agent({ task: { ...f.task, STAND_TASK }, launch: () => {
+      launched = true;
+      return { output: '{"ok":true}' };
+    } })('Test.', options('test:example#1'));
+    assert.equal(launched, !expected, label + ': role launched');
+    assert.equal(fs.existsSync(witness), !expected, label + ': project probed');
+    if (expected) assert.equal(f.records.at(-1).stand.selection.reason, expected, label);
+    else fs.unlinkSync(witness);
+  }
+});
