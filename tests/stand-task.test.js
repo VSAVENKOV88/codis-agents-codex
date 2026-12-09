@@ -429,3 +429,159 @@ for (const operation of ['take', 'reset', 'release']) {
     }
   });
 }
+
+for (const explicit of [true, false]) {
+  test(`review recovery blocks a new deploy ${explicit ? 'with' : 'without'} STAND_TASK on its live ticket`,
+    { timeout: 24000 }, async t => {
+      const f = project(t);
+      const input = seedInput(f);
+      const card = { ...f.task, ...(explicit ? { STAND_TASK: path.basename(input) } : {}) };
+      f.config.stand.status = 'true';
+      f.config.stand.deploy = "printf '%s\\n' {wt} >> " + JSON.stringify(f.file('ordinary-deploys'));
+      f.save();
+      const agent = reviewAgent(f, t, { task: card, async launch(plan) {
+        const request = requester(plan);
+        const { generation } = await request('take', 'take');
+        assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+        assert.equal((await request('deploy', 'first', generation)).commit, f.head);
+        if (!explicit) assert.equal(fs.existsSync(f.resourceStore), false);
+        await withTaskLease(f, 'c'.repeat(64), input, async () => {});
+        const pending = path.join(f.resourceStore, 'bindings', 'c'.repeat(64) + '.pending');
+        const resets = fs.readFileSync(f.resets, 'utf8');
+        try {
+          fs.writeFileSync(pending, 'unreadable');
+          assert.equal((await request('reset', 'reset', generation)).rc, 77);
+          assert.equal(fs.readFileSync(f.resets, 'utf8'), resets);
+          assert.equal((await request('deploy', 'first', generation)).commit, f.head);
+          assert.equal((await request('deploy', 'new', generation)).rc, 77);
+          assert.equal(fs.readFileSync(f.calls, 'utf8').trim().split('\n').length, 1);
+          await assert.rejects(run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'deploy'], {
+            env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
+          }), { code: 77 });
+          assert.equal(fs.existsSync(f.file('ordinary-deploys')), false);
+        } finally {
+          fs.unlinkSync(pending);
+        }
+        assert.equal((await request('deploy', 'recovered', generation)).commit, f.head);
+        return { output: '{"ok":true}' };
+      } });
+      assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
+    });
+}
+
+test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset and no bind',
+  { timeout: 24000 }, async t => {
+    const f = project(t);
+    const input = seedInput(f);
+    f.config.stand.status = 'true';
+    f.config.stand.reset = "printf 'foreign\\n' >> " + JSON.stringify(f.file('foreign-resets'));
+    f.save();
+    const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
+    const reset = () => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'reset'], {
+      env: { ...f.env, DOCKER_CONTEXT: 'foreign', CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
+    });
+    const agent = reviewAgent(f, t, { task: { ...f.task, STAND_TASK: path.basename(input) }, async launch(plan) {
+      const request = requester(plan);
+      const { generation } = await request('take', 'take');
+      assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+      assert.equal((await request('deploy', 'deploy', generation)).commit, f.head);
+      const { task } = JSON.parse(fs.readFileSync(f.calls, 'utf8'));
+      const record = path.join(path.dirname(task), 'record');
+      fs.writeFileSync(overlay, task);
+      fs.rmSync(f.mount, { force: true });
+      await reset();
+      assert.equal(fs.readFileSync(f.file('foreign-resets'), 'utf8'), 'foreign\n');
+      assert.equal(fs.readFileSync(overlay, 'utf8'), task);
+      assert.ok(fs.existsSync(task), 'successful foreign reset cannot retire a source referenced by the overlay');
+      assert.ok(fs.existsSync(record));
+      fs.unlinkSync(overlay);
+      await reset();
+      assert.equal(fs.existsSync(task), false, 'no overlay or bind on the original engine');
+      return { output: '{"ok":true}' };
+    } });
+    assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
+  });
+
+test('Closure G2 uses the same local endpoint for image-base admission and actual CoDis deploy',
+  { timeout: 24000 }, async t => {
+    const f = project(t);
+    const foreign = f.commit('Dockerfile', 'FROM foreign\n');
+    f.git('reset', '--hard', f.head);
+    const endpoint = path.join(fs.realpathSync('/var/run'), 'docker.sock');
+    installEngineFixture(f, endpoint, foreign);
+    f.save();
+    const result = await reviewAgent(f, t, { async launch(plan) {
+      const request = requester(plan);
+      const { generation } = await request('take', 'take');
+      assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+      assert.equal((await request('deploy', 'deploy', generation)).commit, f.head);
+      return { output: '{"ok":true}' };
+    } })('Test.', options('test:example#1'));
+    assert.deepEqual(result, { ok: true }, f.records.at(-1)?.error);
+    const targets = fs.readFileSync(f.file('docker-targets'), 'utf8').trim().split('\n');
+    assert.ok(targets.length > 1);
+    assert.ok(targets.every(target => target === 'unix://' + endpoint), targets.join(' '));
+    assert.equal(JSON.parse(fs.readFileSync(f.calls, 'utf8')).dockerHost, 'unix://' + endpoint);
+  });
+
+function installEngineFixture(f, endpoint, foreign = f.base) {
+  const labels = ['server', 'builder'].map((service, i) => ({ Id: (i + 1).toString().repeat(64), Mounts: [], Config: { Labels: {
+    'com.docker.compose.project': f.config.stand.project, 'com.docker.compose.service': service,
+    'codis.stand.project': f.config.stand.project, 'codis.stand.base': f.base,
+  } } }));
+  f.stub('docker', `
+    printf '%s\\n' "${'$'}{DOCKER_HOST:-default}" >> '${f.file('docker-targets')}'
+    case "$1" in
+      info) if [ -f '${f.file('engine-id')}' ]; then cat '${f.file('engine-id')}'; else echo engine-a; fi ;;
+      ps) printf '%s\\n' ${labels.map(row => row.Id).join(' ')} ;;
+      inspect)
+        if [ -f '${f.file('inspect-override')}' ]; then cat '${f.file('inspect-override')}'
+        elif [ "$DOCKER_HOST" = 'unix://${endpoint}' ] && [ -z "$DOCKER_CONTEXT" ]; then
+          printf '%s\\n' '${JSON.stringify(labels)}'
+        else
+          printf '%s\\n' '${JSON.stringify(labels).replaceAll(f.base, foreign)}'
+        fi ;;
+      *) exit 61 ;;
+    esac`);
+  return labels;
+}
+
+test('Closure G3 rejects a full store with an unreleasable legacy source before project commands', async t => {
+  const f = project(t);
+  const input = seedInput(f);
+  const task = require('node:crypto').createHash('sha256').update('example\0' + f.file('task')).digest('hex');
+  // Fill the store with fourteen independent versions and the legacy task's two placements.
+  for (let i = 0; i < 14; i++)
+    await withTaskLease(f, i.toString(16).padStart(64, '0'), input, async () => {});
+  await withTaskLease(f, task, input, async expose => {
+    assert.ok(fs.existsSync(await expose()));
+  });
+  const sets = path.join(f.resourceStore, 'sets');
+  assert.equal(fs.readdirSync(sets).length, 16);
+  const before = fs.readdirSync(sets).sort();
+  const status = f.file('status-called');
+  f.config.stand.status = `touch '${status}'`;
+  f.save();
+  let launched = false;
+  await f.agent({ task: { ...f.task, STAND_TASK: path.basename(input) }, async launch() {
+    launched = true;
+    return { output: '{"ok":true}' };
+  } })('Test.', options('test:example#1'));
+  assert.equal(fs.existsSync(status), false, 'legacy sets cannot be deducted from the projected reserve');
+  assert.equal(launched, false);
+  assert.equal(f.records.at(-1).stand.selection.reason, 'stand-task-project-limit');
+  assert.deepEqual(fs.readdirSync(sets).sort(), before);
+  assert.equal(fs.existsSync(f.resets), false);
+  assert.equal(fs.existsSync(f.calls), false);
+});
+
+function reviewAgent(f, t, { launch, ...options }) {
+  return f.agent({ ...options, async launch(plan) {
+    try {
+      return await launch(plan);
+    } catch (error) {
+      t.diagnostic(error.stack);
+      throw error;
+    }
+  } });
+}

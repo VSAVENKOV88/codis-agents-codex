@@ -103,7 +103,7 @@ function project(t, options) {
     const ca = settings?.ca && fs.readFileSync(settings.ca, 'utf8');
     const fake = settings?.fakes?.example;
     const body = fake && fs.readFileSync(path.join(fake.dir, 'fake.js'), 'utf8');
-    fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ wt, holder, task, settings, ca, body }) + '\\n');
+    fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ wt, holder, task, settings, ca, body, dockerHost: process.env.DOCKER_HOST }) + '\\n');
     if (task) fs.writeFileSync(${JSON.stringify(mount)}, task);
     const overlay = ${JSON.stringify(f.file('active-overlay'))};
     if (task && !Object.keys(settings).length) fs.unlinkSync(overlay);
