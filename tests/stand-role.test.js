@@ -69,6 +69,145 @@ test('R1/R5/R8/R9/R13 a fresh full tester gets the installed client and the next
     assert.ok(!record.includes(secret));
 });
 
+function privateCalls(f) {
+  return fs.readdirSync(f.file('state')).filter(name => name.startsWith('stand-'))
+    .map(name => f.file('state/' + name));
+}
+
+function requests(plan) {
+  return async (...args) => {
+    const reply = await run(process.execPath, [client, ...args], { env: plan.env })
+      .catch(error => { if (!error.stdout) throw error; return error; });
+    return JSON.parse(reply.stdout);
+  };
+}
+
+function markConfig(f, name) {
+  const marker = f.file(name);
+  f.config.stand.status = `printf 'status %s\\n' "$CODIS_AGENTS_CONFIG" >> '${marker}'`;
+  f.config.stand.reset = `printf 'reset %s\\n' "$CODIS_AGENTS_CONFIG" >> '${marker}'`;
+  f.config.stand.imageBase = `printf 'image %s\\n' "$CODIS_AGENTS_CONFIG" >> '${marker}'; printf '%s\\n' ${f.base}`;
+  f.save();
+  return marker;
+}
+
+test('R1.b selection and ticket operations consume the same private configuration', { timeout: 24000 }, async t => {
+  const f = fixture(t);
+  const a = markConfig(f, 'config-A');
+  const receipt = f.file('receipt.json');
+  const hook = f.file('deploy-hook.js');
+  fs.writeFileSync(hook, `
+    const [receipt, wt, holder] = process.argv.slice(2);
+    require('node:fs').writeFileSync(receipt, JSON.stringify({ status: 'ok', commit: '${f.head}', wt, holder }));
+  `);
+  f.stub('sysctl', "echo 'total = 30000,00M  used = 1000,00M  free = 20000,00M (encrypted)'");
+  f.stub('memory_pressure', "echo 'System-wide memory free percentage: 20%'");
+  f.stub('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapouts: 0.\\n'");
+  f.stub('df', "printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/dev/test 100000 99679 321 100%% /\\n'");
+  let b, snapshot, failure;
+  const agent = f.agent({
+    stand: { ...f.agentConfig().stand, deployAdapter: {
+      project: f.config.stand.project, command: [process.execPath, hook, receipt],
+      receipt, address: 'http://127.0.0.1:8080/',
+    } },
+    standTransition(at) { if (at === 'before-open') b = markConfig(f, 'config-B'); },
+    async launch(plan) {
+      snapshot = path.join(path.dirname(plan.env.CODIS_STAND_BOX), 'project.json');
+      const request = requests(plan);
+      try {
+        assert.equal((await request('status', 'status')).rc, 0);
+        const { generation } = await request('take', 'take');
+        assert.match(generation || '', /^[a-f0-9]{32}$/);
+        assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+        try {
+          assert.equal((await request('reset', 'reset', generation)).rc, 0);
+          const deploy = await request('deploy', 'deploy', generation);
+          assert.equal(deploy.commit, f.head, JSON.stringify(deploy));
+        } finally {
+          assert.equal((await request('release', 'release', generation)).cleanup, 0);
+        }
+      } catch (error) { failure = error; }
+      return { output: '{"ok":true}' };
+    },
+  });
+  assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true });
+  assert.equal(fs.existsSync(b), false, 'operations reached the replacement config');
+  if (failure) throw failure;
+  const lines = fs.readFileSync(a, 'utf8').trim().split('\n');
+  assert.ok(lines.every(line => line.endsWith(' ' + snapshot)), lines.join('\n'));
+  assert.ok(lines.filter(line => line.startsWith('image ')).length >= 4, 'missing repeated admission');
+  assert.ok(lines.filter(line => line.startsWith('reset ')).length >= 3, 'missing ticket reset or release');
+  assert.deepEqual(privateCalls(f), []);
+});
+
+test('R8.b a new call snapshots B while the live first call keeps A', { timeout: 12000 }, async t => {
+  const f = fixture(t);
+  const a = markConfig(f, 'config-A');
+  let b;
+  let firstBox, secondBox, second;
+  const ready = Promise.withResolvers();
+  const exit = Promise.withResolvers();
+  t.after(() => exit.resolve());
+  const first = f.agent({
+    standTransition(at) { if (at === 'before-open') b = markConfig(f, 'config-B'); },
+    async launch(plan) {
+      firstBox = plan.env.CODIS_STAND_BOX;
+      second = f.agent({ async launch(next) {
+        secondBox = next.env.CODIS_STAND_BOX;
+        await requests(next)('status', 'second');
+        ready.resolve();
+        await exit.promise;
+        return { output: '{"ok":true}' };
+      } })('Test B.', options('test:example#2'));
+      await Promise.race([ready.promise, second]);
+      await requests(plan)('status', 'first');
+      return { output: '{"ok":true}' };
+    },
+  });
+  try {
+    assert.deepEqual(await first('Test A.', options('test:example#1')), { ok: true });
+    assert.ok(firstBox && secondBox && firstBox !== secondBox);
+    assert.deepEqual(privateCalls(f), [path.dirname(secondBox)]);
+    assert.ok(fs.readFileSync(a, 'utf8').includes('status ' + path.join(path.dirname(firstBox), 'project.json')));
+    assert.ok(!fs.readFileSync(b, 'utf8').includes(path.dirname(firstBox)));
+    assert.ok(fs.readFileSync(b, 'utf8').includes(path.dirname(secondBox)));
+  } finally { exit.resolve(); await second; }
+  assert.deepEqual(privateCalls(f), []);
+});
+
+test('R3.c removes the private snapshot after refusal or transport failure and reports a removal failure', async t => {
+  const f = fixture(t);
+  const copy = fs.copyFileSync;
+  const rm = fs.rmSync;
+  const copies = [];
+  let launches = 0;
+  let failRemoval = false;
+  const agent = f.agent({ launch: () => { launches++; } });
+  try {
+    fs.copyFileSync = (src, dest, mode) => {
+      copy(src, dest, mode);
+      if (dest.startsWith(f.file('state/stand-'))) copies.push(dest);
+    };
+    fs.rmSync = (dir, opts) => {
+      if (failRemoval && dir.startsWith(f.file('state/stand-'))) throw new Error('fixture removal failed');
+      return rm(dir, opts);
+    };
+    for (const [index, reason] of ['status exit 9', 'selection-transport', 'status exit 9'].entries()) {
+      f.config.stand.status = 'exit 9';
+      f.save();
+      if (index === 1) fs.writeFileSync(f.file('project.json'), '{');
+      failRemoval = index === 2;
+      assert.equal(await agent('Test.', options('test:example#' + index)), null);
+      const record = f.records.at(-1);
+      assert.equal(record.stand.selection.reason, reason);
+      assert.equal(copies.length, index + 1, 'selection did not own a snapshot');
+      assert.deepEqual(record.stand.cleanup, { confirmed: !failRemoval, reason: failRemoval ? 'channel-removal-failed' : null });
+      assert.equal(fs.existsSync(copies.at(-1)), failRemoval);
+    }
+  } finally { fs.copyFileSync = copy; fs.rmSync = rm; }
+  assert.equal(launches, 0);
+});
+
 test('R3/G1 a divergent base with identical image files is refused before a probe or channel opening', async t => {
   const f = fixture(t);
   f.git('switch', '-qc', 'divergent', f.base);
@@ -489,8 +628,11 @@ async function throughConductor(f, launch, extra = {}) {
   const parsed = CR.parseTasks(JSON.stringify([task]));
   assert.ifError(parsed.error);
   const journal = [], checks = [];
+  const writer = require('../scripts/chain-journal').openJournal(f.file('runs'), 'fixture', 'example');
+  const neighbor = extra.beforeFinish && require('../scripts/chain-journal').openJournal(f.file('runs'), 'fixture', 'neighbor');
   const steps = CR.makeSteps({ runId: 'fixture', table: CR.taskTable({ tasks: parsed.tasks }),
-    journals: { example: { append: row => journal.push(row) } }, note: () => {} });
+    journals: { example: { state: writer.state, append(row) { writer.append(row); journal.push(row); } },
+      ...(neighbor ? { neighbor } : {}) }, note: () => {} });
   const saved = Object.fromEntries(Object.keys(f.env).map(key => [key, process.env[key]]));
   Object.assign(process.env, f.env);
   let result;
@@ -526,6 +668,7 @@ async function throughConductor(f, launch, extra = {}) {
       }
       if (step.kind === 'hostcheck') return { value: await CR.execStep(step) };
       assert.equal(step.kind, 'left');
+      extra.beforeFinish?.(steps, writer.state, neighbor);
       return { value: { ok: true, found: [], removed: [], remaining: [] } };
     },
   }); } finally {
@@ -672,7 +815,11 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
     assert.equal(first.at, boundary, JSON.stringify(first.record));
     assert.equal(first.selection.headSha, f.head);
     const roots = () => fs.readdirSync(f.file('state')).filter(name => name.startsWith('stand-'));
-    assert.equal(roots().length, boundary === 'before-open' ? 0 : 1);
+    assert.equal(roots().length, 1);
+    const root = f.file('state/' + roots()[0]);
+    assert.deepEqual(fs.readFileSync(path.join(root, 'project.json')), fs.readFileSync(f.file('project.json')));
+    for (const name of ['requests', 'answers'])
+      assert.equal(fs.existsSync(path.join(root, name)), boundary === 'before-go');
     assert.equal(fs.existsSync(witness), false);
     const lateOpen = new Promise(resolve => {
       child.on('message', msg => { if (msg.opened) resolve('channel opened after accepting stop'); });
@@ -692,57 +839,106 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
   }
 });
 
-test('Closure G1 the signalled conductor checks a started tester before finalizing', { timeout: 14000 }, async t => {
-  const name = 'Closure G1 the signalled conductor';
-  const witness = process.env.STAND_ROLE_STOP_CHILD;
-  if (!witness) {
-    const parent = fixture(t);
-    const pidFile = parent.file('tester-started');
-    const { NODE_TEST_CONTEXT, ...env } = process.env;
-    const child = spawn(process.execPath, ['--test', '--test-name-pattern', name, __filename], {
-      env: { ...env, STAND_ROLE_STOP_CHILD: pidFile }, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
-    let log = '';
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk; });
-    const close = once(child, 'close');
-    const pid = await until(() => {
-      assert.equal(child.exitCode, null, log);
-      return fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf8'));
-    });
-    process.kill(pid, 'SIGTERM');
-    const [rc, sig] = await close;
-    assert.deepEqual([rc, sig], [0, null], log);
-    assert.match(log, /stop-checked/);
-    return;
-  }
-  const f = fixture(t, { conductor: true });
-  const CR = require('../scripts/chain-run');
-  process.once('SIGTERM', () => CR.beginStop('SIGTERM'));
-  const rm = fs.rmSync;
-  fs.rmSync = (dir, opts) => {
-    if (dir.startsWith(f.file('runs/stand-'))) throw Error('fixture cleanup failure');
-    return rm(dir, opts);
-  };
-  f.stub('tester', `
-    cat >/dev/null
-    printf '%s\\n' '// tester changed product' >> app.js
-    printf '%s\\n' "$PPID" > '${witness}'
-    exec /bin/sleep 20
-  `);
-  const { spawnRole } = require('../scripts/role-exec');
-  let output;
-  try {
-    output = await throughConductor(f, null, {
-      launchTester: plan => spawnRole({ ...plan, bin: f.file('bin/tester') }, { ceilingMs: 12000, graceMs: 100 }),
-    });
-  } finally { fs.rmSync = rm; }
-  assertUnconfirmedPostCheck(f, output, { outcome: 'signalled', verdict: null });
-  assert.equal(output.row.signal, 'SIGTERM');
-  assert.equal(output.journal.find(r => r.type === 'result' && r.stand).stand.signal, 'SIGTERM');
-  process.exitCode = 0;
-  t.diagnostic('stop-checked');
-});
+const stopCases = [
+  'R6.b clean stop preserves the conductor stop fields',
+  'R7.b failed cleanup and forbidden edits preserve the conductor stop fields',
+  'R6.c finished status preserves pending stop fields for this task',
+];
+for (const [mode, name] of stopCases.entries()) {
+  test(name, { timeout: 14000 }, async t => {
+    const witness = process.env.STAND_ROLE_STOP_CHILD;
+    if (!witness) {
+      const parent = fixture(t);
+      const pidFile = parent.file('tester-started');
+      const { NODE_TEST_CONTEXT, ...env } = process.env;
+      const child = spawn(process.execPath, ['--test', '--test-name-pattern', name, __filename], {
+        env: { ...env, STAND_ROLE_STOP_CHILD: pidFile }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+      let log = '';
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk; });
+      const close = once(child, 'close');
+      const pid = await until(() => {
+        assert.equal(child.exitCode, null, log);
+        return fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf8'));
+      });
+      process.kill(pid, 'SIGTERM');
+      const [rc, sig] = await close;
+      assert.deepEqual([rc, sig], [0, null], log);
+      assert.match(log, /stop-checked/);
+      return;
+    }
+    const f = fixture(t, { conductor: true });
+    const CR = require('../scripts/chain-run');
+    const signal = once(process, 'SIGTERM');
+    process.once('SIGTERM', () => CR.beginStop('SIGTERM'));
+    const rm = fs.rmSync;
+    if (mode === 1) fs.rmSync = (dir, opts) => {
+      if (dir.startsWith(f.file('runs/stand-'))) throw Error('fixture cleanup failure');
+      return rm(dir, opts);
+    };
+    f.stub('tester', `
+      cat >/dev/null
+      ${mode === 1 ? "echo '// tester changed product' >> app.js" : ''}
+      printf '%s\\n' "$PPID" > '${witness}'
+      exec /bin/sleep 20
+    `);
+    const { spawnRole } = require('../scripts/role-exec');
+    const privateMarker = 'fixture-private-stop-marker';
+    let output, pending, open;
+    try {
+      output = await throughConductor(f, null, {
+        launchTester: mode === 2 ? async plan => {
+          fs.writeFileSync(witness, String(process.pid));
+          await signal;
+          return { output: JSON.stringify({ verdict: 'environment', head: f.head,
+            environment: privateMarker + plan.env.CODIS_STAND_BOX, summary: privateMarker }) };
+        } : plan => spawnRole({ ...plan, bin: f.file('bin/tester') }, { ceilingMs: 12000, graceMs: 100 }),
+        beforeFinish: mode === 2 ? (steps, state, neighbor) => {
+          // A wait and its pending verdict are supplied at the journal boundary before end clears them.
+          const label = 'train:example#fixture';
+          const stepId = steps.begin('example', { label, kind: 'exec', effect: 'reuse' });
+          steps.end('example', stepId, { outcome: 'ok', value: { verdict: 'safe-pending' } });
+          const waitLabel = 'train:example#open';
+          const waitId = 'fixture-wait';
+          open = [{ stepId: steps.begin('example', { label: waitLabel, kind: 'exec', effect: 'wait', waitId }),
+            label: waitLabel, waitId }];
+          steps.abandon('example', open[0]);
+          steps.abandon('neighbor', { stepId: 'neighbor:1', label: 'train:neighbor#open', waitId: 'other' });
+          steps.finish('neighbor', { status: 'done' });
+          assert.equal(neighbor.state.ended.status, 'done');
+          assert.equal(state.unaccounted[0].stepId, stepId);
+          pending = [{ stepId, label, outcome: 'ok', value: '{"verdict":"safe-pending"}' }];
+          f.commit('next.js', '// advances the actual HEAD after the post-check fixture');
+        } : undefined,
+      });
+    } finally { fs.rmSync = rm; }
+    const { row, journal, checks, status } = output;
+    if (mode === 1) assertUnconfirmedPostCheck(f, output, { outcome: 'signalled', verdict: null });
+    else assert.equal(row.why, 'signalled: SIGTERM');
+    const end = journal.find(r => r.type === 'end');
+    assert.ok(journal.indexOf(end) > journal.findIndex(r => r.type === 'intent' && r.stepKind === 'post'));
+    const post = checks.filter(step => step.kind === 'post' && step.afterStandTester);
+    assert.ok(post.length);
+    assert.ok(post.every(step => step.argv[step.argv.indexOf('--since') + 1] === f.head));
+    assert.equal(row.signal, 'SIGTERM');
+    assert.equal(journal.find(r => r.type === 'result' && r.stand).stand.signal, 'SIGTERM');
+    for (const result of [row, status.results[0]]) {
+      assert.equal(result.head, end.head);
+      assert.equal(result.head, f.head);
+      assert.deepEqual(result.counts, end.counts);
+      assert.deepEqual(result.open, open || []);
+      assert.deepEqual(result.untaken, pending || []);
+    }
+    if (mode === 2) {
+      assert.notEqual(f.git('rev-parse', 'HEAD'), row.head);
+      assert.ok(!JSON.stringify(status).includes(privateMarker));
+      assert.ok(!JSON.stringify(status).includes(f.file('runs/stand-')));
+    }
+    process.exitCode = 0;
+    t.diagnostic('stop-checked');
+  });
+}
 
 test('Closure G2 a private host case triggers a same-HEAD tester with a fresh channel', async t => {
   const f = fixture(t, { conductor: true });
