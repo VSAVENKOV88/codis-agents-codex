@@ -23,14 +23,15 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(site, '.stand-role-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const file = name => path.join(root, name);
-  for (const dir of ['worktree', 'task', 'state', 'home', 'tmp', 'codex']) fs.mkdirSync(file(dir));
+  for (const dir of ['worktree', 'task', 'state', 'home', 'tmp', 'codex', 'bin']) fs.mkdirSync(file(dir));
   const env = {
-    PATH: [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter),
+    PATH: [file('bin'), path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter),
     HOME: file('home'), TMPDIR: file('tmp'), CODIS_AGENTS_MACHINE: file('machine.json'),
     CODIS_STAND_CALL: 'stale-call', CODIS_STAND_BOX: '/stale-box', CODIS_STAND_ANSWERS: '/stale-answers',
     STAND_TASK: '/unused-overlay', SECRET_CANARY: 'project-secret-canary',
   };
   fs.writeFileSync(env.CODIS_AGENTS_MACHINE, JSON.stringify({ configVersion: 1, slots: { lockDir: file('locks') } }));
+  const stub = (name, body) => fs.writeFileSync(file('bin/' + name), '#!/bin/sh\n' + body + '\n', { mode: 0o700 });
   const git = (...args) => execFileSync('/usr/bin/git', ['-C', file('worktree'), '-c', 'user.name=Test',
     '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8', env }).trim();
   const commit = (name, value) => {
@@ -48,25 +49,30 @@ function fixture(t) {
       project: 'role-fixture', ports: [], imageFiles: ['Dockerfile'],
       imageBase: `printf '%s\\n' ${base}`,
       status: `test -z "$SECRET_CANARY" && printf '%s\\n' project-output-canary`,
-      up: 'false', down: 'false', reset: 'true', deploy: 'false',
+      up: 'false', down: 'false', reset: 'true', deploy: 'false {wt}',
     },
   };
-  const save = () => fs.writeFileSync(file('project.json'), JSON.stringify(config));
+  const save = () => {
+    const filePath = file('project.json');
+    const resolved = require('../../scripts/config').resolve(config, { file: filePath, env });
+    assert.deepEqual(resolved.errors, []);
+    fs.writeFileSync(filePath, JSON.stringify(config));
+  };
   save();
   const task = { key: 'example', dir: file('task'), wt: file('worktree'), branch: 'task',
     standAcceptance: { mode: 'shared' }, standBaseSha: base, stack: 'local' };
   const records = [];
-  function agent({ task: card = task, launch, ...overrides } = {}) {
-    return createAgent({
+  function agentConfig({ task: card = task, launch, ...overrides } = {}) {
+    return {
       host: 'codex', pluginRoot: plugin, callsDir: file('state'), log: () => {}, env,
       tasks: taskTable({ config, tasks: [card] }), codex: { home: file('codex'), catalog },
       commit: { stateDir: file('state'), git: '/usr/bin/git' },
       stand: { configPath: file('project.json'), channelRoot: file('state'), runId: 'fixture' },
       onRecord: record => records.push(record),
       launch: launch || (() => ({ output: '{"ok":true}' })), ...overrides,
-    });
+    };
   }
-  return { file, env, base, head, config, save, task, records, agent, commit, git };
+  return { file, env, base, head, config, save, task, records, stub, agentConfig, agent: overrides => createAgent(agentConfig(overrides)), commit, git };
 }
 
 module.exports = { fixture, options, client, run };

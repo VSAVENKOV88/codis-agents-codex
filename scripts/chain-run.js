@@ -291,6 +291,9 @@ function taskTable(args) {
   for (const t of args.tasks || []) {
     out[t.key] = { dir: t.dir || `${c.sharedDir}/${t.key}`, wt: typeof t.wt === 'string' ? abs(t.wt) : t.wt };
     if (typeof t.branch === 'string') out[t.key].branch = t.branch;
+    if (t.standAcceptance !== undefined) Object.assign(out[t.key], {
+      standAcceptance: t.standAcceptance, standBaseSha: t.standBaseSha, stack: t.stack, light: t.mode === 'light',
+    });
   }
   return out;
 }
@@ -316,6 +319,11 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
+    if (t.standAcceptance !== undefined && (!isPlain(t.standAcceptance) ||
+        Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared'))
+      return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}. Stand task overlays are unsupported` };
+    if (t.standBaseSha !== undefined && (typeof t.standBaseSha !== 'string' || !/^[a-f0-9]{40}$/i.test(t.standBaseSha)))
+      return { error: `task ${t.key}: standBaseSha must be a full commit SHA` };
     for (const [k, x] of Object.entries(t)) {
       const fine = typeof x === 'string' || typeof x === 'boolean' || (Array.isArray(x) && x.every((y) => typeof y === 'string'))
         || (isPlain(x) && Object.values(x).every((y) => ['string', 'number', 'boolean'].includes(typeof y)));
@@ -420,6 +428,7 @@ function adapterCfg(host, args, ad, callsDir, log, runId) {
     const config = args.config || {};
     cfg.commit = { stateDir: commitStateDir(config) };
     if (runId !== undefined) cfg.commit.runId = runId;
+    cfg.stand = { configPath: config.configPath, channelRoot: path.join(config.sharedDir, 'runs'), runId };
     if (config.commitAuthor) cfg.commit.author = { name: config.commitAuthor.name, email: config.commitAuthor.email };
     // the heavy channel of prog and test (scripts/heavy-service.js): the class of a kind from slots.kinds of the config,
     // and the config's own path (configPath of config.js json), whose slot directory the holder queues in; a config
@@ -694,6 +703,10 @@ function hookGate(o) {
 const CAUSE_KNOWN = new Set(['rate-limited', 'auth', 'schema-refused', 'refused', 'ceiling', 'signalled', 'hook-untrusted', 'home-version', 'not-registered']);
 function adapterEntry(rec, host) {
   const e = { label: rec.label, outcome: rec.outcome, cause: CAUSE_KNOWN.has(rec.outcome) ? rec.outcome : 'unknown', error: rec.error, callDir: rec.callDir, rc: rec.rc, signal: rec.signal };
+  if (rec.stand) {
+    e.stand = rec.stand;
+    if (rec.outcome === 'environment') e.cause = 'environment';
+  }
   if (host === 'codex' && require('./codex-recovery').cyberRefusal(rec)) e.cause = 'cybersecurity-risk';
   if (e.cause === 'unknown' && rec.callDir) e.stderr = path.join(rec.callDir, 'stderr.log');
   return e;
@@ -946,9 +959,7 @@ async function runScript(o) {
     const cfg = adapterCfg(o.host, args, o.adapter || {}, o.callsDir || path.join(sharedDir, 'calls'), note, o.runId);
     if (o.launch) cfg.launch = o.launch;
     const steps = o.steps || null;
-    const recs = {};
     cfg.onRecord = (rec) => {
-      if (rec.stepId) recs[rec.stepId] = rec;
       if (rec.outcome !== 'ok' && rec.task) (failed[rec.task] = failed[rec.task] || []).push(adapterEntry(rec, o.host));
     };
     if (steps) cfg.onLaunch = (i) => steps.launch(i.key, i.stepId, { gated: !i.substitute, pid: i.pid, pgid: i.pgid, lstart: i.lstart, callDir: i.callDir, substitute: i.substitute });
@@ -998,12 +1009,12 @@ async function runScript(o) {
       try {
         note(`agent ${label} started`);
         const t0 = Date.now();
-        const v = await run(prompt, key ? Object.assign({}, opts, { stepId }) : opts);
+        let r = {};
+        const v = await run(prompt, { ...opts, stepId, onSettled: rec => { r = rec; } });
         const seconds = (Date.now() - t0) / 1000;
         note(`agent ${label} ${v === null ? 'null' : 'ok'} ${seconds.toFixed(1)} s`);
         if (key) {
-          const r = recs[stepId] || {};
-          steps.end(key, stepId, { outcome: r.outcome || null, value: v, rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds });
+          steps.end(key, stepId, { outcome: r.outcome || null, value: v, rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds, ...(r.stand ? { stand: r.stand } : {}) });
           leave();
           if (r.outcome === 'not-registered') throw new Error(`journal/run-state not written: ${r.error}`);
         }
@@ -1011,7 +1022,7 @@ async function runScript(o) {
         // not null, so no path of role-chain.js turns the interrupt into a product outcome ("... returned no result")
         // before its next gate. The step is already closed in the journal with its outcome.
         if (v === null && STOP.sig) { const sig = STOP.sig; await othersSettled(key); throw new StopError(sig); }
-        return v;
+        return r.stand && r.outcome === 'environment' ? { standEnvironment: r.error } : v;
       } finally { leave(); }
     };
     const src = fs.readFileSync(path.join(o.pluginRoot || ROOT, 'workflows', 'role-chain.js'), 'utf8').replace(/^export const meta/m, 'const meta');

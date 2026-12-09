@@ -66,7 +66,8 @@ function fixture(t) {
     TG.run = original;
     try {
       assert.equal(fs.existsSync(writes), false, 'no lifecycle commands invoked');
-      assert.ok(observed.every(args => ['rev-parse', 'cat-file', 'diff'].includes(args[2])),
+      assert.ok(observed.every(args => ['rev-parse', 'cat-file', 'diff'].includes(args[2]) ||
+        (args[2] === 'merge-base' && args[3] === '--is-ancestor')),
         'only read-only Git commands invoked');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

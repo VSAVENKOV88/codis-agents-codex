@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const { Socket } = require('node:net');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openCall } = require('./stand-ticket');
@@ -123,6 +124,92 @@ function refused(reason) {
 const sha = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
 const absolute = value => typeof value === 'string' && path.isAbsolute(value);
 
+const decisionReasons = {
+  skip: /^(docker-not-needed)$/,
+  'shared-stand': /^(image-fresh)$/,
+  'own-stack-required': /^(no-shared-stand|task-image-changed)$/,
+  unavailable: /^(invalid-launch-config|invalid-worktree|invalid-task-base|invalid-task-head|head-read-failed|head-changed|base-not-ancestor|ancestry-check-failed|stack-not-declared|task-diff-failed|image-stale|imageBase not configured|no image files configured|status exit (unavailable|[0-9]{1,3})|imageBase exit (unavailable|[0-9]{1,3})|imageBase must return one full commit SHA|imageBase commit unavailable|cannot compare image trees)$/,
+};
+
+function channelContext(options) {
+  const { runId, taskId, callId, writableRoots } = options;
+  if (![runId, taskId, callId].every(isId) ||
+      ![options.worktree, options.configPath, options.channelRoot].every(absolute) ||
+      !Array.isArray(writableRoots) || !writableRoots.every(absolute)) return { reason: 'invalid-context' };
+  const worktree = fs.realpathSync.native(options.worktree);
+  const configPath = fs.realpathSync.native(options.configPath);
+  const channelRoot = fs.realpathSync.native(options.channelRoot);
+  const callRoot = path.join(channelRoot, 'stand-' + runId + '.' + taskId + '.' + callId);
+  const roots = [worktree, ...writableRoots.map(realish)];
+  const trustedPath = file => absolute(file) && !roots.some(root => overlap(realish(file), root));
+  if (![configPath, callRoot].every(trustedPath)) return { reason: 'role-writable-path' };
+  const source = fs.statSync(configPath);
+  if (!fs.statSync(worktree).isDirectory() || !source.isFile() || source.nlink !== 1)
+    return { reason: 'invalid-launch-path' };
+
+  const env = Object.fromEntries(Object.entries(options.env || {}).filter(([key, value]) =>
+    typeof value === 'string' && /^(PATH|HOME|TMPDIR|LANG|LC_[A-Z_]+|XDG_CONFIG_HOME|CODIS_AGENTS_MACHINE)$/.test(key)));
+  // Probes and ticket operations use trusted executables and machine settings.
+  const envPaths = [env.HOME, env.XDG_CONFIG_HOME, env.CODIS_AGENTS_MACHINE].filter(value => value !== undefined);
+  if (env.PATH !== undefined) envPaths.push(...env.PATH.split(path.delimiter));
+  if (!envPaths.every(file => absolute(file) && !roots.some(root => within(realish(file), root))))
+    return { reason: 'invalid-launch-environment' };
+  return { worktree, configPath, callRoot, env, trustedPath };
+}
+
+function readSelection(child, { baseSha, headSha }) {
+  // At most one decision with three full SHA fields and a reason from the fixed vocabulary.
+  const stream = child.stdio[3];
+  let bytes = 0;
+  let eof = false;
+  const chunks = [];
+  stream.on('data', chunk => {
+    bytes += chunk.length;
+    if (bytes <= 384) chunks.push(chunk);
+  });
+  stream.once('end', () => { eof = true; });
+  return new Promise(resolve => child.once('close', rc => {
+    let result = null;
+    if (rc === 0 && eof && bytes <= 384) {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const value = JSON.parse(raw);
+        if (JSON.stringify(value) + '\n' !== raw) return resolve(null);
+        const reason = Object.hasOwn(decisionReasons, value.decision) && decisionReasons[value.decision];
+        if (raw.endsWith('\n') && Object.keys(value).length === 5 &&
+            typeof value.reason === 'string' && reason && reason.test(value.reason) &&
+            (value.baseSha === null || (sha(value.baseSha) && value.baseSha === baseSha?.toLowerCase())) &&
+            (value.headSha === null || (sha(value.headSha) && (headSha === undefined || value.headSha === headSha?.toLowerCase()))) &&
+            (value.imageBase === null || sha(value.imageBase)) &&
+            (value.decision !== 'shared-stand' || (value.baseSha && value.headSha && value.imageBase)))
+          result = value;
+      } catch { /* The private transport failed. */ }
+    }
+    resolve(result);
+  }));
+}
+
+async function selectForRole(options, launches) {
+  const unavailable = reason => ({ decision: 'unavailable', reason, baseSha: null, headSha: null, imageBase: null });
+  if (!sha(options.baseSha)) return unavailable('invalid-task-base');
+  try {
+    const { reason, worktree, configPath, env } = channelContext(options);
+    if (reason) return unavailable(reason);
+    const input = {
+      needsDocker: true, stackDeclared: options.stackDeclared, baseSha: options.baseSha, headSha: options.headSha,
+      worktree, env,
+    };
+    const child = launches.spawn(process.execPath, [__filename, '--select', configPath], {
+      env, cwd: worktree, stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
+    }, 'selection');
+    const result = readSelection(child, input);
+    child.stdin.end(JSON.stringify(input));
+    return await result || unavailable('selection-transport');
+  } catch {
+    return unavailable('selection-transport');
+  }
+}
+
 // All options are from the trusted caller. The role may write box contents only.
 function openStandService(options, { openCall: makeCall = openCall, admission, launches = createLaunches() } = {}) {
   const { engine, role, runId, taskId, callId, selection, baseSha, headSha, writableRoots } = options;
@@ -142,34 +229,27 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
   let answers;
   let adapter;
   let check;
+  let ownedRoot;
+  function dispose() {
+    if (!ownedRoot) return true;
+    try {
+      fs.rmSync(ownedRoot, { recursive: true, force: true });
+      ownedRoot = undefined;
+      return true;
+    } catch { return false; }
+  }
+  const failOpen = reason => ownedRoot ? { ...refused(reason), dispose } : refused(reason);
   try {
-    const worktree = fs.realpathSync.native(options.worktree);
-    const configPath = fs.realpathSync.native(options.configPath);
-    const channelRoot = fs.realpathSync.native(options.channelRoot);
-    const callRoot = path.join(channelRoot, 'stand-' + runId + '.' + taskId + '.' + callId);
-    const roots = [worktree, ...writableRoots.map(realish)];
-    const trustedPath = file => absolute(file) && !roots.some(root => overlap(realish(file), root));
-    if (![configPath, callRoot].every(trustedPath)) return refused('role-writable-path');
-    const source = fs.statSync(configPath);
-    if (!fs.statSync(worktree).isDirectory() || !source.isFile() || source.nlink !== 1) {
-      return refused('invalid-launch-path');
-    }
-
-    const env = Object.fromEntries(Object.entries(options.env || {}).filter(([key, value]) =>
-      typeof value === 'string' && /^(PATH|HOME|TMPDIR|LANG|LC_[A-Z_]+|XDG_CONFIG_HOME|CODIS_AGENTS_MACHINE)$/.test(key)));
-    // Executables and shell/Git configuration cannot come from a role's writable paths.
-    const envPaths = [env.HOME, env.XDG_CONFIG_HOME, env.CODIS_AGENTS_MACHINE].filter(value => value !== undefined);
-    if (env.PATH !== undefined) envPaths.push(...env.PATH.split(path.delimiter));
-    if (!envPaths.every(file => absolute(file) && !roots.some(root => within(realish(file), root)))) {
-      return refused('invalid-launch-environment');
-    }
-
+    const context = channelContext(options);
+    if (context.reason) return refused(context.reason);
+    const { worktree, configPath, callRoot, env, trustedPath } = context;
     fs.mkdirSync(callRoot, { mode: 0o700 });
+    ownedRoot = callRoot;
     const snapshot = path.join(callRoot, 'project.json');
     fs.copyFileSync(configPath, snapshot, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(snapshot, 0o400);
     const launchConfig = config.resolve(JSON.parse(fs.readFileSync(snapshot, 'utf8')), { file: snapshot, env });
-    if (!admission && (!launchConfig.config?.stand || launchConfig.errors.length)) return refused('invalid-launch-config');
+    if (!admission && (!launchConfig.config?.stand || launchConfig.errors.length)) return failOpen('invalid-launch-config');
     if (launchConfig.config) launchConfig.config.configPath = snapshot;
 
     box = path.join(callRoot, 'requests');
@@ -187,7 +267,7 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
     });
     check = admission || (() => checkAdmission(launches, admissionContext));
   } catch {
-    return refused('channel-unavailable');
+    return failOpen('channel-unavailable');
   }
 
   let closed = false;
@@ -286,7 +366,7 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
   }
 
   return {
-    rc: 0, callId, box, answers, scan,
+    rc: 0, callId, box, answers, scan, dispose,
     close({ stop = false } = {}) {
       closeInput();
       if (stop) {
@@ -311,13 +391,24 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
   };
 }
 
-if (require.main === module && process.argv[2] === '--admission') {
+if (require.main === module && ['--admission', '--select'].includes(process.argv[2])) {
   try {
     const options = JSON.parse(fs.readFileSync(0, 'utf8'));
-    process.exitCode = selectStand(options).decision === 'shared-stand' ? 0 : 77;
+    if (process.argv[2] === '--admission') {
+      process.exitCode = selectStand(options).decision === 'shared-stand' ? 0 : 77;
+    } else {
+      // Opening the inherited pipe as a socket sets close-on-exec before project probes run.
+      const reply = new Socket({ fd: 3, readable: false, writable: true });
+      reply.on('error', () => { process.exitCode = 78; });
+      const file = process.argv[3];
+      const launchConfig = config.resolve(JSON.parse(fs.readFileSync(file, 'utf8')), { file, env: options.env });
+      if (launchConfig.config) launchConfig.config.configPath = file;
+      const { decision, reason, baseSha, headSha, imageBase } = selectStand({ ...options, launchConfig, captureHead: true });
+      reply.end(JSON.stringify({ decision, reason, baseSha, headSha, imageBase }) + '\n');
+    }
   } catch {
     process.exitCode = 78;
   }
 }
 
-module.exports = { openStandService, createLaunches };
+module.exports = { openStandService, createLaunches, selectForRole };
