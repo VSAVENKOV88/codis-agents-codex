@@ -526,13 +526,24 @@ test('R4/R6.a/G2 stop during Git, status and imageBase leaves an independent tes
   const exec = require.resolve('../scripts/role-exec');
   function adapter(f, stopAt) {
     const source = `
+      const service = require(${JSON.stringify(require.resolve('../scripts/stand-channel-service'))});
+      const activity = { snapshots: 0, selections: 0, openings: 0 };
+      for (const [method, counter] of [
+        ['prepareStandSnapshot', 'snapshots'], ['selectForRole', 'selections'], ['openStandService', 'openings'],
+      ]) {
+        const perform = service[method];
+        service[method] = (...args) => {
+          activity[counter]++;
+          return perform(...args);
+        };
+      }
       const {createAgent,stopAll}=require(${JSON.stringify(exec)});
       const {execFile}=require('node:child_process');
       process.once('message', cfg => {
         if (${JSON.stringify(stopAt || '')} === 'before-select') cfg.beforeLaunch = () => stopAll('SIGTERM');
         const opts = ${JSON.stringify(options('test:example#1'))};
         if (${JSON.stringify(stopAt || '')} === 'before-launch') opts.verifyHandoff = () => stopAll('SIGTERM');
-        cfg.onRecord = record => process.send({record}, () => process.disconnect());
+        cfg.onRecord = record => process.send({record, activity}, () => process.disconnect());
         cfg.launch = async plan => {
           process.send({channel: {
             callId: plan.env.CODIS_STAND_CALL, box: plan.env.CODIS_STAND_BOX, answers: plan.env.CODIS_STAND_ANSWERS
@@ -591,7 +602,12 @@ test('R4/R6.a/G2 stop during Git, status and imageBase leaves an independent tes
     const first = adapter(f, boundary);
     assert.equal((await first.close)[0], 143, boundary);
     assert.equal(first.messages.some(m => m.channel), false);
-    assert.equal(first.messages.find(m => m.record).record.outcome, 'signalled');
+    const { record, activity } = first.messages.find(m => m.record);
+    assert.equal(record.outcome, 'signalled');
+    if (boundary === 'before-select') {
+      assert.deepEqual(activity, { snapshots: 0, selections: 0, openings: 0 },
+        'stop before selection must not start snapshot preparation, selection, or opening');
+    }
     assert.equal(fs.readdirSync(f.file('state')).some(name => name.startsWith('stand-')), false);
   }
   second.child.send('finish');
