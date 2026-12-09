@@ -4,9 +4,20 @@ require('./lib');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { parseTasks, taskTable } = require('../scripts/chain-run');
 const { fixture, options, client, run } = require('./fixtures/stand-role');
+
+async function until(fn) {
+  for (let i = 0; i < 180; i++, await delay(20)) {
+    const value = fn();
+    if (value) return value;
+  }
+  assert.fail('fixture did not reach its barrier');
+}
 
 test('R3/R10 validates the shared stand card at the conductor input', () => {
   for (const standAcceptance of ['shared', { mode: 'other' }, { mode: 'shared', overlay: true }]) {
@@ -188,19 +199,141 @@ test('R3.b accepts one complete, successful selection record on the private stre
   assert.equal((await selectForRole(input, { spawn() { throw new Error('spawn'); } })).reason, 'selection-transport');
 });
 
-test('R4/R4.a/R6.a/G2 stop during Git, status and imageBase leaves an independent tester live', { timeout: 24000 }, async t => {
-  const { spawn } = require('node:child_process');
-  const { once } = require('node:events');
-  const { setTimeout: delay } = require('node:timers/promises');
+test('R4.a concurrent selectors completing in reverse order keep their own SHA and channel', { timeout: 12000 }, async t => {
+  const first = fixture(t);
+  const second = fixture(t);
+  const secondHead = second.commit('app.js', '// second selector\n');
+  assert.notEqual(first.head, secondHead);
+  const entered = first.file('status-entered');
+  const release = first.file('status-release');
+  first.config.stand.status = `
+    touch '${entered}'
+    for i in {1..300}; do
+      if [ -e '${release}' ]; then printf '%s\\n' first-probe-canary; exit 0; fi
+      sleep 0.02
+    done
+    exit 9
+  `;
+  first.save();
+  second.config.stand.status = 'echo second-probe-canary';
+  second.save();
+  const opened = [];
+  function invoke(f, head, name) {
+    const agent = f.agent({ launch: async ({ env }) => {
+      const { CODIS_STAND_CALL: id, CODIS_STAND_BOX: box } = env;
+      opened.push({ name, id, box });
+      const reply = JSON.parse((await run(process.execPath, [client, 'status', 'overlap'], { env })).stdout);
+      assert.equal(reply.callId, id);
+      return { output: '{"ok":true}' };
+    } });
+    return agent('Test.', { ...options('test:example#1'), standHead: head });
+  }
+  const pending = invoke(first, first.head, 'first');
+  try {
+    await until(() => fs.existsSync(entered));
+    assert.deepEqual(await invoke(second, secondHead, 'second'), { ok: true }, second.records[0]?.error);
+    assert.deepEqual(opened.map(call => call.name), ['second']);
+    assert.equal(first.records.length, 0);
+  } finally {
+    fs.writeFileSync(release, '');
+    await pending;
+  }
+  assert.deepEqual(await pending, { ok: true }, first.records[0]?.error);
+  assert.deepEqual(opened.map(call => call.name), ['second', 'first']);
+  assert.notEqual(opened[0].id, opened[1].id);
+  assert.notEqual(opened[0].box, opened[1].box);
+  for (const [f, head, call] of [[first, first.head, opened[1]], [second, secondHead, opened[0]]]) {
+    assert.equal(f.records.length, 1);
+    const { stand } = f.records[0];
+    assert.equal(stand.callId, call.id);
+    assert.deepEqual(stand.selection, {
+      decision: 'shared-stand', reason: 'image-fresh', baseSha: f.base, headSha: head, imageBase: f.base,
+    });
+    assert.equal(stand.cleanup.confirmed, true);
+    assert.equal(fs.existsSync(path.dirname(call.box)), false);
+    assert.doesNotMatch(JSON.stringify(f.records), /probe-canary/);
+  }
+});
+
+test('R12.b a valid selection published after stop cannot open the channel', { timeout: 12000 }, async t => {
+  const f = fixture(t);
+  const source = `
+    const { EventEmitter } = require('node:events');
+    const { PassThrough } = require('node:stream');
+    const service = require(${JSON.stringify(require.resolve('../scripts/stand-channel-service'))});
+    const { createLaunches, openStandService } = service;
+    let opens = 0;
+    let launches = 0;
+    let published = false;
+    service.openStandService = (...args) => { opens++; return openStandService(...args); };
+    service.createLaunches = () => {
+      const resources = createLaunches();
+      const spawn = resources.spawn;
+      resources.spawn = (...args) => {
+        const child = spawn(...args);
+        if (args[3] !== 'selection') return child;
+        // Hold the real selector's bytes and EOF at the adapter's transport boundary.
+        const transport = new EventEmitter();
+        const output = new PassThrough();
+        transport.stdio = [null, null, null, output];
+        transport.stdin = child.stdin;
+        const chunks = [];
+        child.stdio[3].on('data', chunk => chunks.push(chunk));
+        child.once('close', rc => {
+          const bytes = Buffer.concat(chunks);
+          // The adapter registered its stop handler before this listener.
+          process.once('SIGTERM', () => {
+            published = true;
+            output.once('end', () => transport.emit('close', rc));
+            output.end(bytes);
+          });
+          process.send({ rc, selection: bytes.toString('utf8') });
+        });
+        return transport;
+      };
+      return resources;
+    };
+    const { createAgent } = require(${JSON.stringify(require.resolve('../scripts/role-exec'))});
+    // Keep IPC live while the completed selector's result is parked.
+    process.on('message', cfg => {
+      cfg.onRecord = record => process.send({ record, opens, launches, published }, () => process.disconnect());
+      cfg.launch = () => { launches++; return { output: '{"ok":true}' }; };
+      createAgent(cfg)('Test.', ${JSON.stringify({ ...options('test:example#1'), standHead: f.head })});
+    });
+  `;
+  const child = spawn(process.execPath, ['-e', source], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const closed = once(child, 'close');
+  const next = () => Promise.race([
+    once(child, 'message').then(([message]) => message),
+    closed.then(([rc, sig]) => assert.fail(`adapter closed before sending the barrier or record (rc ${rc}, signal ${sig})`)),
+  ]);
+  const ready = next();
+  child.send(f.agentConfig());
+  const { rc, selection } = await ready;
+  assert.equal(rc, 0);
+  assert.deepEqual(JSON.parse(selection), {
+    decision: 'shared-stand', reason: 'image-fresh', baseSha: f.base, headSha: f.head, imageBase: f.base,
+  });
+  assert.equal(fs.existsSync(f.file('task/calls.jsonl')), false);
+  const finished = next();
+  assert.equal(child.kill('SIGTERM'), true);
+  const { record, opens, launches, published } = await finished;
+  assert.deepEqual(await closed, [143, null]);
+  assert.equal(published, true);
+  assert.equal(opens, 0);
+  assert.equal(launches, 0);
+  assert.equal(record.outcome, 'signalled');
+  assert.equal(record.stand.selection, undefined);
+  assert.deepEqual(record.stand.requested, { baseSha: f.base, headSha: f.head });
+  assert.deepEqual(record.stand.cleanup, { confirmed: true, reason: null });
+  assert.deepEqual(fs.readFileSync(f.file('task/calls.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)), [record]);
+  assert.deepEqual(fs.readdirSync(f.file('state')).filter(name => name.startsWith('stand-')), []);
+});
+
+test('R4/R6.a/G2 stop during Git, status and imageBase leaves an independent tester live', { timeout: 24000 }, async t => {
   const { readAnswer } = require('../scripts/stand-channel-req');
   const exec = require.resolve('../scripts/role-exec');
-  async function until(fn) {
-    for (let i = 0; i < 180; i++, await delay(20)) {
-      const value = fn();
-      if (value) return value;
-    }
-    assert.fail('fixture did not reach its barrier');
-  }
   function adapter(f, stopAt) {
     const source = `
       const {createAgent,stopAll}=require(${JSON.stringify(exec)});
