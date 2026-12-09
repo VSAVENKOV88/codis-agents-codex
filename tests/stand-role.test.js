@@ -12,6 +12,7 @@ test('R3/R10 validates the shared stand card at the conductor input', () => {
   for (const standAcceptance of ['shared', { mode: 'other' }, { mode: 'shared', overlay: true }]) {
     assert.match(parseTasks(JSON.stringify([{ key: 'a', standAcceptance }])).error || '', /standAcceptance/);
   }
+  assert.match(parseTasks('[{"key":"a","standAcceptance":{"mode":"shared"},"STAND_TASK":"/overlay"}]').error, /overlays/);
   const task = { key: 'a', standAcceptance: { mode: 'shared' }, standBaseSha: '1'.repeat(40) };
   assert.deepEqual(taskTable({ tasks: parseTasks(JSON.stringify([task])).tasks }).a.standAcceptance, task.standAcceptance);
   assert.equal(taskTable({ tasks: [task] }).a.standBaseSha, task.standBaseSha);
@@ -200,11 +201,14 @@ test('R4/R4.a/R6.a/G2 stop during Git, status and imageBase leaves an independen
     }
     assert.fail('fixture did not reach its barrier');
   }
-  function adapter(f) {
+  function adapter(f, stopAt) {
     const source = `
-      const {createAgent}=require(${JSON.stringify(exec)});
+      const {createAgent,stopAll}=require(${JSON.stringify(exec)});
       const {execFile}=require('node:child_process');
       process.once('message', cfg => {
+        if (${JSON.stringify(stopAt || '')} === 'before-select') cfg.beforeLaunch = () => stopAll('SIGTERM');
+        const opts = ${JSON.stringify(options('test:example#1'))};
+        if (${JSON.stringify(stopAt || '')} === 'before-launch') opts.verifyHandoff = () => stopAll('SIGTERM');
         cfg.onRecord = record => process.send({record}, () => process.disconnect());
         cfg.launch = async plan => {
           process.send({channel: {
@@ -217,7 +221,7 @@ test('R4/R4.a/R6.a/G2 stop during Git, status and imageBase leaves an independen
           process.send({reply});
           return {output:'{"ok":true}'};
         };
-        createAgent(cfg)('Test.', ${JSON.stringify(options('test:example#1'))});
+        createAgent(cfg)('Test.', opts);
       });
     `;
     const child = spawn(process.execPath, ['-e', source], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -258,6 +262,14 @@ test('R4/R4.a/R6.a/G2 stop during Git, status and imageBase leaves an independen
     } })).stdout);
     assert.equal(reply.callId, live.callId);
     assert.equal(readAnswer(live, { callId: record.stand.callId, requestId: phase, operation: 'status' }, reply.delivery), null);
+  }
+  for (const boundary of ['before-select', 'before-launch']) {
+    const f = fixture(t);
+    const first = adapter(f, boundary);
+    assert.equal((await first.close)[0], 143, boundary);
+    assert.equal(first.messages.some(m => m.channel), false);
+    assert.equal(first.messages.find(m => m.record).record.outcome, 'signalled');
+    assert.equal(fs.readdirSync(f.file('state')).some(name => name.startsWith('stand-')), false);
   }
   second.child.send('finish');
   assert.equal((await second.close)[0], 0);

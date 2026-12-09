@@ -769,6 +769,9 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           }
         } catch (e) { fin = { outcome: 'crashed', error: `the commit channel: ${e.message}` }; }
       }
+      if (!fin && stand?.rc === 0 && plan.startTip !== standSummary.selection.headSha) {
+        fin = { outcome: 'environment', error: 'shared stand: head-changed-before-launch' };
+      }
       if (!fin && plan.channel && hv) {
         // the heavy channel lives as long as the role's process; a signal of the adapter stops its runs (TERM, the pause,
         // KILL) and the call waits for them in close()
@@ -823,7 +826,10 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
             standSummary.release = { rc: result.rc, cleanup: result.cleanup ?? null, operationRc: result.operationRc ?? null };
             if (result.rc !== 0 || (result.cleanup !== undefined && result.cleanup !== 0)) reason = 'ticket-cleanup-unconfirmed';
           } else if (standInterrupted && !await standInterrupted) reason = 'groups-unconfirmed';
-        } catch { reason = 'close-failed'; }
+        } catch {
+          reason = 'close-failed';
+          await launches.stop();
+        }
         if (!launches.reap()) reason = 'groups-unconfirmed';
         else if (stand?.dispose && !stand.dispose()) reason = 'channel-removal-failed';
         standSummary.cleanup = { confirmed: reason === null, reason };
@@ -864,7 +870,9 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
     if (svcStop) leave(svcStop); // after the record: a signal that came meanwhile ends the adapter only now
     if (heavyStop) leave(heavyStop);
     if (standStop) leave(standStop);
-    if (typeof opts?.onSettled === 'function') opts.onSettled(rec);
+    if (typeof opts?.onSettled === 'function') {
+      try { opts.onSettled(rec); } catch { log(`role-exec: ${rec.label}: onSettled failed`); }
+    }
     return fin.outcome === 'ok' ? fin.value : null;
   };
 }
