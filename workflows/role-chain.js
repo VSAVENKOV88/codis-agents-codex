@@ -145,6 +145,8 @@ function nonBlankS(v) { return typeof v === 'string' && v.trim() !== '' }
 // Rules that reach a role only through its prompt (rules/multi-agent.md: the pause and 200k rules worked once they
 // were in the prompt). The id matches the marker <!-- role:<id> --> of a line in rules/multi-agent.md; local-* exist
 // only in the chain. tests/role-chain.test.js fails when a marked line has no rule or a role prompt lacks one.
+const onCodex = typeof codexCoordinator !== 'undefined' && codexCoordinator === true
+const sharedStandTester = t => onCodex && !t.light && t.standAcceptance?.mode === 'shared'
 const RULE_LIST = (t) => [
   ['local-task', `Task "${t.title}". Brief: ${t.dir}/BRIEF.md (read all of it and the sections it refers to). Worktree ${t.wt}, branch ${t.branch}.${t.specs.length ? ` Arc specification (context of the surface; it is not this task's analysis): ${t.specs.join(', ')}.` : ''}${t.uc ? ` Use cases of the feature (actors, flows, alternative flows, errors): ${t.uc}.` : ''}`],
   ['scope', `The owner asked: "${OWNER}". Do only the task "${t.title}"; refuse neighbouring tasks and do not touch other worktrees.`],
@@ -163,7 +165,9 @@ const RULE_LIST = (t) => [
     ? `One full guard run per HEAD, run by the workflow: the project config has no guardSubsetCommand, so after every programmer round with a new HEAD, and after the own commits of a tester whose verdict is green, the workflow runs the full run ${fullRun(t)} as a wait step outside the sandbox of any role, checks its log and hands a copy of it to the next role; a red full run comes back to the programmer with that log. No role runs the full suite (no guards-all.sh without --select, no full run through a heavy channel): the programmer and the tester run only their new or touched guards and their mutations. ${SCRIPTS}/guards-select.js --wt ${sq(t.wt)} --base ${baseArg(t)} lists the guards a change touches.`
     : `One full guard run per task: the project config has no guardSubsetCommand, so the programmer runs the full run (${SCRIPTS}/guards-all.sh ${t.gdir}) and the tester reuses its log; ${SCRIPTS}/guards-select.js --wt ${sq(t.wt)} --base ${baseArg(t)} lists the guards a change touches.`],
   ['docker', `Docker: ${CFG.ownerStackReadOnly ? `the owner's stack ${CFG.ownerStackReadOnly}` : 'the owner\'s stack'} is read-only (docker cp out is fine); never write into its containers; only a tester runs its own stack, and only when the brief asks, then removes it with its images and volumes (docker compose -p <stack> down -v --rmi all). Never remove the owner's stack or its images; other images and the build cache are not yours to clean. A post-check after you removes what the task left (its stack, processes in its worktree, the slots they hold) and reports it.`],
-  ['stand', CFG.stand && CFG.stand.project
+  ['stand', sharedStandTester(t)
+    ? 'Shared stand on Codex: an opted-in full tester uses the client provided by its role adapter.'
+    : CFG.stand && CFG.stand.project
     ? `Shared stand: acceptance in Docker goes to the project's stand ${CFG.stand.project} by ticket (${SCRIPTS}/stand.sh take|deploy|release|status), not to a stack of your own, unless the task's commits change its image files (${SCRIPTS}/stand.sh image-diff, exit 1 -> own stack as before). The take process is the holder: keep it running in the background until release. Call every stand.sh command from one directory: its project config is found from there (take, deploy and status print it), not from your worktree. Never bring the stand up or down, never release another worktree's ticket.`
     : 'Shared stand: the project config has none (no section stand), so acceptance in Docker uses a stack of the task.'],
   ['testerred', 'Red tester rounds are counted per task, across runs (a relaunch carries the counts of the earlier run in the task field prior - the field counts of that run\'s result, copied: testerReds, trainReds, rejections, analyst, mechanism): the second red verdict for the product (any cells, not only the same ones) sends the task to the analyst inside the same run - a matrix of cases from the tester\'s findings in test.md and their cause (prog.md) - then one round programmer -> tester -> review on that matrix; a red tester round after that analyst stops the task for the coordinator. A red of the environment (verdict environment) does not count. Tester: in test.md name every failed case with its expected and actual result and its round, so the analyst builds the matrix from them.'],
@@ -328,10 +332,10 @@ const LEFT_WHY = 'This is the leftovers post-check of the codis-agents process t
 const leftArgs = (t) => [].concat(t.stack ? [lit('--stack'), t.stack] : [], CFG.ownerStackReadOnly ? [lit('--owner-stack'), CFG.ownerStackReadOnly] : [],
   SLOTS_DIR ? [lit('--slots-dir'), SLOTS_DIR] : [], [lit('--fix'), lit('--log'), `${t.sdir}/leftovers.md`])
 const LEFT_NOJSON = { ok: false, found: [], removed: [], remaining: ['$error'], error: '$error' }
-const leftCheck1 = (t, when, retry) => {
+const leftCheck1 = (t, when, retry, afterStandTester) => {
   const ws = node('role-leftovers-check.js').concat([lit('--wt'), t.wt], leftArgs(t))
   const opts = checkOpts(`left:${t.key}:${when}`, when === 'tester' ? 'Tester' : 'Reviewer', LEFT_SCHEMA, retry)
-  return svc({ kind: 'left', label: opts.label, phase: opts.phase, effect: 'idempotent', argv: argvOf(ws), schema: LEFT_SCHEMA, noJson: LEFT_NOJSON,
+  return svc({ kind: 'left', label: opts.label, phase: opts.phase, effect: 'idempotent', afterStandTester, argv: argvOf(ws), schema: LEFT_SCHEMA, noJson: LEFT_NOJSON,
     agent: { prompt: `${LEFT_WHY}
 Run one command and return its JSON output as the schema fields (change nothing else, analyse nothing):
 ${cmdLine(ws)}
@@ -343,8 +347,8 @@ const keepRemoved = (first, res) => {
   const early = ((first && first.removed) || []).filter((x) => !((res && res.removed) || []).includes(x))
   return res && early.length ? Object.assign({}, res, { removed: early.concat(res.removed || []) }) : res
 }
-const leftCheck = async (t, when) => {
-  const { first, res } = await checkTwice(t, `leftovers (${when})`, leftPassed, (retry) => leftCheck1(t, when, retry))
+const leftCheck = async (t, when, afterStandTester) => {
+  const { first, res } = await checkTwice(t, `leftovers (${when})`, leftPassed, (retry) => leftCheck1(t, when, retry, afterStandTester))
   return keepRemoved(first, res)
 }
 // After the tester the git post-check and the leftovers post-check are one service agent (plugin audit P2): one command,
@@ -354,10 +358,10 @@ const leftCheck = async (t, when) => {
 const POST_SCHEMA = { type: 'object', properties: {
   ok: { type: 'boolean' }, diff: DIFF_SCHEMA, left: LEFT_SCHEMA, error: { type: 'string' },
 }, required: ['diff', 'left'] }
-const postCheck1 = (t, since, retry) => {
+const postCheck1 = (t, since, retry, afterStandTester) => {
   const ws = node('role-post-check.js').concat([lit('--wt'), t.wt, lit('--since'), since, lit('--role'), lit('tester')], ALLOW, leftArgs(t))
   const opts = checkOpts(`post:${t.key}:tester`, 'Tester', POST_SCHEMA, retry)
-  return svc({ kind: 'post', label: opts.label, phase: 'Tester', effect: 'idempotent', argv: argvOf(ws), schema: POST_SCHEMA,
+  return svc({ kind: 'post', label: opts.label, phase: 'Tester', effect: 'idempotent', afterStandTester, argv: argvOf(ws), schema: POST_SCHEMA,
     noJson: { ok: false, error: '$error', diff: { ok: false, offending: [], error: '$error' }, left: LEFT_NOJSON },
     agent: { prompt: `${LEFT_WHY} The same command first runs the git post-check of the tester (role-diff-check.js: what the tester changed since the programmer's HEAD).
 Run one command and return its JSON output as the schema fields (change nothing else, analyse nothing):
@@ -365,8 +369,8 @@ ${cmdLine(ws)}
 If the command fails without JSON - ok=false, error = the error text, diff = {ok: false, offending: [], error: the error text}, left = {ok: false, found: [], removed: [], remaining: [the error text], error: the error text}.`, opts } })
 }
 const postPassed = (p) => !!(p && p.diff && p.diff.ok && leftPassed(p.left))
-const postCheck = async (t, since) => {
-  const { first, res } = await checkTwice(t, 'tester and leftovers (tester)', postPassed, (retry) => postCheck1(t, since, retry))
+const postCheck = async (t, since, afterStandTester) => {
+  const { first, res } = await checkTwice(t, 'tester and leftovers (tester)', postPassed, (retry) => postCheck1(t, since, retry, afterStandTester))
   return res && Object.assign({}, res, { left: keepRemoved(first && first.left, res.left) })
 }
 // '' when nothing remains (removed ones are kept in st.leftovers), otherwise the reason to stop.
@@ -797,16 +801,16 @@ ${task}${fixPart(t, n, fix)}${AGENTS_MD_PROG(t)}
 Order: red guard -> commit -> code -> commit -> mutations AFTER the commit (table in prog.md) -> ${guardsPart(t)} -> your own acceptance in the real environment: ${t.accept} Evidence (logs, numbers, screenshots) goes into ${t.dir}/test.md and files with the prefix test-; put the result and where its evidence is into acceptance. status=ready only when the acceptance is met; status=blocked if you cannot go on without the owner's answer; ${MECH_STATUS}${note('programmer')}`,
   Object.assign({ label: `prog:${t.key}#${n}`, phase: 'Programmer', schema: PROG_SCHEMA, agentType: roleType('programmer') }, modelOf('programmer')))
 
-// Acceptance on the project's shared stand (config stand, scripts/stand.sh): image-diff decides whether it fits.
-const standSteps = (t) => (CFG.stand && CFG.stand.project ? ` On the project's shared stand ${CFG.stand.project}: (a) ${SCRIPTS}/stand.sh image-diff --wt ${sq(t.wt)} --base <the commit this task branched from> - exit 0: the stand fits, exit 1: the task changes the stand's image files and needs ${t.stack ? 'its own stack (below)' : 'its own stack: write "❓ coordinator: own stack needed, image files changed" into test.md and give the verdict environment'}; (b) ${SCRIPTS}/stand.sh take --wt ${sq(t.wt)} with run_in_background - it waits in the queue ("position N") and then holds the ticket while it runs; wait for its line "ticket taken by" with a blocking Bash loop (until it appears or the take process has died; do sleep 3; done, timeout 270000) repeated while the take process is alive, or ${SCRIPTS}/wait-step.js watch --log <its output> --until 'ticket taken by', never by ending your turn - the stand's queue is not the environment; (c) ${SCRIPTS}/stand.sh deploy ${sq(t.wt)} (your committed HEAD; it runs in a medium slot); (d) the scenario against the stand; (e) ${SCRIPTS}/stand.sh release --wt ${sq(t.wt)} as soon as the evidence is saved, also after a red (the next tester waits for it). A take refused with "not up" or "reset failed" is an environment red for the coordinator.` : '')
+// The shared Codex tester gets its client instructions from the adapter. Legacy cards use the ordinary ticket CLI.
+const standSteps = (t) => (!sharedStandTester(t) && CFG.stand && CFG.stand.project ? ` On the project's shared stand ${CFG.stand.project}: (a) ${SCRIPTS}/stand.sh image-diff --wt ${sq(t.wt)} --base <the commit this task branched from> - exit 0: the stand fits, exit 1: the task changes the stand's image files and needs ${t.stack ? 'its own stack (below)' : 'its own stack: write "❓ coordinator: own stack needed, image files changed" into test.md and give the verdict environment'}; (b) ${SCRIPTS}/stand.sh take --wt ${sq(t.wt)} with run_in_background - it waits in the queue ("position N") and then holds the ticket while it runs; wait for its line "ticket taken by" with a blocking Bash loop (until it appears or the take process has died; do sleep 3; done, timeout 270000) repeated while the take process is alive, or ${SCRIPTS}/wait-step.js watch --log <its output> --until 'ticket taken by', never by ending your turn - the stand's queue is not the environment; (c) ${SCRIPTS}/stand.sh deploy ${sq(t.wt)} (your committed HEAD; it runs in a medium slot); (d) the scenario against the stand; (e) ${SCRIPTS}/stand.sh release --wt ${sq(t.wt)} as soon as the evidence is saved, also after a red (the next tester waits for it). A take refused with "not up" or "reset failed" is an environment red for the coordinator.` : '')
 const test = (t, n, st, short, verifyHandoff) => agent(`You are the TESTER. You do not change product code. ${RULES(t)} Report: ${t.dir}/test.md (round ${n}; keep earlier rounds).${mechLine(t, st)}${short ? `\n${short}` : ''}
 1. An independent inventory before reading the diff (inputs, places, cells) - compare it with the programmer's coverage.
 2. Your own guards for what is not covered -> commit -> mutations after the commit.
-3. Acceptance in the real environment: ${t.accept}${standSteps(t)}${t.stack ? ` ${CFG.stand && CFG.stand.project ? 'Only when the stand does not fit, your' : 'Your'} own stack: docker compose -p ${t.stack}; afterwards remove it with its images and volumes: docker compose -p ${t.stack} down -v --rmi all.` : ''} Evidence (logs, numbers, screenshots) goes into ${t.dir} with the prefix test-.${t.uc ? ` Build the acceptance along the flows of the use cases (the main flow, every alternative flow, all errors): ${t.uc}.` : ''}
+3. Acceptance in the real environment: ${t.accept}${standSteps(t)}${t.stack && !sharedStandTester(t) ? ` ${CFG.stand && CFG.stand.project ? 'Only when the stand does not fit, your' : 'Your'} own stack: docker compose -p ${t.stack}; afterwards remove it with its images and volumes: docker compose -p ${t.stack} down -v --rmi all.` : ''} Evidence (logs, numbers, screenshots) goes into ${t.dir} with the prefix test-.${t.uc ? ` Build the acceptance along the flows of the use cases (the main flow, every alternative flow, all errors): ${t.uc}.` : ''}
 4. ${ONE_RUN && !INNER ? `There is no selection and no full guard run in the task (innerSelect false): do NOT run guards-all.sh. Run your new and touched guards and their mutations; the integration train after the review is the first run of all guards.` : ONE_RUN ? `There is no full guard run in the task: do NOT run the full suite. The workflow ran the selection of the task's guards on the programmer's HEAD (${selLine(st && st.sel)}); reuse its log ("nothing selected" in it - no guard of the diff, the programmer's new guards are the evidence). Run your new and touched guards and mutations. If you commit guards or fixtures, run the selection of your own diff from the programmer's HEAD through Bash run_in_background: ${testerSelectRun(t, st && st.head)} (your new or changed guards, the guards that import or name a file you changed - a fixture of a product guard outside your diff -, the project's guardAlways; the product guards of the task's selection are already green on the same code); no commit - no selection of your own: reuse its log as the evidence.` : FULL ? `There is one full guard run per HEAD and the workflow runs it: do NOT run the full suite. The workflow ran it on the HEAD you test (${fullSeen(st)}); reuse its log as the evidence. Run your new and touched guards and their mutations. If you commit guards or fixtures and your verdict is green, the workflow runs the full run on your new HEAD before the review.` : "Do not repeat the programmer's full run: new and touched guards and mutations; a full run only after your own commits."}
 green - only if the brief's acceptance is met in full. red - the product fails a guard or the acceptance.
-environment - red that the product did not cause, so a programmer has nothing to fix: ${FULL ? 'a guard run of yours' : "your or the programmer's full run"} cut off before its tally (killed, timed out, out of memory), the slot queue refused your heavy job (heavy.sh or guards-all.sh exited 77 or 78) or your waiting process vanished without an exit code - while your heavy.sh, started with run_in_background, is alive in the queue, keep waiting with a blocking Bash loop (a turn without a tool call ends your role): a long queue is not the environment -, disk or swap exhausted (node ${SCRIPTS}/env-check.js --path ${sq(t.wt)} --min-disk-gb ${ENV.minFreeDiskGB} --min-swap-mb ${ENV.swapMinMB}), Docker or your stack down for a reason outside the task's code. Put the cause and its evidence into environment; the task stops for the coordinator. Never use it for a red that the product causes.${note('tester')}`,
-  Object.assign({ label: `test:${t.key}#${n}`, phase: 'Tester', schema: TEST_SCHEMA, agentType: roleType('tester') }, modelOf('tester'), verifyHandoff ? { verifyHandoff } : {}))
+environment - red that the product did not cause, so a programmer has nothing to fix: ${FULL ? 'a guard run of yours' : "your or the programmer's full run"} cut off before its tally (killed, timed out, out of memory), the slot queue refused your heavy job (heavy.sh or guards-all.sh exited 77 or 78) or your waiting process vanished without an exit code - while your heavy.sh, started with run_in_background, is alive in the queue, keep waiting with a blocking Bash loop (a turn without a tool call ends your role): a long queue is not the environment -, disk or swap exhausted (node ${SCRIPTS}/env-check.js --path ${sq(t.wt)} --min-disk-gb ${ENV.minFreeDiskGB} --min-swap-mb ${ENV.swapMinMB}), Docker or your stack down for a reason outside the task's code. ${sharedStandTester(t) ? 'Put the cause and its evidence in test.md. The task status records the environment code.' : 'Put the cause and its evidence into environment; the task stops for the coordinator.'} Never use it for a red that the product causes.${note('tester')}`,
+  Object.assign({ label: `test:${t.key}#${n}`, phase: 'Tester', schema: TEST_SCHEMA, agentType: roleType('tester'), standHead: st.head }, modelOf('tester'), verifyHandoff ? { verifyHandoff } : {}))
 
 // Only an explicit evidence-only rejection can return directly to the tester.
 const reviewSchema = t => !t.codexFacts || t.light || t.security ? REVIEW_SCHEMA : {
@@ -894,20 +898,36 @@ async function testChecked(t, st, n, short) {
     if (t.codexFacts || proof) message = (message || '') +
       '\nFor missing host-only mutations return environment. Start the environment field with HOST_MUTATIONS: followed by comma-separated case IDs (letters, digits, dot, underscore, hyphen). In test.md record the guard, defect, red signature and restored result for each. Never request execution of a supplied command.' +
       (requested.size ? ' Check the new log for these unresolved cases: ' + [...requested].join(', ') + '. Return green only with red and restored evidence for each.' : '')
-    const tr = await test(t, tag, st, message, verify)
-    if (refused) return refused
+    const answer = await test(t, tag, st, message, verify)
+    const stand = answer?.standResult
+    const tr = stand ? stand.value : answer
+    if (refused && !stand?.started) return refused
+    const stopped = stand?.signal ? { signal: stand.signal } : {}
+    if (stand?.started && stand.signal) st.finishAfterStandStop = true
+    const failure = stand?.environment ? envStop(tag, { environment: stand.environment }) : null
+    if (tr || stand?.started) {
+      const pc = await postCheck(t, expected, stand?.started)
+      const lf = leftFail(st, 'tester', pc && pc.left)
+      const f = diffFail('tester', pc && pc.diff)
+      if (f || lf) return { ...stopped, fail: f || lf, ...(failure ? { environment: failure.environment } : {}) }
+    }
+    if (failure) {
+      st.standCheckpointBlocked = true
+      return { ...failure, ...stopped }
+    }
+    if (stand?.signal) return { ...stopped, fail: `signalled: ${stand.signal}` }
     if (!tr) return { fail: 'the tester returned no result' }
-    const pc = await postCheck(t, expected)
-    const lf = leftFail(st, 'tester', pc && pc.left)
-    const f = diffFail('tester', pc && pc.diff)
-    if (f || lf) return { fail: f || lf }
     st.head = await fullHead(t, 'tester', 'Tester', tr.head)
     if ((t.codexFacts || proof) && tr.verdict === 'environment') {
-      const ids = /^HOST_MUTATIONS:[ \t]*([^\r\n]*)/.exec(tr.environment || '')
-      if (ids) {
-        const values = ids[1].split(',').map(x => x.trim())
-        if (values.length <= 64 && values.every(x => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x)))
-          for (const id of values) requested.add(id)
+      if (stand) {
+        for (const id of stand.hostCases) requested.add(id)
+      } else {
+        const ids = /^HOST_MUTATIONS:[ \t]*([^\r\n]*)/.exec(tr.environment || '')
+        if (ids) {
+          const values = ids[1].split(',').map(x => x.trim())
+          if (values.length <= 64 && values.every(x => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x)))
+            for (const id of values) requested.add(id)
+        }
       }
     }
     if (proof && st.head === expected) {
@@ -1208,9 +1228,10 @@ async function chain(t0) {
     if (!(e instanceof AnalystReturn)) throw e
     r = e.result
   }
-  const lf = leftFail(st, 'end', await leftCheck(t, 'end'))
+  const lf = leftFail(st, 'end', await leftCheck(t, 'end', st.finishAfterStandStop))
+  if (sharedStandTester(t)) delete r.hostMutations
   // The cleanup result gates the checkpoint. st.leftovers records resources already removed.
-  if (!lf && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)
+  if (!lf && !r.signal && !st.standCheckpointBlocked && t.codexFacts && r.status === 'stopped' && ['tester', 'review', 'train'].includes(r.infrastructureStage)
       && st.head && !t.light) r.confirmedHead = st.head
   const out = lf ? (r.status === 'stopped' ? Object.assign({}, r, { why: `${r.why}; ${lf}` }) : stop(t, lf, { review: r.review })) : r
   return withAn(st.leftovers.length ? Object.assign({}, out, { leftovers: st.leftovers }) : out)

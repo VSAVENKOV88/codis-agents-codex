@@ -110,7 +110,7 @@ function freshness(config, { target, wt, env = process.env, pinned } = {}) {
 
 // Internal Codex preflight. The caller supplies the launch-time validation result and trusted environment.
 // The decision carries evidence for the caller. A stack declaration only determines whether a stack can be requested.
-function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseSha, headSha, env = process.env }) {
+function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseSha, headSha, captureHead, env = process.env }) {
   const evidence = { baseSha: null, headSha: null, imageBase: null, taskFiles: null, freshnessFiles: null };
   const decide = (decision, reason) => ({ decision, reason, coordinator: decision === 'unavailable', ...evidence });
   const refuse = reason => decide('unavailable', reason);
@@ -140,6 +140,11 @@ function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseS
   };
   evidence.baseSha = exactCommit(baseSha);
   if (!evidence.baseSha) return refuse('invalid-task-base');
+  if (captureHead && headSha === undefined) {
+    const current = git(['rev-parse', '--verify', 'HEAD^{commit}']);
+    if (failed(current)) return refuse('head-read-failed');
+    headSha = current.stdout.trim();
+  }
   evidence.headSha = exactCommit(headSha);
   if (!evidence.headSha) return refuse('invalid-task-head');
 
@@ -152,6 +157,9 @@ function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseS
   };
   const initialFailure = checkHead();
   if (initialFailure) return initialFailure;
+
+  const ancestry = git(['merge-base', '--is-ancestor', evidence.baseSha, evidence.headSha]);
+  if (failed(ancestry)) return refuse(ancestry.status === 1 ? 'base-not-ancestor' : 'ancestry-check-failed');
 
   const ownStack = reason => stackDeclared === true
     ? decide('own-stack-required', reason)

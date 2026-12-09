@@ -66,7 +66,8 @@ function fixture(t) {
     TG.run = original;
     try {
       assert.equal(fs.existsSync(writes), false, 'no lifecycle commands invoked');
-      assert.ok(observed.every(args => ['rev-parse', 'cat-file', 'diff'].includes(args[2])),
+      assert.ok(observed.every(args => ['rev-parse', 'cat-file', 'diff'].includes(args[2]) ||
+        (args[2] === 'merge-base' && args[3] === '--is-ancestor')),
         'only read-only Git commands invoked');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -293,21 +294,19 @@ test('26: independent calls and repeat use their own inputs', t => {
   assert.equal(f.log().length, 4);
 });
 
-test('diverged history uses the merge base for task changes and the pinned base for freshness', t => {
+test('diverged history refuses a base outside the task ancestry before either probe', t => {
   const f = fixture(t);
   const baseSha = f.commit(f.repo, { 'compose.yml': 'new task base' });
   f.stand.imageBase = f.probe('imageBase', 'echo ' + baseSha);
-  expect(f.select({ baseSha }), 'shared-stand', 'image-fresh', {
-    baseSha, headSha: f.head, imageBase: baseSha, taskFiles: [], freshnessFiles: [],
-  });
-  assert.deepEqual(f.log(), ['status', 'imageBase'].map(name => name + ' ' + f.stand.cwd));
+  expect(f.select({ baseSha }), 'unavailable', 'base-not-ancestor', { baseSha, headSha: f.head });
+  assert.deepEqual(f.log(), []);
 });
 
-test('unrelated commits fail the real Git comparison before either probe', t => {
+test('unrelated commits are refused by the ancestry check before either probe', t => {
   const f = fixture(t);
   const tree = git(f.repo, 'rev-parse', 'HEAD^{tree}');
   const baseSha = git(f.repo, 'commit-tree', tree, '-m', 'unrelated root');
-  expect(f.select({ baseSha }), 'unavailable', 'task-diff-failed', { baseSha, headSha: f.head });
+  expect(f.select({ baseSha }), 'unavailable', 'base-not-ancestor', { baseSha, headSha: f.head });
   assert.deepEqual(f.log(), []);
 });
 

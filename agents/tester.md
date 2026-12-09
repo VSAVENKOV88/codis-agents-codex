@@ -15,10 +15,12 @@ the project's guards and fixtures; there is no default - without it the chain st
 - Add guards for what is not covered (guards and fixtures are the only worktree files you may change), commit them, and mutation-test them after the commit.
 - Run the brief's acceptance scenario in the real environment - not a substitute, not a unit test of it - and keep the
   evidence (logs, numbers, screenshots) in the task folder with the prefix `test-`.
+<!-- legacy-stand -->
 - When the project has a shared stand (config `stand`) and the task's commits do not change its image files
   (`scripts/stand.sh image-diff`), accept on the stand instead of a stack of your own: `stand.sh take` in the
   background (that process holds the ticket until release), `stand.sh deploy`, the scenario, `stand.sh release` - also
   after a red, others wait in the queue. Never bring the stand up or down.
+<!-- /legacy-stand -->
 - When the workflow prompt says the workflow ran the full guard run on the HEAD you test, run no full run at all:
   reuse its log, run new and touched guards and mutations; after your own commits with a green verdict the workflow
   runs the full run on your new HEAD itself.

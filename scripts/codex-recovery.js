@@ -9,13 +9,14 @@ const MAX = 64 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function cyberRefusal(rec) {
-  return rec?.outcome === 'crashed' && typeof rec.error === 'string' &&
-    /^turn\.failed: This content was flagged for possible cybersecurity risk\.(?:\s|$)/.test(rec.error);
+  return rec?.failureCode === 'cybersecurity-risk' || rec?.cause === 'cybersecurity-risk' ||
+    (rec?.outcome === 'crashed' && typeof rec.error === 'string' &&
+    /^turn\.failed: This content was flagged for possible cybersecurity risk\.(?:\s|$)/.test(rec.error));
 }
 
 function interruption(result) {
   if (result?.status !== 'stopped' || !Array.isArray(result.adapter)) return null;
-  const rec = [...result.adapter].reverse().find(r => ['crashed', 'no-result', 'killed', 'auth', 'rate-limited', 'ceiling', 'signalled'].includes(r?.outcome));
+  const rec = [...result.adapter].reverse().find(r => cyberRefusal(r) || ['crashed', 'no-result', 'killed', 'auth', 'rate-limited', 'ceiling', 'signalled'].includes(r?.outcome));
   if (!rec || typeof rec.label !== 'string') return null;
   const role = rec.label.split(':')[0];
   if (cyberRefusal(rec)) return { role, label: rec.label, kind: 'cybersecurity-risk' };
