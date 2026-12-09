@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { constants: { signals } } = require('node:os');
+const codisProject = require('./stand-codis');
 
 const helper = path.join(__dirname, 'stand-task.py');
 const args = (operation, context) => ['-I', helper, operation, JSON.stringify(context)];
@@ -19,7 +21,11 @@ function findPython(env, trustedPath = () => true) {
   return null;
 }
 
-function contextFor(options, prepared, { root, python }) {
+function storeContext({ root, python, origin, stateHome, project }) {
+  return { root, python, origin, overlay: path.join(stateHome, project, 'task-compose.yml') };
+}
+
+function contextFor(options, prepared, codis) {
   const { taskPath, taskDir, taskKey, callId } = options;
   const taskRoot = fs.realpathSync.native(taskDir);
   if (!fs.statSync(taskRoot).isDirectory() || typeof taskPath !== 'string' || !taskPath.trim())
@@ -27,7 +33,7 @@ function contextFor(options, prepared, { root, python }) {
   // The trusted task directory anchors relative declarations. The worker checks every input component.
   const input = path.isAbsolute(taskPath) ? taskPath : taskRoot + '/' + taskPath;
   const task = createHash('sha256').update(taskKey + '\0' + taskRoot).digest('hex');
-  return { root, python, input, task, call: callId, roots: [taskRoot, prepared.worktree] };
+  return { ...storeContext(codis), input, task, call: callId, roots: [taskRoot, prepared.worktree] };
 }
 
 function prepareTask(launches, context, env) {
@@ -49,9 +55,10 @@ function prepareTask(launches, context, env) {
 }
 
 function runTask(operation, context, details) {
-  const parameters = args(operation, context);
-  if (details) parameters.push(JSON.stringify(details));
-  const result = spawnSync(context.python, parameters, { encoding: 'utf8' });
+  if (!context.python) return { reason: 'stand-task-storage' };
+  const result = spawnSync(context.python, args(operation, context), {
+    encoding: 'utf8', input: details ? JSON.stringify(details) : undefined,
+  });
   try {
     const reply = JSON.parse(result.stdout);
     return result.status === 0 ? reply : { reason: reply.reason || 'stand-task-storage' };
@@ -60,20 +67,38 @@ function runTask(operation, context, details) {
   }
 }
 
-function cliResetContext() {
-  const { stand, error } = require('./stand').loadStand();
-  if (error) throw new Error(error);
-  if (!stand.codis) return null;
-  const root = require('./stand-codis').resourceRoot(stand);
+function existingStore(root) {
   try {
-    if (!fs.lstatSync(root).isDirectory() || fs.realpathSync.native(root) !== root)
-      throw new Error('Invalid stand task store');
+    return fs.lstatSync(root);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
-  // The direct CLI loads the pinned project config and uses the caller's executable search path.
-  return { root, python: findPython(process.env) };
+}
+
+function ordinaryAdapter() {
+  const { config, stand, error } = require('./stand').loadStand();
+  if (error) throw new Error(error);
+  if (!stand.codis) return null;
+  const root = codisProject.resourceRoot(stand);
+  if (!existingStore(root)) return null;
+  return { ...stand.codis, root, project: stand.project, cwd: stand.cwd || config.repoDir,
+    python: findPython(process.env) };
+}
+
+function checkPlainDeploy(codis) {
+  if (!existingStore(codis.root)) return true;
+  return !runTask('plain-deploy', storeContext(codis)).reason;
+}
+
+function ordinaryEffect(codis, command, argv) {
+  const env = codis ? {
+    ...codisProject.dockerEnvironment(codis, process.env), STAND_HOME: codis.stateHome, STAND_DOCKER: codis.docker,
+  } : process.env;
+  const params = ['zsh', '-c', command, ...argv];
+  if (typeof process.execve === 'function') process.execve('/bin/zsh', params, env);
+  const result = spawnSync('/bin/zsh', params.slice(1), { env, stdio: 'inherit' });
+  return result.status ?? (result.signal ? 128 + signals[result.signal] : 78);
 }
 
 if (require.main === module) {
@@ -88,20 +113,33 @@ if (require.main === module) {
     process.exitCode = result.status ?? 78;
   } else {
     try {
-      if (input === '' && (operation === 'resetting' || operation === 'reset')) {
-        const context = cliResetContext();
-        process.exit(context && runTask(operation, context).reason ? 77 : 0);
+      if (operation === 'ordinary-check' || operation === 'ordinary-effect') {
+        const codis = ordinaryAdapter();
+        if (codis) {
+          codis.dockerSocket = codisProject.socketPath(codis);
+          codis.origin = codisProject.engineOrigin(codis);
+          if (!checkPlainDeploy(codis)) process.exit(77);
+        }
+        process.exit(operation === 'ordinary-effect' ? ordinaryEffect(codis, input, process.argv.slice(4)) : 0);
       }
-      const { task, codis, admission } = JSON.parse(fs.readFileSync(input, 'utf8'));
-      if (operation === 'issue' && !task) process.exit(0);
+
+      const { task, codis, admission } = input ? JSON.parse(fs.readFileSync(input, 'utf8')) : { codis: ordinaryAdapter() };
       if (operation === 'issue') {
-        if (task && require('./stand').selectStand(admission).decision !== 'shared-stand') process.exit(77);
+        if (!task) process.exit(0);
+        if (require('./stand').selectStand(admission).decision !== 'shared-stand') process.exit(77);
       }
-      if (!task && !fs.existsSync(codis.root)) process.exit(0);
-      const result = runTask(operation, task || { root: codis.root, python: codis.python });
-      process.exitCode = result.reason ? 77 : 0;
-    } catch { process.exitCode = 78; }
+      if (!task && (!codis || !existingStore(codis.root))) process.exit(0);
+      const proof = operation === 'reset' ? codisProject.releaseProof(codis) : null;
+      const reply = runTask(operation, task || storeContext(codis), proof);
+      if (reply.reason) process.exit(77);
+      if (operation === 'reset' && reply.result?.remaining) {
+        console.error('stand: cleanup unconfirmed for ' + reply.result.remaining + ' retained task set(s)');
+        // The ordinary reset template keeps its own exit status. The channel must
+        // signal uncertainty for sources bound to the engine it is resetting.
+        if (input && reply.result.uncertain) process.exit(75);
+      }
+    } catch { process.exitCode = 77; }
   }
 }
 
-module.exports = { contextFor, findPython, prepareTask, runTask };
+module.exports = { contextFor, findPython, prepareTask, runTask, checkPlainDeploy };

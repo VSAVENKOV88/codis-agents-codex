@@ -107,7 +107,7 @@ _st_cmd() {
     ( cd -- "$STCWD" || exit 66; zsh -c "$c" )
   fi
 }
-# Reconcile CoDis storage before the project reset and retire sources only after success, under the operation lock.
+# Hold the operation lock through reset and the independent proof that its task sources can be retired.
 _st_reset() {
   if [[ -z $ST_TASK_CONTEXT && $ST_ADAPTER != codis ]]; then
     _st_cmd reset
@@ -523,17 +523,33 @@ case $cmd in
         print -u2 "stand: stand operation is busy or unconfirmed - try again"
         exit 75
       }
+      if [[ $7 == codis ]]; then
+        node "$3/stand-task.js" ordinary-check || exit $?
+      fi
       node "$3/stand.js" freshness --gate --wt "$4" || exit $?
       cd -- "$1" || exit 66
       # The slot signals the whole group. Keep the lock owner waiting while the
       # project handles the signal, and let an exec in the template replace only its subshell.
       trap ":" INT TERM HUP
-      ( trap - INT TERM HUP; eval "$2" )
+      (
+        trap - INT TERM HUP
+        if [[ $7 == codis ]]; then
+          exec node "$3/stand-task.js" ordinary-effect "$2" "$0" "$@"
+        fi
+        eval "$2"
+      )
       exit $?
-    ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL"
+    ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL" "$ST_ADAPTER"
     exit $? ;;
   status) st_status; exit $? ;;
-  up) _st_cmd up; exit $? ;;
+  up)
+    if [[ $ST_ADAPTER == codis ]]; then
+      zsystem flock -t 0 -f opfd "$OP_LOCK" 2>/dev/null || { _st_busy; exit $?; }
+      c=$(node "$H/stand.js" cmd up) || exit 78
+      ( cd -- "$STCWD" || exit 66; node "$H/stand-task.js" ordinary-effect "$c" )
+      exit $?
+    fi
+    _st_cmd up; exit $? ;;
   down)
     if [[ $(_st_state) == held ]] && (( ! OPT_FORCE )); then _st_who; print -u2 -r -- "stand: refused - the ticket is held by $W_WT (pid $W_PID); down --force to take the stand down anyway"; exit 77; fi
     _st_cmd down; exit $? ;;

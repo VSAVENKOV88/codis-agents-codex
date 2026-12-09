@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import sys
+import unicodedata
 import uuid
 
 MIB = 1024 * 1024
@@ -221,6 +222,20 @@ def usage(entries):
     return tuple(map(sum, zip((0, 0, 0), *(measurement(entry) for entry in entries))))
 
 
+def known_origin(origin):
+    return (isinstance(origin, dict) and origin.get("version") == 1
+            and isinstance(origin.get("endpoint"), str) and Path(origin["endpoint"]).is_absolute()
+            and fullmatch(r"[A-Za-z0-9][A-Za-z0-9:_.-]{0,255}", origin.get("engine"))
+            and fullmatch(r"[a-z0-9][a-z0-9_-]*", origin.get("project")))
+
+
+def overlaps(a, b):
+    # A bind of either a parent or a descendant can still depend on this set.
+    if sys.platform == "darwin":
+        a, b = (unicodedata.normalize("NFC", name).casefold() for name in (a, b))
+    return Path(a).is_relative_to(b) or Path(b).is_relative_to(a)
+
+
 class Store:
     def __init__(self, context):
         self.context = context
@@ -232,9 +247,13 @@ class Store:
 
     @contextlib.contextmanager
     def locked(self, create=True):
-        if not create and not self.root.exists():
-            yield False
-            return
+        try:
+            require(stat.S_ISDIR(self.root.lstat().st_mode) and self.root.resolve(strict=True) == self.root,
+                    "stand-task-store-unconfirmed")
+        except FileNotFoundError:
+            if not create:
+                yield False
+                return
         self.root.parent.mkdir(mode=0o700, exist_ok=True)
         self.root.mkdir(mode=0o700, exist_ok=True)
         with (self.root / "lock").open("a+b") as lock:
@@ -436,39 +455,91 @@ class Store:
         except Refused as error:
             if not recover or str(error) != "stand-task-project-limit":
                 raise
-            entries = self.entries()
-            survivors = [entry for entry in entries if self.state(entry)["kind"] not in {"mounted", "resetting"}]
-            require(len(entries) != len(survivors), "stand-task-project-limit")
+            origin = self.context.get("origin")
+            # Only the planned reset on the identified engine can free a bound set.
+            # Unattributed legacy sets remain charged through every reset.
+            survivors = [entry for entry in self.entries()
+                         if not self.recoverable(self.state(entry), origin)]
             budget = Budget(usage(survivors))
             size, count, _ = measurement(version)
             budget.add(size, count)
 
-    def expose(self, holder):
-        self.caller_version()
+    @staticmethod
+    def recoverable(state, origin):
+        return (state["kind"] in {"mounted", "resetting"} and known_origin(origin)
+                and state.get("origin") == origin)
+
+    def deploy_ready(self, reserve):
+        pinned = self.caller_version()
+        self.sweep(self.call, pinned)
         require(not any(self.for_call({"resetting"})), "stand-task-store-unconfirmed")
+        if reserve and not any(self.for_call({"mounted"})):
+            self.reserve_copy(self.sets / pinned, recover=False)
+
+    def expose(self, holder):
+        self.deploy_ready(reserve=False)
+        origin = self.context.get("origin")
+        require(known_origin(origin), "stand-task-store-unconfirmed")
         mounted = list(self.for_call({"mounted"}))
         if mounted:
             entry, record = mounted[0]
             require(len(mounted) == 1 and record["ticket"] == holder["ticket"] and
-                    record["owner"] == holder["owner"], "stand-task-store-unconfirmed")
+                    record["owner"] == holder["owner"] and record.get("origin") == origin,
+                    "stand-task-store-unconfirmed")
         else:
             pending = list(self.for_call({"pending"}))
             require(len(pending) == 1, "stand-task-store-unconfirmed")
             entry, record = pending[0]
-        publish(entry / "record", {**record, "kind": "mounted", **holder})
+        publish(entry / "record", {**record, "kind": "mounted", **holder, "origin": origin})
         return str(entry / "task.json")
 
-    def reset(self, confirmed):
-        if not confirmed:
-            # Reconcile durable bindings before the project command can affect the stand.
-            self.sweep()
+    def overlay_absent(self):
+        try:
+            project_dir = Path(self.context["overlay"]).parent
+            if project_dir.resolve(strict=True) != project_dir or not project_dir.is_dir():
+                return False
+            Path(self.context["overlay"]).lstat()
+        except FileNotFoundError as error:
+            return error.filename == self.context["overlay"]
+        except (KeyError, OSError, RuntimeError):
+            return False
+        return False
+
+    def plain_deploy(self):
+        self.sweep()
+        if self.overlay_absent():
+            return
+        origin = self.context.get("origin")
+        for entry in self.entries():
+            state = self.state(entry)
+            if state["kind"] in {"mounted", "resetting"} and known_origin(state.get("origin")):
+                require(state["origin"] == origin, "stand-task-store-unconfirmed")
+
+    def reset(self, confirmed, proof=None):
+        self.sweep()
+        origin = proof["origin"] if proof and self.overlay_absent() else None
+        remaining = uncertain = 0
         for entry in self.entries():
             state = self.state(entry)
             if state["kind"] not in {"mounted", "resetting"}:
                 continue
-            publish(entry / "record", {**state, "kind": "released" if confirmed else "resetting"})
+            if not confirmed:
+                if state["kind"] == "mounted" and known_origin(state.get("origin")):
+                    publish(entry / "record", {**state, "kind": "resetting"})
+            elif self.recoverable(state, origin) and not any(overlaps(str(entry), path) for path in proof["sources"]):
+                publish(entry / "record", {**state, "kind": "released"})
+            else:
+                remaining += 1
+                uncertain += self.recoverable(state, self.context.get("origin"))
         if confirmed:
             self.sweep()
+        return {"remaining": remaining, "uncertain": uncertain}
+
+
+def operation_details():
+    # The helper receives mount inspection data on stdin so it is not limited by argv size.
+    raw = sys.argv[3] if len(sys.argv) > 3 else sys.stdin.read()
+    return json.loads(raw) if raw else None
 
 
 def main():
@@ -498,17 +569,18 @@ def main():
             store.sweep()
             (store.leases / store.call).unlink(missing_ok=True)
         return None
-    with store.locked(create=operation not in {"resetting", "reset"}) as available:
+    with store.locked(create=operation not in {"resetting", "reset", "plain-deploy"}) as available:
         if not available:
             return None
         if operation in {"resetting", "reset"}:
-            store.reset(operation == "reset")
+            proof = operation_details() if operation == "reset" else None
+            return store.reset(operation == "reset", proof)
+        elif operation == "plain-deploy":
+            store.plain_deploy()
         elif operation == "deploy-ready":
-            require(not any(store.for_call({"resetting"})), "stand-task-store-unconfirmed")
-            if not any(store.for_call({"mounted"})):
-                store.reserve(recover=False)
+            store.deploy_ready(reserve=True)
         elif operation == "expose":
-            return store.expose(json.loads(sys.argv[3]))
+            return store.expose(operation_details())
         else:
             store.reserve(recover=operation == "check")
     return None

@@ -9,7 +9,7 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openCall } = require('./stand-ticket');
 const { bindAdapter } = require('./stand-deploy');
-const { bindCodis } = require('./stand-codis');
+const { bindCodis, readEngine, dockerEnvironment } = require('./stand-codis');
 const { contextFor, findPython, prepareTask } = require('./stand-task');
 const { selectStand } = require('./stand');
 const config = require('./config');
@@ -230,6 +230,8 @@ async function selectForRole(options, prepared, launches) {
       prepared.codis = bindCodis(launchConfig.config, prepared.trustedPath);
       if (!prepared.codis || !bindAdapter(prepared.codis, prepared.codis.project, prepared.trustedPath))
         return unavailable('stand-codis-invalid');
+      prepared.codis.origin = await readEngine(prepared.codis, launches, env);
+      if (!prepared.codis.origin) return unavailable('stand-codis-invalid');
       prepared.codis.python = findPython(env, prepared.trustedPath);
       if (!prepared.codis.python && (options.taskPath !== undefined || fs.existsSync(prepared.codis.root)))
         return unavailable('stand-task-python-unavailable');
@@ -248,7 +250,7 @@ async function selectForRole(options, prepared, launches) {
     }
     const input = {
       needsDocker: true, stackDeclared: options.stackDeclared, baseSha: options.baseSha, headSha: options.headSha,
-      worktree, env,
+      worktree, env, origin: prepared.codis?.origin,
     };
     const child = launches.spawn(process.execPath, [__filename, '--select', snapshot], {
       env, cwd: worktree, stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
@@ -298,7 +300,7 @@ function openStandService(options, {
     fs.mkdirSync(answers, { mode: 0o700 });
     const admissionContext = {
       needsDocker: true, launchConfig, stackDeclared: false, worktree,
-      baseSha: baseSha.toLowerCase(), headSha: headSha.toLowerCase(), env,
+      baseSha: baseSha.toLowerCase(), headSha: headSha.toLowerCase(), env, origin: codis?.origin,
     };
     if (launchConfig.config?.stand?.codis && !codis) return failOpen('stand-codis-invalid');
     const deployAdapter = bindAdapter(codis || options.deployAdapter, launchConfig.config?.stand?.project, trustedPath);
@@ -308,7 +310,7 @@ function openStandService(options, {
         { flag: 'wx', mode: 0o600 });
     }
     adapter = makeCall({
-      callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches, taskContext,
+      callId, selection: 'shared-stand', worktree, config: snapshot, env: codis ? dockerEnvironment(codis, env) : env, execution: launches, taskContext,
       deploy: deployAdapter && { ...admissionContext, callRoot, adapter: deployAdapter, codis, task },
     });
     check = admission || (() => checkAdmission(launches, admissionContext));

@@ -138,6 +138,8 @@ test('T3.c/T7.c recovery leaves all 16 sets until a confirmed reset and reserves
   const { once } = require('node:events');
   const helper = path.resolve(__dirname, '../scripts/stand-task.py');
   const root = path.join(f.stateHome, '.codis-agents', f.config.stand.project);
+  const origin = fixtureOrigin(f);
+  const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
   const sets = () => fs.readdirSync(path.join(root, 'sets'));
   const commands = (op, ctx, ...rest) => ['-I', helper, op, JSON.stringify(ctx), ...rest.map(JSON.stringify)];
   async function invoke(op, ctx, ...args) {
@@ -160,7 +162,7 @@ test('T3.c/T7.c recovery leaves all 16 sets until a confirmed reset and reserves
   function context(task, call, file = task) {
     const input = f.file('task/' + file + '.json');
     fs.writeFileSync(input, JSON.stringify({ env: { EXAMPLE: file } }));
-    return { root, task, call, input, roots: [f.file('task')] };
+    return { root, task, call, input, roots: [f.file('task')], origin, overlay };
   }
   for (let i = 0; i < 15; i++) {
     const ctx = context(i.toString(16).padStart(64, '0'), 'pin' + i);
@@ -189,7 +191,7 @@ test('T3.c/T7.c recovery leaves all 16 sets until a confirmed reset and reserves
   await invoke('resetting', again);
   assert.equal(fs.existsSync(mounted), true);
   assert.equal(sets().length, 16);
-  await invoke('reset', again);
+  await invoke('reset', again, { origin, sources: [] });
   assert.equal(fs.existsSync(mounted), false);
   assert.equal(sets().length, 15);
   assert.deepEqual(await invoke('issue', again), { result: null });
@@ -336,10 +338,16 @@ function configureOrdinaryReset(f) {
   ].join(' ');
 }
 
-async function withTaskLease(f, task, input, use) {
+function fixtureOrigin(f) {
+  return { version: 1, endpoint: path.join(fs.realpathSync('/var/run'), 'docker.sock'),
+    engine: 'engine-a', project: f.config.stand.project };
+}
+
+async function withTaskLease(f, task, input, use, { legacy = false } = {}) {
   const { spawn } = require('node:child_process');
   const { once } = require('node:events');
-  const context = { root: f.resourceStore, task, call: 'fixture-' + task, input, roots: [f.file('task')] };
+  const context = { root: f.resourceStore, task, call: 'fixture-' + task, input, roots: [f.file('task')],
+    origin: fixtureOrigin(f) };
   const helper = path.resolve(__dirname, '../scripts/stand-task.py');
   const args = op => ['-I', helper, op, JSON.stringify(context)];
   const lease = spawn('python3', args('lease'));
@@ -347,9 +355,18 @@ async function withTaskLease(f, task, input, use) {
   try {
     const [data] = await once(lease.stdout, 'data');
     assert.deepEqual(JSON.parse(data.toString()), { result: null });
-    await use(async () => JSON.parse((await run('python3', [
-      ...args('expose'), JSON.stringify({ ticket: 'previous-ticket', holder: 'previous-holder' }),
-    ])).stdout).result);
+    await use(async () => {
+      const result = JSON.parse((await run('python3', [
+        ...args('expose'), JSON.stringify({ ticket: 'previous-ticket', holder: 'previous-holder' }),
+      ])).stdout).result;
+      if (legacy) {
+        const file = path.join(path.dirname(result), 'record');
+        const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+        delete record.origin;
+        fs.writeFileSync(file, JSON.stringify(record));
+      }
+      return result;
+    });
   } finally {
     lease.kill('SIGKILL');
     await close;
@@ -444,7 +461,16 @@ for (const explicit of [true, false]) {
         const { generation } = await request('take', 'take');
         assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
         assert.equal((await request('deploy', 'first', generation)).commit, f.head);
-        if (!explicit) assert.equal(fs.existsSync(f.resourceStore), false);
+        const ordinaryDeploy = () => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'deploy'], {
+          env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
+        });
+        const ordinaryCalls = f.file('ordinary-deploys');
+        if (!explicit) {
+          assert.equal(fs.existsSync(f.resourceStore), false);
+          await ordinaryDeploy();
+          assert.equal(fs.existsSync(f.resourceStore), false);
+          assert.equal(fs.readFileSync(ordinaryCalls, 'utf8').trim(), f.file('worktree'));
+        }
         await withTaskLease(f, 'c'.repeat(64), input, async () => {});
         const pending = path.join(f.resourceStore, 'bindings', 'c'.repeat(64) + '.pending');
         const resets = fs.readFileSync(f.resets, 'utf8');
@@ -455,10 +481,9 @@ for (const explicit of [true, false]) {
           assert.equal((await request('deploy', 'first', generation)).commit, f.head);
           assert.equal((await request('deploy', 'new', generation)).rc, 77);
           assert.equal(fs.readFileSync(f.calls, 'utf8').trim().split('\n').length, 1);
-          await assert.rejects(run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'deploy'], {
-            env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
-          }), { code: 77 });
-          assert.equal(fs.existsSync(f.file('ordinary-deploys')), false);
+          await assert.rejects(ordinaryDeploy(), { code: 77 });
+          if (explicit) assert.equal(fs.existsSync(ordinaryCalls), false);
+          else assert.equal(fs.readFileSync(ordinaryCalls, 'utf8').trim(), f.file('worktree'));
         } finally {
           fs.unlinkSync(pending);
         }
@@ -470,33 +495,91 @@ for (const explicit of [true, false]) {
 }
 
 test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset and no bind',
-  { timeout: 24000 }, async t => {
+  { timeout: 35000 }, async t => {
     const f = project(t);
     const input = seedInput(f);
-    f.config.stand.status = 'true';
-    f.config.stand.reset = "printf 'foreign\\n' >> " + JSON.stringify(f.file('foreign-resets'));
-    f.save();
+    const fake = f.file('task/fake');
+    fs.mkdirSync(fake);
+    fs.writeFileSync(path.join(fake, 'fake.js'), 'retained fake');
+    fs.writeFileSync(input, JSON.stringify({ fakes: { example: { dir: fake, run: ['fake.js'] } } }));
     const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
-    const reset = () => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'reset'], {
+    const witness = f.file('retained');
+    const replay = f.file('replay.js');
+    fs.writeFileSync(replay, `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const task = fs.readFileSync(${JSON.stringify(overlay)}, 'utf8');
+      const settings = JSON.parse(fs.readFileSync(task, 'utf8'));
+      fs.writeFileSync(${JSON.stringify(witness)}, JSON.stringify({
+        body: fs.readFileSync(path.join(settings.fakes.example.dir, 'fake.js'), 'utf8'),
+        host: process.env.DOCKER_HOST, context: process.env.DOCKER_CONTEXT,
+      }));
+    `);
+    f.config.stand.status = 'true';
+    f.config.stand.up = `node '${replay}'`;
+    f.config.stand.deploy = `node '${replay}' {wt}`;
+    f.config.stand.reset = "printf 'foreign\\n' >> " + JSON.stringify(f.file('foreign-resets'));
+    const endpoint = fixtureOrigin(f).endpoint;
+    const rows = installEngineFixture(f, endpoint);
+    f.save();
+    const cli = action => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), action], {
       env: { ...f.env, DOCKER_CONTEXT: 'foreign', CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
     });
+    let legacy;
+    await withTaskLease(f, 'c'.repeat(64), input, async expose => { legacy = await expose(); }, { legacy: true });
+    const legacyRecord = fs.readFileSync(path.join(path.dirname(legacy), 'record'));
     const agent = reviewAgent(f, t, { task: { ...f.task, STAND_TASK: path.basename(input) }, async launch(plan) {
       const request = requester(plan);
       const { generation } = await request('take', 'take');
       assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
-      assert.equal((await request('deploy', 'deploy', generation)).commit, f.head);
+      fs.writeFileSync(f.file('fail-up'), '');
+      assert.equal((await request('deploy', 'deploy', generation)).rc, 32);
       const { task } = JSON.parse(fs.readFileSync(f.calls, 'utf8'));
       const record = path.join(path.dirname(task), 'record');
-      fs.writeFileSync(overlay, task);
-      fs.rmSync(f.mount, { force: true });
+      assert.deepEqual(JSON.parse(fs.readFileSync(record, 'utf8')).origin, fixtureOrigin(f));
+      fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
+      assert.equal((await request('deploy', 'different-engine', generation)).rc, 77);
+      assert.equal(fs.readFileSync(f.calls, 'utf8').trim().split('\n').length, 1);
+      fs.unlinkSync(f.file('engine-id'));
+      const reset = () => cli('reset');
       await reset();
       assert.equal(fs.readFileSync(f.file('foreign-resets'), 'utf8'), 'foreign\n');
       assert.equal(fs.readFileSync(overlay, 'utf8'), task);
       assert.ok(fs.existsSync(task), 'successful foreign reset cannot retire a source referenced by the overlay');
       assert.ok(fs.existsSync(record));
+      fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
+      await reset();
+      await assert.rejects(cli('up'), { code: 77 });
+      await assert.rejects(cli('deploy'), { code: 77 });
+      assert.equal(fs.existsSync(witness), false);
+      assert.ok(fs.existsSync(task));
+      fs.unlinkSync(f.file('engine-id'));
+      await cli('deploy');
+      assert.deepEqual(JSON.parse(fs.readFileSync(witness, 'utf8')), { body: 'retained fake', host: 'unix://' + endpoint });
+
       fs.unlinkSync(overlay);
+      fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
+      await reset();
+      assert.ok(fs.existsSync(task), 'empty mounts on the replacement engine cannot prove release');
+      fs.unlinkSync(f.file('engine-id'));
+      const override = f.file('inspect-override');
+      // The listed, stopped container may have a bind of the entire parent directory.
+      const outsider = '3'.repeat(64);
+      fs.writeFileSync(f.file('stopped-container'), outsider + '\n');
+      fs.writeFileSync(override, JSON.stringify([
+        ...rows, { Id: outsider, State: { Running: false }, Mounts: [{ Type: 'bind', Source: f.resourceStore }] },
+      ]));
+      await reset();
+      assert.ok(fs.existsSync(task), 'a stopped container still holds a bind');
+      fs.writeFileSync(override, JSON.stringify([rows[1]]));
+      await reset();
+      assert.ok(fs.existsSync(task), 'partial inspect cannot prove release');
+      fs.unlinkSync(override);
+      fs.unlinkSync(f.file('stopped-container'));
       await reset();
       assert.equal(fs.existsSync(task), false, 'no overlay or bind on the original engine');
+      assert.ok(fs.existsSync(legacy));
+      assert.deepEqual(fs.readFileSync(path.join(path.dirname(legacy), 'record')), legacyRecord);
       return { output: '{"ok":true}' };
     } });
     assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
@@ -522,9 +605,22 @@ test('Closure G2 uses the same local endpoint for image-base admission and actua
     assert.ok(targets.length > 1);
     assert.ok(targets.every(target => target === 'unix://' + endpoint), targets.join(' '));
     assert.equal(JSON.parse(fs.readFileSync(f.calls, 'utf8')).dockerHost, 'unix://' + endpoint);
+
+    installEngineFixture(f, endpoint, f.base, foreign);
+    let launched = false;
+    await f.agent({ async launch() { launched = true; return { output: '{"ok":true}' }; } })(
+      'Test.', options('test:example#1'));
+    assert.equal(launched, false);
+    assert.equal(f.records.at(-1).stand.selection.reason, 'image-stale');
+    fs.writeFileSync(f.file('engine-id'), 'ambiguous\nengine\n');
+    await f.agent({ async launch() { launched = true; return { output: '{"ok":true}' }; } })(
+      'Test.', options('test:example#1'));
+    assert.equal(launched, false);
+    assert.equal(f.records.at(-1).stand.selection.reason, 'stand-codis-invalid');
+    assert.equal(fs.readFileSync(f.calls, 'utf8').trim().split('\n').length, 1);
   });
 
-function installEngineFixture(f, endpoint, foreign = f.base) {
+function installEngineFixture(f, endpoint, foreign = f.base, primary = f.base) {
   const labels = ['server', 'builder'].map((service, i) => ({ Id: (i + 1).toString().repeat(64), Mounts: [], Config: { Labels: {
     'com.docker.compose.project': f.config.stand.project, 'com.docker.compose.service': service,
     'codis.stand.project': f.config.stand.project, 'codis.stand.base': f.base,
@@ -533,11 +629,16 @@ function installEngineFixture(f, endpoint, foreign = f.base) {
     printf '%s\\n' "${'$'}{DOCKER_HOST:-default}" >> '${f.file('docker-targets')}'
     case "$1" in
       info) if [ -f '${f.file('engine-id')}' ]; then cat '${f.file('engine-id')}'; else echo engine-a; fi ;;
-      ps) printf '%s\\n' ${labels.map(row => row.Id).join(' ')} ;;
+      ps)
+        printf '%s\\n' ${labels.map(row => row.Id).join(' ')}
+        case " $* " in
+          *" --filter "*) ;;
+          *" -a "*) if [ -f '${f.file('stopped-container')}' ]; then cat '${f.file('stopped-container')}'; fi ;;
+        esac ;;
       inspect)
         if [ -f '${f.file('inspect-override')}' ]; then cat '${f.file('inspect-override')}'
         elif [ "$DOCKER_HOST" = 'unix://${endpoint}' ] && [ -z "$DOCKER_CONTEXT" ]; then
-          printf '%s\\n' '${JSON.stringify(labels)}'
+          printf '%s\\n' '${JSON.stringify(labels).replaceAll(f.base, primary)}'
         else
           printf '%s\\n' '${JSON.stringify(labels).replaceAll(f.base, foreign)}'
         fi ;;
@@ -555,7 +656,7 @@ test('Closure G3 rejects a full store with an unreleasable legacy source before 
     await withTaskLease(f, i.toString(16).padStart(64, '0'), input, async () => {});
   await withTaskLease(f, task, input, async expose => {
     assert.ok(fs.existsSync(await expose()));
-  });
+  }, { legacy: true });
   const sets = path.join(f.resourceStore, 'sets');
   assert.equal(fs.readdirSync(sets).length, 16);
   const before = fs.readdirSync(sets).sort();

@@ -159,7 +159,7 @@ const STAND_SPEC = {
   memLimitMB: ['number', null], cwd: ['path', ''], imageBase: ['string', ''], codis: ['object', undefined],
 };
 const CODIS_STAND_SPEC = {
-  script: ['path', ''], stateHome: ['path', ''], docker: ['path', ''], address: ['string', ''],
+  script: ['path', ''], stateHome: ['path', ''], docker: ['path', ''], dockerSocket: ['path', ''], address: ['string', ''],
 };
 const STAND_REQUIRED = ['project', 'up', 'deploy', 'reset', 'status', 'down'];
 // remoteRun (scripts/guards-remote.js): command / commandLegacy - the guard command on the runner (default guardCommand /
@@ -568,6 +568,8 @@ function resolve(raw, opts = {}) {
       for (const k of ['script', 'stateHome', 'docker']) {
         if (!path.isAbsolute(s.codis[k])) errors.push(`stand.codis.${k}: expected an absolute path`);
       }
+      if (s.codis.dockerSocket && (!path.isAbsolute(s.codis.dockerSocket) || /[\x00-\x1f?#]/.test(s.codis.dockerSocket)))
+        errors.push('stand.codis.dockerSocket: expected an absolute local Unix socket path');
       if (!s.codis.address) errors.push('stand.codis.address: required');
       if (!c.ownerStackReadOnly) errors.push('stand.codis requires ownerStackReadOnly');
     }

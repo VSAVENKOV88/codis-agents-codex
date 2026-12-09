@@ -24,7 +24,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const TG = require('./trusted-git');
 const cfg = require('./config');
-const { inspectBase } = require('./stand-codis');
+const { inspectBase, dockerEnvironment } = require('./stand-codis');
 
 const CMDS = ['up', 'deploy', 'reset', 'status', 'down'];
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -74,7 +74,7 @@ function imageChanges(git, revisions, globs, pinned) {
 
 // Freshness is a snapshot of two committed trees, never a comparison of commit identities or merge bases.
 // The selector supplies its verified target and Git context so both comparisons use the same worktree.
-function freshness(config, { target, wt, env = process.env, pinned } = {}) {
+function freshness(config, { target, wt, env = process.env, pinned, origin } = {}) {
   const stand = config.stand;
   if (!stand) return null;
   const result = { project: stand.project, target: wt ? 'HEAD' : target || null, targetSha: null, imageBase: null, files: [] };
@@ -91,11 +91,11 @@ function freshness(config, { target, wt, env = process.env, pinned } = {}) {
     result.targetSha = ref.stdout.trim();
   }
   const run = command => spawnSync('zsh', ['-c', fill(command, config, wt)], {
-    cwd: stand.cwd || config.repoDir, env: { ...env, CODIS_AGENTS_CONFIG: config.configPath || env.CODIS_AGENTS_CONFIG }, encoding: 'utf8',
+    cwd: stand.cwd || config.repoDir, env: { ...(stand.codis ? dockerEnvironment(stand.codis, env) : env), CODIS_AGENTS_CONFIG: config.configPath || env.CODIS_AGENTS_CONFIG }, encoding: 'utf8',
   });
   const up = run(stand.status);
   if (failed(up)) return state('down', `status exit ${up.error || up.status === null ? 'unavailable' : up.status}`);
-  const probe = stand.codis ? inspectBase(stand, { cwd: stand.cwd || config.repoDir, env }) : run(stand.imageBase);
+  const probe = stand.codis ? inspectBase(stand, { cwd: stand.cwd || config.repoDir, env, origin }) : run(stand.imageBase);
   if (failed(probe)) return state('unknown', `imageBase exit ${probe.error || probe.status === null ? 'unavailable' : probe.status}`);
   if (!/^[a-fA-F0-9]{40}\n?$/.test(probe.stdout || '')) return state('unknown', 'imageBase must return one full commit SHA');
   const imageBase = probe.stdout.trim().toLowerCase();
@@ -111,7 +111,7 @@ function freshness(config, { target, wt, env = process.env, pinned } = {}) {
 
 // Internal Codex preflight. The caller supplies the launch-time validation result and trusted environment.
 // The decision carries evidence for the caller. A stack declaration only determines whether a stack can be requested.
-function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseSha, headSha, captureHead, env = process.env }) {
+function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseSha, headSha, captureHead, env = process.env, origin }) {
   const evidence = { baseSha: null, headSha: null, imageBase: null, taskFiles: null, freshnessFiles: null };
   const decide = (decision, reason) => ({ decision, reason, coordinator: decision === 'unavailable', ...evidence });
   const refuse = reason => decide('unavailable', reason);
@@ -171,7 +171,7 @@ function selectStand({ needsDocker, launchConfig, stackDeclared, worktree, baseS
     if (evidence.taskFiles === null) return refuse('task-diff-failed');
     if (evidence.taskFiles.length) return ownStack('task-image-changed');
 
-    const r = freshness(config, { pinned: { git, baseSha: evidence.baseSha }, env: probeEnv });
+    const r = freshness(config, { pinned: { git, baseSha: evidence.baseSha }, env: probeEnv, origin });
     evidence.imageBase = r.imageBase;
     if (r.state !== 'fresh' && r.state !== 'stale') return refuse(r.reason);
     evidence.freshnessFiles = r.files;

@@ -138,6 +138,7 @@
             "script": { "type": "string", "description": "Absolute path to the trusted CoDis devstand script, outside role-writable directories." },
             "stateHome": { "type": "string", "description": "Absolute path to the trusted project state home." },
             "docker": { "type": "string", "description": "Absolute path to the trusted Docker executable." },
+            "dockerSocket": { "type": "string", "description": "Trusted local Docker Unix socket path. Defaults to /var/run/docker.sock." },
             "address": { "type": "string", "description": "HTTP(S) address returned after a verified deploy." }
           }
         },

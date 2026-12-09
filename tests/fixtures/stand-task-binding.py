@@ -11,6 +11,9 @@ import sys
 import tempfile
 
 
+ORIGIN = dict(version=1, endpoint="/fixture/docker.sock", engine="fixture", project="fixture")
+
+
 def inject_fault(helper, operation, context, fault):
     sync = os.fsync
     replace = os.replace
@@ -81,7 +84,7 @@ def check(helper, *, update, fault):
 
         originals(prior, "prior")
         store = root / "store"
-        context = dict(root=str(store), roots=[str(root)], task="0" * 64)
+        context = dict(root=str(store), origin=ORIGIN, overlay=str(root / "overlay"), roots=[str(root)], task="0" * 64)
 
         def invoke(operation, source, call, *details, injected=None):
             arguments = [helper, operation, json.dumps(dict(context, call=call, input=str(source)))]
@@ -172,7 +175,7 @@ def check_sweep(helper, operation):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         store = root / "store"
-        context = dict(root=str(store), roots=[str(root)], task="0" * 64)
+        context = dict(root=str(store), origin=ORIGIN, overlay=str(root / "overlay"), roots=[str(root)], task="0" * 64)
         prior = root / "prior.json"
         candidate = root / "candidate.json"
         prior.write_text('{"env":{"WITNESS":"prior"}}')
@@ -216,7 +219,8 @@ def check_sweep(helper, operation):
                     output, _ = live.communicate(timeout=10)
                     assert live.returncode == 0, output
                 else:
-                    with start(operation, "live", prior) as collector:
+                    proof = [dict(origin=ORIGIN, sources=[])] if operation == "reset" else []
+                    with start(operation, "live", prior, *proof) as collector:
                         output, _ = collector.communicate(timeout=10)
                         assert collector.returncode == 0, (operation, output)
 

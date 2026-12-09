@@ -7,7 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { constants: { signals } } = require('node:os');
 const { selectStand } = require('./stand');
 const codisProject = require('./stand-codis');
-const { runTask } = require('./stand-task');
+const { runTask, checkPlainDeploy } = require('./stand-task');
 const git = require('./trusted-git');
 
 const fullSha = /^[a-f0-9]{40}$/;
@@ -108,7 +108,7 @@ const isExpectedHead = (worktree, headSha) => {
 };
 
 function prepare(context) {
-  const { worktree, headSha, copy, task } = context;
+  const { worktree, headSha, copy, codis, task } = context;
   if (!isExpectedHead(worktree, headSha)) return 77;
   // Fetch only the exact object over the local transport. The copy has its own objects, index and detached HEAD.
   fs.mkdirSync(copy, { mode: 0o700 });
@@ -117,11 +117,11 @@ function prepare(context) {
   git.out(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
     '--no-write-fetch-head', '--', worktree, headSha], opts);
   git.out(['checkout', '--quiet', '--detach', headSha], opts);
-  if (!isExpectedHead(copy, headSha) || selectStand(context).decision !== 'shared-stand') return 77;
-  // The ticket is checked again by the lock holder after a reservation can block.
+  // Reconcile before project probes, including when deploy reuses a mounted set or has no declaration.
   const refusal = task && runTask('deploy-ready', task).reason;
   if (refusal === 'stand-task-project-limit') return 75;
-  return refusal ? 77 : 0;
+  if (refusal || (codis && !task && !checkPlainDeploy(codis))) return 77;
+  return isExpectedHead(copy, headSha) && selectStand(context).decision === 'shared-stand' ? 0 : 77;
 }
 
 function effect({ adapter, codis, task, generation, owner, copy, headSha, worktree, holder, outcome, env }) {
@@ -129,6 +129,8 @@ function effect({ adapter, codis, task, generation, owner, copy, headSha, worktr
   const [file, ...args] = adapter.command;
   let result;
   if (codis) {
+    if (!codisProject.sameOrigin(codis.origin, codisProject.engineOrigin(codis, { env }))) return 77;
+    if (!task && !checkPlainDeploy(codis)) return 77;
     const flags = ['--holder', holder];
     if (task) {
       const { result: declaration, reason } = runTask('expose', task, { ticket: generation, owner, holder });

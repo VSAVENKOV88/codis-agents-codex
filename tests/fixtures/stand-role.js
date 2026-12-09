@@ -83,6 +83,7 @@ function project(t, options) {
   const calls = f.file('project-calls');
   const resets = f.file('project-resets');
   const mount = f.file('project-mount');
+  const taskOverlay = path.join(store, 'task-compose.yml');
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(script, `
     const fs = require('node:fs');
@@ -93,6 +94,7 @@ function project(t, options) {
       fs.appendFileSync(${JSON.stringify(resets)}, 'reset\\n');
       if (fs.existsSync(${JSON.stringify(f.file('fail-reset'))})) process.exit(31);
       fs.rmSync(${JSON.stringify(mount)}, { force: true });
+      fs.rmSync(${JSON.stringify(taskOverlay)}, { force: true });
       process.exit(0);
     }
     const [op, wt, projectFlag, project, holderFlag, holder, taskFlag, task] = process.argv.slice(2);
@@ -104,6 +106,10 @@ function project(t, options) {
     const fake = settings?.fakes?.example;
     const body = fake && fs.readFileSync(path.join(fake.dir, 'fake.js'), 'utf8');
     fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ wt, holder, task, settings, ca, body, dockerHost: process.env.DOCKER_HOST }) + '\\n');
+    if (task && fs.existsSync(${JSON.stringify(f.file('fail-up'))})) {
+      fs.writeFileSync(${JSON.stringify(taskOverlay)}, task);
+      process.exit(32);
+    }
     if (task) fs.writeFileSync(${JSON.stringify(mount)}, task);
     const overlay = ${JSON.stringify(f.file('active-overlay'))};
     if (task && !Object.keys(settings).length) fs.unlinkSync(overlay);
@@ -112,11 +118,12 @@ function project(t, options) {
       JSON.stringify({ status: 'ok', commit, wt, holder: actualHolder, extra: 'x'.repeat(5000) }));
   `);
   const docker = f.file('bin/docker');
-  const labels = ['server', 'builder'].map((name, i) => ({ Id: (i + 1).toString().repeat(64), Config: { Labels: {
+  const labels = ['server', 'builder'].map((name, i) => ({ Id: (i + 1).toString().repeat(64), Mounts: [], Config: { Labels: {
     'com.docker.compose.project': f.config.stand.project, 'com.docker.compose.service': name,
     'codis.stand.project': f.config.stand.project, 'codis.stand.base': f.base,
   } } }));
   f.stub('docker', `case "$1" in
+    info) echo engine-a ;;
     ps) printf '%s\\n' ${labels.map(object => object.Id).join(' ')} ;;
     inspect) printf '%s\\n' '${JSON.stringify(labels)}' ;;
     *) exit 61 ;;
