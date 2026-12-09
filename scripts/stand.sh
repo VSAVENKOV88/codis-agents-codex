@@ -506,7 +506,11 @@ case $cmd in
       }
       node "$3/stand.js" freshness --gate --wt "$4" || exit $?
       cd -- "$1" || exit 66
-      eval "$2"
+      # The slot signals the whole group. Keep the lock owner waiting while the
+      # project handles the signal, and let an exec in the template replace only its subshell.
+      trap ":" INT TERM HUP
+      ( trap - INT TERM HUP; eval "$2" )
+      exit $?
     ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL"
     exit $? ;;
   status) st_status; exit $? ;;

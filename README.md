@@ -1591,7 +1591,8 @@ imageFiles, freshness is `unchecked` with the reason. No heuristic file list or 
 
 `stand.sh take` checks the committed HEAD of the requested task worktree before queuing and again under its ticket
 before reset. `stand.sh deploy` acquires the stand operation lock inside its medium slot and checks the worktree's
-current HEAD and imageBase before the project deploy command. A concurrent operation holding the lock yields 75.
+current HEAD and imageBase before the project deploy command. It keeps the lock until the project command exits,
+including while the command handles a slot stop signal. A competing operation that needs the lock exits with 75.
 Stale/unknown/down refuse with exit 69; a refused queued take frees its ticket,
 while a refused deploy leaves the existing holder alive. Legacy take/deploy still work. Advancing only the arc
 cannot block a task whose HEAD and image remain compatible.
