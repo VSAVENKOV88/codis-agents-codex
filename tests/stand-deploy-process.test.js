@@ -560,6 +560,137 @@ test('D07 ordinary CLI deploy shares the pinned deploy operation lock with two m
   assert.equal(read(f.field('cli-effects')), f.worktree + '\n');
 });
 
+function startCliEffect(f, exitCode) {
+  const project = f.field('cli-project.js');
+  const journal = f.field('cli-effects');
+  const gate = f.field('cli-gate');
+  const signalFile = f.field('cli-signal');
+  put(gate);
+  put(project, `
+    const fs = require('node:fs');
+    const [journal, gate, signalFile, wt, exitCode] = process.argv.slice(2);
+    let rc = Number(exitCode);
+    process.on('SIGTERM', () => {
+      rc = 143;
+      fs.writeFileSync(signalFile, 'SIGTERM');
+    });
+    fs.appendFileSync(journal, JSON.stringify({ pid: process.pid, cwd: process.cwd(), wt }) + '\\n');
+    const timer = setInterval(() => {
+      if (fs.existsSync(gate)) return;
+      clearInterval(timer);
+      process.exitCode = rc;
+    }, 20);
+  `);
+  f.config.stand.deploy = [process.execPath, project, journal, gate, signalFile, '{wt}', String(exitCode)]
+    .map(quote).join(' ');
+  f.config.stand.deploy = 'exec ' + f.config.stand.deploy;
+  f.prepare();
+  const command = [standCli, 'deploy', '--wt', f.worktree];
+  const child = f.shellStart(command);
+  const effects = () => read(journal).trim().split('\n').map(JSON.parse);
+  const release = () => fs.rmSync(gate, { force: true });
+  return { child, command, effects, gate, journal, release, signalFile };
+}
+
+test('D07/D15 CLI exec first returns final busy to every competing entry point', { timeout: 35_000 }, async t => {
+  for (const exitCode of [0, 11]) {
+    await t.test('project exit ' + exitCode, async t => {
+      const f = fixture(t);
+      f.mediumSlots(2);
+      const owner = await f.service();
+      const generation = await owner.take();
+      const resets = read(f.field('resets'));
+      const cli = startCliEffect(f, exitCode);
+      try {
+        const [effect] = await until(() => exists(cli.journal) && cli.effects());
+        const pgid = ps(effect.pid, 'pgid');
+        assert.ok(pgid, 'CLI project is alive at the exec barrier');
+        t.diagnostic(`CLI project at exec barrier: PID ${effect.pid}, PGID ${pgid}`);
+        assert.deepEqual({ cwd: effect.cwd, wt: effect.wt }, { cwd: f.worktree, wt: f.worktree });
+        const busy = new Map();
+        for (const op of ['deploy', 'reset', 'release']) {
+          const id = 'cli-busy-' + op;
+          const result = await owner.send(op, id, generation, {}, { timeout: 2500 });
+          assert.equal(result.rc, 75, 'CLI effect blocks channel ' + op);
+          assert.notEqual(result.phase, 'pending', 'channel ' + op + ' returned final busy');
+          assert.equal(result.commit, undefined);
+          assert.equal(result.address, undefined);
+          busy.set(op, result);
+        }
+        assert.equal(await f.shell(cli.command), 75, 'CLI effect blocks another CLI deploy');
+        assert.equal(await f.shell([standCli, 'reset', '--wt', f.worktree]), 75);
+        assert.equal(await f.shell([standCli, 'release', '--force', '--wt', f.worktree]), 75);
+        const status = await owner.send('status', 'during-cli');
+        assert.equal(status.phase, 'holding');
+        assert.equal(status.generation, generation);
+        assert.ok(exists(cli.gate) && ps(effect.pid));
+        assert.deepEqual(cli.effects(), [effect]);
+        assert.deepEqual(f.effects(), []);
+        assert.equal(read(f.field('resets')), resets);
+
+        cli.release();
+        assert.equal(await cli.child.closed, exitCode);
+        assert.equal(ps(effect.pid), '');
+        for (const [op, result] of busy) {
+          const replay = await owner.send(op, result.requestId, generation);
+          assert.deepEqual(replay, { ...result, delivery: replay.delivery });
+        }
+        const after = await owner.send('status', 'after-cli');
+        assert.equal(after.phase, 'holding');
+        assert.equal(after.generation, generation);
+        assert.deepEqual(cli.effects(), [effect]);
+        assert.deepEqual(f.effects(), []);
+        assert.equal(read(f.field('resets')), resets);
+        const next = await owner.send('deploy', 'fresh-after-cli', generation);
+        assert.equal(next.rc, 0);
+        assert.equal(next.commit, f.headSha);
+        assert.equal(next.address, f.trusted.address);
+        assert.equal(f.effects().length, 1);
+      } finally {
+        cli.release();
+        await cli.child.closed;
+      }
+    });
+  }
+});
+
+test('D07 G1 CLI termination keeps the lock until the signalled project exits', { timeout: 18_000 }, async t => {
+  const f = fixture(t);
+  f.mediumSlots(2);
+  const owner = await f.service();
+  const generation = await owner.take();
+  const cli = startCliEffect(f, 0);
+  try {
+    const [{ pid }] = await until(() => exists(cli.journal) && cli.effects());
+    const pgid = ps(pid, 'pgid');
+    assert.ok(pgid);
+    assert.ok(cli.child.kill('SIGTERM'));
+    await until(() => exists(cli.signalFile));
+    assert.equal(read(cli.signalFile), 'SIGTERM');
+    assert.ok(ps(pid), 'the project is still draining after SIGTERM');
+    const busy = await owner.send('deploy', 'during-cli-term', generation, {}, { timeout: 2500 });
+    const effectsDuringTerm = f.effects();
+
+    cli.release();
+    const rc = await cli.child.closed;
+    t.diagnostic(`CLI project PID ${pid}, PGID ${pgid} received SIGTERM, CLI exit ${rc}`);
+    assert.equal(rc, 143);
+    assert.equal(ps(pid), '');
+    if (process.env.CODIS_TEST_REAL_PS === '1') assert.equal(ps(Number(pgid)), '');
+    assert.equal(busy.rc, 75);
+    assert.notEqual(busy.phase, 'pending');
+    assert.deepEqual(effectsDuringTerm, []);
+    const replay = await owner.send('deploy', 'during-cli-term', generation);
+    assert.deepEqual(replay, { ...busy, delivery: replay.delivery });
+    assert.deepEqual(f.effects(), []);
+    assert.equal((await owner.send('deploy', 'fresh-after-term', generation)).rc, 0);
+    assert.equal(f.effects().length, 1);
+  } finally {
+    cli.release();
+    await cli.child.closed;
+  }
+});
+
 test('D07/G3 the real channel stays responsive during admission in either direction', { timeout: 20_000 }, async t => {
   const f = fixture(t);
   const owner = await f.service();
