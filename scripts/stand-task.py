@@ -82,26 +82,12 @@ def write(file, data):
         os.fsync(stream.fileno())
 
 
-def publish(file, record, *, rollback=False):
+def publish(file, record):
     tmp = file.with_name(file.name + ".tmp")
     tmp.unlink(missing_ok=True)
     write(tmp, json.dumps(record).encode())
-    previous = None
-    if rollback and file.exists():
-        # Keep the prior inode available without allocating a new file during rollback.
-        previous = file.with_name(file.name + ".previous.tmp")
-        os.link(file, previous)
     tmp.replace(file)
-    try:
-        fsync_dir(file.parent)
-    except OSError:
-        if rollback:
-            if previous is None:
-                file.unlink()
-            else:
-                previous.replace(file)
-            fsync_dir(file.parent)
-        raise
+    fsync_dir(file.parent)
 
 
 def read_json(file):
@@ -298,18 +284,51 @@ class Store:
     def state(self, entry):
         file = entry / "record"
         state = read_json(file) if file.exists() else {"kind": "preparing"}
-        require(state.get("kind") in {"preparing", "version", "pending", "mounted", "resetting", "released"},
+        require(isinstance(state, dict) and
+                state.get("kind") in {"preparing", "version", "pending", "mounted", "resetting", "released"},
                 "stand-task-store-unconfirmed")
         return state
 
+    def binding_version(self, record):
+        require(isinstance(record, dict) and isinstance(record.get("input"), str) and
+                fullmatch(r"[a-f0-9]{32}", record.get("version")), "stand-task-store-unconfirmed")
+        version = self.sets / record["version"]
+        require(self.state(version)["kind"] == "version" and (version / "source.json").is_file(),
+                "stand-task-store-unconfirmed")
+        return version
+
+    def recover_bindings(self):
+        for pending in self.bindings.iterdir():
+            if pending.suffix != ".pending":
+                continue
+            binding = pending.with_suffix("")
+            try:
+                record = read_json(pending)
+                previous = record["previous"]
+                self.binding_version(record["candidate"])
+                if previous is not None:
+                    self.binding_version(previous)
+            except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+                raise Refused("stand-task-store-unconfirmed") from error
+            if previous is None:
+                binding.unlink(missing_ok=True)
+            elif not binding.exists() or read_json(binding) != previous:
+                publish(binding, previous)
+            # Keep the recovery record through any failure to restore the authoritative name.
+            fsync_dir(self.bindings)
+            pending.unlink()
+
     def sweep(self, keep=None, version=None):
+        self.recover_bindings()
+        # A recovered or committed choice must survive cleanup before its other version can be reclaimed.
+        fsync_dir(self.bindings)
         live = self.live_versions(keep, version)
         reachable = set(live.values())
         for binding in self.bindings.iterdir():
             if binding.name.endswith(".tmp"):
                 binding.unlink()
             else:
-                reachable.add(read_json(binding)["version"])
+                reachable.add(self.binding_version(read_json(binding)).name)
         for entry in self.entries():
             state = self.state(entry)
             kind = state["kind"]
@@ -318,9 +337,6 @@ class Store:
             if kind == "pending" and (state["call"] in live):
                 continue
             require(kind in {"preparing", "version", "pending", "released"}, "stand-task-store-unconfirmed")
-            if kind == "version":
-                # Persist binding names before reclaiming versions, including after a failed rollback sync.
-                fsync_dir(self.bindings)
             self.remove(entry)
 
     def create(self, raw, settings, roots, src, record):
@@ -360,23 +376,28 @@ class Store:
         source_path = self.context["input"]
         old = read_json(binding) if binding.exists() else None
         if old and old["input"] == source_path:
-            version = self.sets / old["version"]
-            require(self.state(version)["kind"] == "version", "stand-task-store-unconfirmed")
-            return version
+            return self.binding_version(old)
         # A new version needs room for both placements before any external operation.
         require(len(self.entries()) <= 14, "stand-task-project-limit")
         with source(source_path, FILE, self.context["roots"]) as fd:
             raw = limited(fd, JSON_LIMIT)
         version = self.create(raw, declaration(raw), self.context["roots"], None, {"kind": "version"})
-        try:
-            entry = self.copy(version)
-            publish(binding, {"input": source_path, "version": version.name}, rollback=True)
-        except Exception:
-            if "entry" in locals():
-                self.remove(entry)
-            self.sweep(self.call)
-            raise
+        self.copy(version)
+        candidate = {"input": source_path, "version": version.name}
+        publish(binding.with_suffix(".pending"), {"previous": old, "candidate": candidate})
+        publish(binding, candidate)
         return version
+
+    def commit_binding(self):
+        pending = self.bindings / (self.context["task"] + ".pending")
+        # The binding and lease are durable. Removing the recovery record commits the choice.
+        try:
+            pending.unlink()
+        except FileNotFoundError:
+            return
+        # If metadata cleanup needs another sync, sweep retries it before reclaiming either version.
+        with contextlib.suppress(OSError):
+            fsync_dir(self.bindings)
 
     def copy(self, version):
         raw = (version / "source.json").read_bytes()
@@ -401,13 +422,15 @@ class Store:
             pass
         raise Refused("stand-task-call-ended")
 
-    def reserve(self, recover, *, bind=False):
-        pinned = None if bind else self.caller_version()
+    def reserve(self, recover):
+        pinned = self.caller_version()
         self.sweep(self.call, pinned)
-        version = self.version() if bind else self.sets / pinned
+        self.reserve_copy(self.sets / pinned, recover)
+
+    def reserve_copy(self, version, recover):
         require(self.state(version)["kind"] == "version", "stand-task-store-unconfirmed")
         if any(self.for_call({"pending"})):
-            return version
+            return
         try:
             self.copy(version)
         except Refused as error:
@@ -419,7 +442,6 @@ class Store:
             budget = Budget(usage(survivors))
             size, count, _ = measurement(version)
             budget.add(size, count)
-        return version
 
     def expose(self, holder):
         self.caller_version()
@@ -454,11 +476,19 @@ def main():
             with store.locked():
                 lease = live.enter_context((store.leases / store.call).open("xb"))
                 fcntl.lockf(lease, fcntl.LOCK_EX)
-                version = store.reserve(recover=True, bind=True)
-                lease.write(version.name.encode("ascii"))
-                lease.flush()
-                os.fsync(lease.fileno())
-                fsync_dir(store.leases)
+                store.sweep(store.call)
+                try:
+                    version = store.version()
+                    store.reserve_copy(version, recover=True)
+                    lease.write(version.name.encode("ascii"))
+                    lease.flush()
+                    os.fsync(lease.fileno())
+                    fsync_dir(store.leases)
+                    store.commit_binding()
+                except Exception:
+                    live.close()
+                    store.sweep()
+                    raise
             print(json.dumps({"result": None}), flush=True)
             sys.stdin.buffer.read()
         with store.locked():
