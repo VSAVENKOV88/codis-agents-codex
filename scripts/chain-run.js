@@ -177,8 +177,8 @@ const readJson = CJ.readJsonSafe;
 const writeJsonAtomic = CJ.writeAtomic;
 
 // ---- the stop of a run (UC-6): one per process, set by the first of SIGTERM, SIGINT, SIGHUP the conductor gets and
-// never lifted. From then on no role, service step, hook check or wait client starts (the gates throw StopError before
-// the intent of a step), a running role gets SIGTERM through the adapter, a running service step without a wait ends with
+// never lifted. Only the required post-checks of a launched shared-stand tester may start after stop; other steps
+// throw StopError before recording an intent. After stop, a running role gets SIGTERM through the adapter, a running service step without a wait ends with
 // its result, and a running wait step is left open (its detached run lives on, its client is not awaited).
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 class StopError extends Error {
@@ -626,7 +626,8 @@ function makeSteps(o) {
 // exec(step) with its journal lines around it; without steps, the step alone (a fake runtime of a test). A stop throws
 // StopError before the intent; a wait step it leaves gets no result.
 async function stepExec(steps, step, o) {
-  gate();
+  // A launched shared-stand tester still owes its bounded post-check after an interrupt.
+  if (!step.afterStandTester || !['post', 'left'].includes(step.kind)) gate();
   if (!steps) return execStep(step, o);
   const key = labelKey(step.label);
   if (!steps.has(key)) throw new Error(`the step ${step.label} names no task of this run: a step does not run without its intent`);
@@ -936,6 +937,21 @@ function makePipeline(note, onTaskEnd, signalled) {
   }));
 }
 
+// Host case IDs travel on the internal handoff. Public records use only the verdict and trusted text.
+function standTesterResult(value) {
+  if (!value) return { value: null, hostCases: [] };
+  const { verdict, head } = value;
+  const request = verdict === 'environment' && /^HOST_MUTATIONS:[ \t]*([^\r\n]*)/.exec(value.environment || '');
+  const ids = request ? request[1].split(',').map(x => x.trim()) : [];
+  const hostCases = ids.length <= 64 && ids.every(x => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x)) ? ids : [];
+  return {
+    value: { verdict, head: /^[a-f0-9]{7,64}$/i.test(head) ? head : '',
+      summary: 'See the tester report.',
+      ...(verdict === 'environment' ? { environment: 'tester-reported-environment' } : {}) },
+    hostCases,
+  };
+}
+
 // Runs workflows/role-chain.js with args over the adapter: {results, threw}. o: {host, args, pluginRoot?, launch?
 // (the adapter's launcher, tests), exec? (a fake runner of service steps, tests), adapter? (host CLI options), callsDir?,
 // steps? (makeSteps: the journal of the steps), log (the script's log), note (the conductor's own lines), onTaskEnd?}.
@@ -1013,16 +1029,24 @@ async function runScript(o) {
         const v = await run(prompt, { ...opts, stepId, onSettled: rec => { r = rec; } });
         const seconds = (Date.now() - t0) / 1000;
         note(`agent ${label} ${v === null ? 'null' : 'ok'} ${seconds.toFixed(1)} s`);
+        const standResult = r.stand && standTesterResult(v);
         if (key) {
-          steps.end(key, stepId, { outcome: r.outcome || null, value: v, rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds, ...(r.stand ? { stand: r.stand } : {}) });
+          steps.end(key, stepId, { outcome: r.outcome || null, value: standResult ? standResult.value : v,
+            rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds,
+            ...(r.stand ? { stand: r.stand } : {}), ...(r.failureCode ? { cause: r.failureCode } : {}) });
           leave();
           if (r.outcome === 'not-registered') throw new Error(`journal/run-state not written: ${r.error}`);
         }
+        const signal = STOP.sig || r.stand?.signal;
+        if (r.stand && (!signal || r.stand.started)) return { standResult: {
+          ...standResult, started: r.stand.started, signal,
+          environment: r.outcome === 'environment' ? r.error : null,
+        } };
         // A role that gives no answer while the conductor stops was interrupted by the stop: the chain gets StopError,
         // not null, so no path of role-chain.js turns the interrupt into a product outcome ("... returned no result")
         // before its next gate. The step is already closed in the journal with its outcome.
         if (v === null && STOP.sig) { const sig = STOP.sig; await othersSettled(key); throw new StopError(sig); }
-        return r.stand && r.outcome === 'environment' ? { standEnvironment: r.error } : v;
+        return v;
       } finally { leave(); }
     };
     const src = fs.readFileSync(path.join(o.pluginRoot || ROOT, 'workflows', 'role-chain.js'), 'utf8').replace(/^export const meta/m, 'const meta');

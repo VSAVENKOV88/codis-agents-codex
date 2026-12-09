@@ -51,6 +51,7 @@ const { randomUUID } = require('node:crypto');
 const codexHome = require('./codex-home');
 const { openCommitService, VERIFIED_CODEX_VERSIONS, codexVersion } = require('./commit-service');
 const { openHeavyService } = require('./heavy-service');
+const { cyberRefusal } = require('./codex-recovery');
 const { openStandService, createLaunches, selectForRole } = require('./stand-channel-service');
 const { realish, inside, overlap, roleRoots } = require('./role-roots');
 
@@ -484,9 +485,20 @@ function spawnRole(plan, o) {
         o.onLaunch({ label: plan.label, key: plan.key, stepId: plan.stepId, callDir: plan.callDir, host: plan.host, pid: child.pid, pgid: p.pgid, lstart: p.lstart });
       } catch (e) { notRegistered = e.message; }
     }
-    // The gate reads the line before the CLI exists; without it stdin ends and the gate exits.
-    if (notRegistered) child.stdin.end();
-    else child.stdin.end(`go\n${plan.stdin}`);
+    // The parent admits the waiting gate and sends go in the same synchronous step.
+    const go = () => {
+      if (notRegistered || !child.pid || (plan.standStart && (why || exited))) child.stdin.end();
+      else {
+        plan.standStart?.();
+        child.stdin.end(`go\n${plan.stdin}`);
+      }
+    };
+    if (!notRegistered && child.pid && plan.beforeStandGo) {
+      Promise.resolve().then(plan.beforeStandGo).then(go, () => {
+        notRegistered = 'stand handoff failed';
+        child.stdin.end();
+      });
+    } else go();
     const dec = new StringDecoder('utf8');
     let buf = '';
     child.stdout.on('data', (d) => {
@@ -510,7 +522,7 @@ function createAgent(cfg) {
   if (c.host !== 'codex' && c.host !== 'claude') no(`unknown host ${JSON.stringify(c.host)} (codex or claude)`);
   if (typeof c.callsDir !== 'string' || !c.callsDir) no('callsDir is required (the record of a call whose task is unknown)');
   if (c.launch !== undefined && typeof c.launch !== 'function') no('launch must be a function (without it the adapter runs the host CLI)');
-  for (const k of ['beforeLaunch', 'onRecord', 'onLaunch']) if (c[k] !== undefined && typeof c[k] !== 'function') no(`${k} must be a function`);
+  for (const k of ['beforeLaunch', 'onRecord', 'onLaunch', 'standTransition']) if (c[k] !== undefined && typeof c[k] !== 'function') no(`${k} must be a function`);
   if (c.preconditionsByConductor !== undefined && typeof c.preconditionsByConductor !== 'boolean') no('preconditionsByConductor must be a boolean');
   const posMs = (v, d, name) => (v === undefined ? d : Number.isFinite(v) && v > 0 ? v : no(`${name} must be a positive number of ms`));
   const ceilingMs = posMs(c.ceilingMs, CEILING_MS, 'ceilingMs'), graceMs = posMs(c.killGraceMs, KILL_GRACE_MS, 'killGraceMs');
@@ -633,14 +645,15 @@ function createAgent(cfg) {
       if (!levelsOf(entry).includes(effort)) return refuse(`effort ${effort} is not supported by ${slug} (${levelsOf(entry).join(', ')})`);
       let key = null;
       if (cx.auth === 'apiKeyFile') { const k = readKey(cx.keyFile); if (k.error) return refuse(k.error); key = k.key; }
-      const body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
+      let body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
+      if (plan.sharedStand && body) body = body.replace(/<!-- legacy-stand -->[\s\S]*?<!-- \/legacy-stand -->\n/, '');
       return Object.assign(plan, {
         model: slug, effort, bin: cx.bin, strictSchema: strict(o.schema), home: cx.home, auth: cx.auth, keyFile: cx.keyFile,
         stdin: (body === null ? prompt : body.trim() + '\n\n' + prompt) + '\n\n' + hostSection(lb.kind, t, { heavy: !!hv && channel, fullByWorkflow: !!hv && hv.fullByWorkflow === true }),
         env: codexEnv(c.env || process.env, cx.home, cx.auth, key),
         ...(plan.sharedStand ? { standInstructions: `
 
-Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [requestId] [generation]. Start with status, then take and wait for an issued generation. Use that generation for deploy, reset and release. A pending reply keeps its request ID for retry. Record operation outcomes and verified SHA. Keep channel addresses and private replies out of evidence.` } : {}),
+Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [requestId] [generation]. Start with status, then take and wait for an issued generation. Use that generation for deploy, reset and release. A pending reply keeps its request ID for retry. Record operation outcomes and verified SHA. Never bring the stand up or down. Keep channel addresses and private replies out of evidence.` } : {}),
         // project_doc_max_bytes=0: Codex reads no project AGENTS.md at any -C, and the flag beats a trusted
         // .codex/config.toml of the project (measured on codex 0.166.0 and 0.167.0), so a role gets the project rules only from its
         // prompt. The instructions of the run home are not covered by it: check keeps them out of the home.
@@ -676,7 +689,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
     const started = new Date();
     const t0 = process.hrtime.bigint();
     let plan, fin, res = null, svc = null, commitSum = null, svcStop = null, heavy = null, heavySum = null, heavyStop = null;
-    let stand, standStop, launches, standInterrupted, standSummary;
+    let stand, standStop, launches, standInterrupted, standSummary, standFailureCode;
     const callNotes = []; // the adapter's own notes of the call (the compare of the answer)
     try { plan = prepare(prompt, opts); } catch (e) { plan = { label: opts && opts.label, refused: `internal error: ${e.message}` }; }
     if (plan.refused) fin = { outcome: 'refused', error: plan.refused };
@@ -708,8 +721,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           if (g) fin = { outcome: String(g.outcome || 'crashed'), error: g.error || null };
         } catch (e) { fin = { outcome: 'crashed', error: `beforeLaunch threw: ${e.message}` }; }
       }
-      // A signal that came while beforeLaunch ran: no await stands between here and the launch, so this one check keeps
-      // the role from starting.
+      // A stop while the trusted launch checks ran revokes admission before any channel setup.
       if (!fin && stopping) fin = { outcome: 'signalled', error: `the adapter got ${stopping}: the role was not started` };
       if (!fin && plan.sharedStand) {
         const input = {
@@ -718,23 +730,30 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           baseSha: plan.t.standBaseSha, headSha: opts.standHead, stackDeclared: Boolean(plan.t.stack),
         };
         const pinned = value => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : null;
-        standSummary = { callId: input.callId, requested: { baseSha: pinned(input.baseSha), headSha: pinned(input.headSha) } };
+        standSummary = { callId: input.callId, requested: { baseSha: pinned(input.baseSha), headSha: pinned(input.headSha) }, started: false };
+        plan.standStart = () => { standSummary.started = true; };
+        const transition = c.standTransition && (at => c.standTransition(at, standSummary.selection));
+        if (transition) plan.beforeStandGo = () => transition('before-go');
         launches = createLaunches();
         standStop = () => {
           if (!standInterrupted) standInterrupted = stand?.rc === 0 ? stand.close({ stop: true }) : launches.stop();
         };
         enter(standStop);
         if (!standInterrupted) {
-          standSummary.selection = await selectForRole(input, launches);
-          // Let a signal queued alongside the selector's EOF reach the call before opening.
-          await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+          const selection = await selectForRole(input, launches);
+          if (!standInterrupted) {
+            standSummary.selection = selection;
+            if (transition) {
+              try { await transition('before-open'); } catch { fin = { outcome: 'refused', error: 'stand handoff failed' }; }
+            }
+          }
         }
         if (standInterrupted) {
-          delete standSummary.selection;
           fin = { outcome: 'signalled', error: 'shared stand selection interrupted' };
-        } else if (standSummary.selection.decision !== 'shared-stand') {
+        }
+        if (!fin && standSummary.selection.decision !== 'shared-stand') {
           fin = { outcome: 'environment', error: `shared stand: ${standSummary.selection.reason}` };
-        } else {
+        } else if (!fin) {
           const selection = standSummary.selection;
           stand = openStandService({ ...input, selection, baseSha: selection.baseSha, headSha: selection.headSha }, { launches });
           if (stand.rc !== 0) fin = { outcome: 'environment', error: `shared stand: ${stand.reason}` };
@@ -793,9 +812,16 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
       if (!fin && opts && opts.verifyHandoff) {
         try { opts.verifyHandoff(); } catch (e) { fin = { outcome: 'refused', error: e.message }; }
       }
+      if (!fin && c.launch && plan.beforeStandGo) {
+        try { await plan.beforeStandGo(); } catch { fin = { outcome: 'refused', error: 'stand handoff failed' }; }
+      }
       if (!fin && standInterrupted) fin = { outcome: 'signalled', error: 'shared stand call interrupted before launch' };
       if (!fin) {
-        try { res = await launch(plan); fin = settle(plan, res); } catch (e) { fin = { outcome: 'crashed', error: `the launcher threw: ${e.message}` }; }
+        try {
+          if (c.launch) plan.standStart?.();
+          res = await launch(plan);
+          fin = settle(plan, res);
+        } catch (e) { fin = { outcome: 'crashed', error: `the launcher threw: ${e.message}` }; }
       }
       // the heavy runs of the call end with it (a run still going is stopped: "the call ended")
       if (heavy) { try { heavySum = await heavy.close(); } catch (e) { heavySum = { error: e.message }; } }
@@ -818,6 +844,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
         }
       }
       if (standSummary) {
+        if (cyberRefusal(res)) standFailureCode = 'cybersecurity-risk';
         const primary = { outcome: fin.outcome, rc: res?.rc ?? null, verdict: fin.value?.verdict ?? null };
         let reason = null;
         try {
@@ -834,6 +861,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
         else if (stand?.dispose && !stand.dispose()) reason = 'channel-removal-failed';
         standSummary.cleanup = { confirmed: reason === null, reason };
         standSummary.primary = primary;
+        if (standInterrupted) standSummary.signal = stopping;
         if (reason) fin = { outcome: 'environment', error: `shared stand: ${reason}` };
       }
 
@@ -852,11 +880,12 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
       callDir: plan.callDir || null,
     };
     if (opts && opts.stepId) rec.stepId = opts.stepId;
-    if (standSummary) {
-      rec.stand = standSummary;
-      // CLI diagnostics can include tool output. Public records keep the outcome and codes.
-      if (res && !c.launch && fin.outcome !== 'ok' && fin.outcome !== 'environment') rec.error = `tester ${fin.outcome}`;
-      if (res && !c.launch) rec.notes = callNotes;
+    if (plan.sharedStand) {
+      if (standSummary) rec.stand = standSummary;
+      // The private CLI streams retain diagnostics. The public record uses trusted outcomes and selection codes.
+      if (standFailureCode) rec.failureCode = standFailureCode;
+      if (fin.outcome !== 'ok' && fin.outcome !== 'environment') rec.error = `tester ${fin.outcome}`;
+      rec.notes = callNotes;
     }
     if (commitSum) rec.commit = Object.assign({ box: svc.box, answers: svc.answers }, commitSum);
     if (heavySum) rec.heavy = Object.assign({ box: heavy.box, answers: heavy.answers }, heavySum);

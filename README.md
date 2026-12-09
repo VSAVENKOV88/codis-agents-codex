@@ -502,7 +502,9 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 
 Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason. Task overlays and live CoDis deploy confirmation require separate support.
 
-The adapter opens a fresh channel for a shared selection. It grants the tester write access to that channel's requests directory and preserves the ordinary role roots. The call record carries the SHA evidence, role outcome, and cleanup confirmation. A stop interrupts the call's stand processes, and unconfirmed cleanup is an environment result.
+The adapter opens a fresh channel for each shared selection and gives the tester the installed client. The tester can write to that call's requests directory in addition to its ordinary role roots. Cards without the declaration keep the legacy stand instructions.
+
+The parent adapter checks for a delivered stop before opening the channel and before admitting the waiting launcher. A stop after opening interrupts the call's stand processes. The call record carries the pinned revisions, primary role outcome, signal if delivered, and cleanup confirmation. The conductor runs the tester's git and leftovers post-checks after launch, even when interrupted or when stand cleanup remains unconfirmed. Public records carry verdicts and fixed reasons. Diagnostic text belongs in the tester report and private CLI logs.
 
 ## Install
 

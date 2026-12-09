@@ -533,14 +533,21 @@ async function throughConductor(f, launch, extra = {}) {
     }
   }
   assert.ifError(result.threw);
-  return { row: result.results[0], journal, checks };
+  const row = result.results[0];
+  const statusDir = f.file('runs/fixture');
+  fs.mkdirSync(statusDir, { recursive: true });
+  fs.writeFileSync(path.join(statusDir, 'request.json'), JSON.stringify({ args: { tasks: parsed.tasks } }));
+  fs.writeFileSync(path.join(statusDir, 'results.json'), JSON.stringify({ runId: 'fixture', exitCode: 3, results: [row] }));
+  const status = JSON.parse((await run(process.execPath, [require.resolve('../scripts/chain-run'), 'status', statusDir])).stdout);
+  assert.equal(status.state, 'finished');
+  return { row, journal, checks, status };
 }
 
 test('R1/R3/R9/R13 the conductor pins both selections and publishes only safe tester results', async t => {
   const f = fixture(t, { conductor: true });
   const marker = 'private-raw-answer';
   let box, secondHead, prompt;
-  const { row, journal } = await throughConductor(f, plan => {
+  const { row, journal, status } = await throughConductor(f, plan => {
     box = plan.env.CODIS_STAND_BOX;
     prompt = plan.stdin;
     const head = f.git('rev-parse', 'HEAD');
@@ -555,8 +562,8 @@ test('R1/R3/R9/R13 the conductor pins both selections and publishes only safe te
   assert.ok(box);
   assert.ok(prompt.includes(client));
   assert.ok(!prompt.includes('stand.sh take'));
-  assert.ok(!JSON.stringify({ row, journal }).includes(marker));
-  assert.ok(!JSON.stringify({ row, journal }).includes(box));
+  assert.ok(!JSON.stringify({ journal, status }).includes(marker));
+  assert.ok(!JSON.stringify({ journal, status }).includes(box));
 });
 
 test('R13 the legacy Codex prompt keeps the conditional own-stack instructions', async t => {
@@ -586,6 +593,10 @@ test('R7/G1 an unconfirmed channel cleanup still checks the launched tester agai
       return { verdict: 'green', head: f.head, summary: 'fixture' };
     });
   } finally { fs.rmSync = rm; }
+  assertUnconfirmedPostCheck(f, output);
+});
+
+function assertUnconfirmedPostCheck(f, output) {
   const { row, journal, checks } = output;
   const tester = journal.find(r => r.type === 'result' && r.stand);
   assert.equal(tester?.stand.cleanup.confirmed, false, JSON.stringify(row));
@@ -595,7 +606,9 @@ test('R7/G1 an unconfirmed channel cleanup still checks the launched tester agai
   assert.equal(post.argv[post.argv.indexOf('--since') + 1], f.head);
   assert.match(row.why, /app\.js/);
   assert.equal(row.confirmedHead, undefined);
-});
+  assert.ok(journal.findIndex(r => r.type === 'result' && r.stand) < journal.findIndex(r => r.stepKind === 'post'));
+  assert.ok(!journal.some(r => r.stepKind === 'review'));
+}
 
 test('R12.b delivered stop after acceptance and before open or go closes the call', { timeout: 12000 }, async t => {
   for (const boundary of ['before-open', 'before-go']) {
@@ -641,5 +654,188 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
     assert.equal(records[0].outcome, 'signalled');
     assert.deepEqual(records[0].stand.cleanup, { confirmed: true, reason: null });
     assert.equal(Boolean(records[0].stand.release), boundary === 'before-go');
+  }
+});
+
+test('Closure G1 the signalled conductor checks a started tester before finalizing', { timeout: 14000 }, async t => {
+  const name = 'Closure G1 the signalled conductor';
+  const witness = process.env.STAND_ROLE_STOP_CHILD;
+  if (!witness) {
+    const parent = fixture(t);
+    const pidFile = parent.file('tester-started');
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const child = spawn(process.execPath, ['--test', '--test-name-pattern', name, __filename], {
+      env: { ...env, STAND_ROLE_STOP_CHILD: pidFile }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    let log = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk; });
+    const close = once(child, 'close');
+    const pid = await until(() => {
+      assert.equal(child.exitCode, null, log);
+      return fs.existsSync(pidFile) && Number(fs.readFileSync(pidFile, 'utf8'));
+    });
+    process.kill(pid, 'SIGTERM');
+    const [rc, sig] = await close;
+    assert.deepEqual([rc, sig], [0, null], log);
+    assert.match(log, /stop-checked/);
+    return;
+  }
+  const f = fixture(t, { conductor: true });
+  const CR = require('../scripts/chain-run');
+  process.once('SIGTERM', () => CR.beginStop('SIGTERM'));
+  const rm = fs.rmSync;
+  fs.rmSync = (dir, opts) => {
+    if (dir.startsWith(f.file('runs/stand-'))) throw Error('fixture cleanup failure');
+    return rm(dir, opts);
+  };
+  let output;
+  try {
+    output = await throughConductor(f, async () => {
+      fs.appendFileSync(f.file('worktree/app.js'), '// tester changed product\n');
+      const stopped = once(process, 'SIGTERM');
+      fs.writeFileSync(witness, String(process.pid));
+      await stopped;
+      return { verdict: 'green', head: f.head, summary: 'fixture' };
+    });
+  } finally { fs.rmSync = rm; }
+  assertUnconfirmedPostCheck(f, output);
+  assert.equal(output.row.signal, 'SIGTERM');
+  assert.equal(output.journal.find(r => r.type === 'result' && r.stand).stand.signal, 'SIGTERM');
+  process.exitCode = 0;
+  t.diagnostic('stop-checked');
+});
+
+test('Closure G2 a private host case triggers a same-HEAD tester with a fresh channel', async t => {
+  const f = fixture(t, { conductor: true });
+  const profile = f.file('state');
+  fs.mkdirSync(path.join(profile, 'host-checks'));
+  fs.writeFileSync(path.join(profile, 'host-checks/fixture.js'), `// codis-host-cases: R11
+    const [task, head,,, batch] = process.argv.slice(1);
+    const cases = JSON.parse(batch || '[]').map(id => ({ id, mutant: 'red', restored: 'green' }));
+    console.log(JSON.stringify({ task, head, cases, verdict: 'green', log: 'fixture host evidence' }));
+  `);
+  const hostChecks = require('../scripts/codex-chain-options').profiles(profile, { example: 'fixture' }, [f.task]);
+  const privateValues = ['private-host-result-canary', 'HOST_MUTATIONS:'];
+  const ids = [], checked = [];
+  let old;
+  const { readAnswer } = require('../scripts/stand-channel-req');
+  const { row, status, journal, checks } = await throughConductor(f, async plan => {
+    const { CODIS_STAND_CALL: callId, CODIS_STAND_BOX: box, CODIS_STAND_ANSWERS: answers } = plan.env;
+    ids.push(callId);
+    privateValues.push(box, answers);
+    const request = async (...args) => {
+      const result = await run(process.execPath, [client, ...args], { env: plan.env })
+        .catch(e => { if (!e.stdout) throw e; return e; });
+      return JSON.parse(result.stdout);
+    };
+    const reply = await request('status', 'same');
+    if (!old) {
+      const ticket = await request('take', 'first-ticket');
+      old = { box, reply, ticket, bytes: fs.readFileSync(path.join(answers, reply.delivery + '.json')) };
+      if (ticket.generation) await request('cancel', 'first-cancel', ticket.generation);
+      return { verdict: 'environment', head: f.head, summary: privateValues[0],
+        environment: 'HOST_MUTATIONS: R11\n' + answers };
+    }
+    const { delivery } = old.reply;
+    fs.writeFileSync(path.join(answers, delivery + '.json'), old.bytes);
+    checked.push(!fs.existsSync(old.box), reply.callId === callId,
+      readAnswer({ answers }, { callId, requestId: 'same', operation: 'status' }, delivery) === null);
+    if (old.ticket.generation) checked.push((await request('wait', 'old-ticket', old.ticket.generation)).rc === 77);
+    return { verdict: 'environment', head: f.head, summary: box, environment: privateValues[0] };
+  }, { profile, hostChecks });
+  assert.equal(ids.length, 2, JSON.stringify(row));
+  assert.notEqual(ids[0], ids[1]);
+  assert.match(old.ticket.generation || '', /^[a-f0-9]{32}$/, JSON.stringify(old.ticket));
+  assert.deepEqual(checked, [true, true, true, true]);
+  assert.deepEqual(checks.filter(step => step.kind === 'hostcheck').map(step => step.argv[5]), [f.head, f.head]);
+  assert.equal(checks.filter(step => step.kind === 'hostcheck')[1].argv.at(-1), '["R11"]');
+  assert.equal(row.environment, 'tester-reported-environment');
+  const testerResults = journal.filter(r => r.type === 'result' && r.stand);
+  assert.deepEqual(testerResults.map(r => [r.stand.requested.headSha, r.stand.callId]), ids.map(id => [f.head, id]));
+  for (const value of privateValues) {
+    assert.ok(!JSON.stringify(testerResults).includes(value), 'tester step contains private data');
+    assert.ok(!JSON.stringify(status).includes(value), 'finished status contains private data');
+  }
+});
+
+test('R6 addresses stop to the adapter during a live probe and during its normal close', { timeout: 16000 }, async t => {
+  const { publish } = require('../scripts/stand-channel-req');
+  for (const phase of ['request', 'close']) {
+    const f = fixture(t);
+    const channelFile = f.file('cli-channel');
+    const probe = f.file('active-probe');
+    const quit = f.file('cli-quit');
+    f.config.stand.status = `
+      if test -f '${channelFile}'; then
+        printf '%s\\n' "$$" > '${probe}'
+        exec /bin/sleep 20
+      fi
+      true
+    `;
+    f.save();
+    f.stub('codex', `
+      cat >/dev/null
+      while [ "$1" != -o ]; do shift; done
+      printf '%s\\n' '{"ok":true}' > "$2"
+      printf '%s\\n%s\\n%s\\n' "$CODIS_STAND_CALL" "$CODIS_STAND_BOX" "$CODIS_STAND_ANSWERS" > '${channelFile}'
+      while [ ! -f '${quit}' ]; do sleep 0.02; done
+      printf '%s\\n' '{"type":"turn.completed"}'
+    `);
+    const src = `
+      const service = require(${JSON.stringify(require.resolve('../scripts/stand-channel-service'))});
+      const { openStandService } = service;
+      service.openStandService = (...args) => {
+        const channel = openStandService(...args);
+        const { close } = channel;
+        channel.close = opts => {
+          process.send({ close: opts?.stop ? 'stop' : 'normal' });
+          return close(opts);
+        };
+        return channel;
+      };
+      const { createAgent } = require(${JSON.stringify(require.resolve('../scripts/role-exec'))});
+      process.on('message', cfg => {
+        cfg.killGraceMs = 100;
+        delete cfg.launch;
+        cfg.onRecord = record => process.send({ record }, () => process.disconnect());
+        createAgent(cfg)('Test.', ${JSON.stringify(options('test:example#1'))});
+      });
+    `;
+    const child = spawn(process.execPath, ['-e', src], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    const close = once(child, 'close');
+    const messages = [];
+    child.on('message', msg => messages.push(msg));
+    const cfg = f.agentConfig();
+    cfg.codex.bin = f.file('bin/codex');
+    child.send(cfg);
+    const [callId, box, answers] = await until(() => {
+      const fields = fs.existsSync(channelFile) && fs.readFileSync(channelFile, 'utf8').trim().split('\n');
+      return fields?.length === 3 && fields;
+    });
+    publish({ box }, { callId, requestId: 'live', operation: 'take' });
+    const pid = await until(() => fs.existsSync(probe) && Number(fs.readFileSync(probe, 'utf8')));
+    try {
+      if (phase === 'close') {
+        fs.writeFileSync(quit, '');
+        await until(() => messages.find(msg => msg.close === 'normal'));
+      }
+      assert.equal(child.kill('SIGTERM'), true);
+      await until(() => messages.find(msg => msg.close === 'stop'));
+      child.kill('SIGTERM');
+      assert.deepEqual(await close, [143, null]);
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      const records = messages.filter(msg => msg.record).map(msg => msg.record);
+      assert.equal(records.length, 1);
+      const [record] = records;
+      assert.equal(record.stand.signal, 'SIGTERM');
+      assert.equal(record.stand.primary.outcome, phase === 'close' ? 'ok' : 'signalled');
+      assert.deepEqual(record.stand.cleanup, { confirmed: true, reason: null });
+      assert.equal(fs.existsSync(answers), false);
+      assert.equal(messages.filter(msg => msg.close === 'stop').length, 1);
+    } finally {
+      try { process.kill(pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+    }
   }
 });

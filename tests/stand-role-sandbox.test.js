@@ -75,7 +75,7 @@ test('R5/R11/G3 workspace-write permits only the active requests and ordinary ro
   await agent('Test.', options('test:example#sandbox'));
   assert.ok(privateRoot, f.records[0].error);
   assert.equal(f.records[0].outcome, 'crashed');
-  assert.equal(f.records[0].error, 'fixture red');
+  assert.equal(f.records[0].error, 'tester crashed');
   assert.equal(f.records[0].stand.cleanup.confirmed, true);
   assert.ok(fs.existsSync(f.file('worktree/worktree-write')));
   assert.ok(fs.existsSync(f.file('task/task-write')));
