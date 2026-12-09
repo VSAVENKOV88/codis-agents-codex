@@ -6,7 +6,7 @@ key and script, and this file says when and why each one changed. Versions befor
 
 ## 0.4.77 - 2026-12-09
 
-- После ответа владельца обычная остановленная задача возвращается координатору. Журнал сохраняет исходный отчёт и ответ для конкретного запуска и коммита.
+- After the owner answers a question for an ordinary idle stop, its coordinator can continue the task. The ledger binds the answer to the original report, run and commit.
 
 ## 0.4.76 - 2026-12-09
 
