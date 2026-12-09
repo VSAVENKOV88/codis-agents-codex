@@ -197,7 +197,10 @@ if (require.main === module) {
   if (L.error) die('stand: refused - ' + L.error, 78);
   const { config, stand } = L;
   const cmd = a[0];
-  if (cmd === 'check') process.exit(0);
+  if (cmd === 'check') {
+    if (a.includes('--report-codis') && stand.codis) console.log('codis');
+    process.exit(0);
+  }
   if (cmd === 'freshness') {
     const r = freshness(config, { target: opt('--target'), wt: opt('--wt') });
     console.log(freshnessText(r));

@@ -82,7 +82,7 @@ if [[ $cmd == take || $cmd == release || $cmd == reset ]]; then
   _st_load_registration || { print -u2 "stand: registration modules unavailable"; exit 73; }
 fi
 source "$H/slots.zsh" || exit $?
-_st_err=$(node "$H/stand.js" check 2>&1) || { print -u2 -r -- "$_st_err"; exit 78 }
+ST_ADAPTER=$(node "$H/stand.js" check --report-codis 2>&1) || { print -u2 -r -- "$ST_ADAPTER"; exit 78 }
 PROJECT=$(node "$H/stand.js" get project)
 MEMLIM=$(node "$H/stand.js" get memLimitMB)
 STCWD=$(node "$H/stand.js" get cwd)   # stand.cwd, or repoDir without it: where the project's commands run
@@ -109,6 +109,10 @@ _st_cmd() {
 }
 # Reconcile CoDis storage before the project reset and retire sources only after success, under the operation lock.
 _st_reset() {
+  if [[ -z $ST_TASK_CONTEXT && $ST_ADAPTER != codis ]]; then
+    _st_cmd reset
+    return $?
+  fi
   node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&- || return $?
   if [[ -z $ST_TASK_CONTEXT ]]; then
     _st_cmd reset || return $?
