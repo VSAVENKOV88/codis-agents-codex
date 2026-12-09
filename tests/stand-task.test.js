@@ -572,6 +572,12 @@ test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset
       ]));
       await reset();
       assert.ok(fs.existsSync(task), 'a stopped container still holds a bind');
+      const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
+      fs.writeFileSync(override, JSON.stringify([
+        ...rows, { Id: outsider, State: { Running: false }, Mounts: [{ Type: 'bind', Source: fakes.example.dir }] },
+      ]));
+      await reset();
+      assert.ok(fs.existsSync(task), 'a bind of a nested fake source retains the whole set');
       fs.writeFileSync(override, JSON.stringify([rows[1]]));
       await reset();
       assert.ok(fs.existsSync(task), 'partial inspect cannot prove release');
