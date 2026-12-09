@@ -7,6 +7,7 @@ const { realish } = require('./role-roots');
 
 const sha = /^[a-f0-9]{40}$/i;
 const containerId = /^[a-f0-9]{12,64}$/;
+const resourceRoot = ({ codis, project }) => path.join(codis.stateHome, '.codis-agents', project);
 
 function inspectBase({ project, codis }, options) {
   function docker(args) {
@@ -55,7 +56,7 @@ function bindCodis(config, trustedPath) {
     const { script, stateHome, docker, address } = codis;
     const cwd = path.dirname(script);
     const receipt = path.join(stateHome, project, 'state.json');
-    const root = path.join(stateHome, '.codis-agents', project);
+    const root = resourceRoot(config.stand);
     const node = fs.realpathSync.native(process.execPath);
     const files = [script, docker, node];
     if (![...files, config.stand.cwd || config.repoDir, stateHome, receipt, root].every(trustedPath)) return null;
@@ -88,4 +89,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { bindCodis, inspectBase, cli };
+module.exports = { bindCodis, inspectBase, cli, resourceRoot };

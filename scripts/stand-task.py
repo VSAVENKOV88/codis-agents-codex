@@ -459,6 +459,9 @@ class Store:
         return str(entry / "task.json")
 
     def reset(self, confirmed):
+        if not confirmed:
+            # Reconcile durable bindings before the project command can affect the stand.
+            self.sweep()
         for entry in self.entries():
             state = self.state(entry)
             if state["kind"] not in {"mounted", "resetting"}:

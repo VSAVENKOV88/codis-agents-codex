@@ -8,7 +8,7 @@ const { createHash } = require('node:crypto');
 const helper = path.join(__dirname, 'stand-task.py');
 const args = (operation, context) => ['-I', helper, operation, JSON.stringify(context)];
 
-function findPython(env, trustedPath) {
+function findPython(env, trustedPath = () => true) {
   for (const dir of (env.PATH || '').split(path.delimiter).filter(Boolean)) {
     try {
       const file = fs.realpathSync.native(path.join(dir, 'python3'));
@@ -60,6 +60,22 @@ function runTask(operation, context, details) {
   }
 }
 
+function cliResetContext() {
+  const { stand, error } = require('./stand').loadStand();
+  if (error) throw new Error(error);
+  if (!stand.codis) return null;
+  const root = require('./stand-codis').resourceRoot(stand);
+  try {
+    if (!fs.lstatSync(root).isDirectory() || fs.realpathSync.native(root) !== root)
+      throw new Error('Invalid stand task store');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  // The direct CLI loads the pinned project config and uses the caller's executable search path.
+  return { root, python: findPython(process.env) };
+}
+
 if (require.main === module) {
   const [operation, input] = process.argv.slice(2);
   if (operation === 'lease') {
@@ -72,6 +88,10 @@ if (require.main === module) {
     process.exitCode = result.status ?? 78;
   } else {
     try {
+      if (input === '' && (operation === 'resetting' || operation === 'reset')) {
+        const context = cliResetContext();
+        process.exit(context && runTask(operation, context).reason ? 77 : 0);
+      }
       const { task, codis, admission } = JSON.parse(fs.readFileSync(input, 'utf8'));
       if (operation === 'issue' && !task) process.exit(0);
       if (operation === 'issue') {

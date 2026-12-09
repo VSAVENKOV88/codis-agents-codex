@@ -506,6 +506,8 @@ A full Codex tester with shared stand acceptance may declare `"STAND_TASK": "ove
 
 Configure `stand.codis` in the trusted project config with `script` (the absolute path to the CoDis stand CLI), `stateHome` (the absolute path to the stand state directory), `docker` (the absolute path to the Docker executable), and `address` (the public stand URL). Set `ownerStackReadOnly` to the owner's Compose project. Keep the tool and state outside the tester's writable roots. The adapter verifies the server and builder image-base labels and the deploy receipt for the active holder and full commit. Without a declaration, deploy preserves the current settings. An explicit empty JSON object clears them.
 
+The channel and the stand CLI reconcile the project's saved task bindings before reset. If recovery is unconfirmed, the project reset is refused. A successful reset through `take`, `reset`, or `release` retires the released mount sources. Pending issues and pinned task versions remain available.
+
 Task snapshots use Python 3.9 or later and a local filesystem with kernel file locks. Each declaration is limited to 64 KiB of JSON, 1 MiB of CA data, and 64 MiB and 4,096 entries across the fake trees. The project limit is 256 MiB, 16,384 fake entries, and 16 sets including pinned versions, pending copies, and copies that may still be mounted. The adapter keeps a mounted copy until a successful reset. Fake commands and files are trusted project code that runs in the stand's containers.
 
 The adapter opens a fresh channel for each shared selection and gives the tester the installed client. The tester can write to that call's requests directory in addition to its ordinary role roots. Cards without the declaration keep the legacy stand instructions.

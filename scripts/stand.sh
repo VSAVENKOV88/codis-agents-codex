@@ -107,14 +107,14 @@ _st_cmd() {
     ( cd -- "$STCWD" || exit 66; zsh -c "$c" )
   fi
 }
-# A successful CoDis reset confirms that bind sources may be retired under the operation lock.
+# Reconcile CoDis storage before the project reset and retire sources only after success, under the operation lock.
 _st_reset() {
-  if [[ -z $ST_TASK_CONTEXT ]]; then
-    _st_cmd reset
-    return $?
-  fi
   node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&- || return $?
-  node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+  if [[ -z $ST_TASK_CONTEXT ]]; then
+    _st_cmd reset || return $?
+  else
+    node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+  fi
   node "$H/stand-task.js" reset "$ST_TASK_CONTEXT" 3>&-
 }
 # Is the ticket free right now (a lock attempt in a subshell: its fd closes with it, the holder's lock is untouched).
