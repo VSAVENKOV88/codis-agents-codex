@@ -1805,7 +1805,8 @@ function status(argv) {
     const waited = Math.round((Date.now() - t0) / 1000);
     if (s.state !== 'running' || (a.watch && s.coordinator?.some(row => row.stage === 'analysis')) || Date.now() - t0 >= max * 1000) {
       process.stdout.write(JSON.stringify(Object.assign({ max, waited }, s)) + '\n');
-      process.exit(CODES[s.state]);
+      process.exitCode = CODES[s.state];
+      return;
     }
     setTimeout(tick, Math.min(1000, Math.max(50, max * 1000 - (Date.now() - t0))));
   })();
