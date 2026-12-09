@@ -10,7 +10,7 @@ const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseTasks, taskTable } = require('../scripts/chain-run');
 const { createAgent } = require('../scripts/role-exec');
-const { fixture, options, client, run } = require('./fixtures/stand-role');
+const { fixture, options, client, run, project, requester } = require('./fixtures/stand-role');
 
 async function until(fn) {
   for (let i = 0; i < 180; i++, await delay(20)) {
@@ -824,6 +824,53 @@ test('R1/R3/R9/R13 the conductor pins both selections and publishes only safe te
   assert.ok(!prompt.includes('stand.sh take'));
   assert.ok(!JSON.stringify({ journal, status }).includes(marker));
   assert.ok(!JSON.stringify({ journal, status }).includes(box));
+});
+
+test('T8 the conductor carries the declaration through the client to a confirmed CoDis deploy', { timeout: 23000 }, async t => {
+  for (const declared of [true, false]) {
+    const f = project(t, { conductor: true });
+    const ca = f.file('task/ca.pem');
+    const fake = f.file('task/fake');
+    const declaration = f.file('task/overlay.json');
+    fs.mkdirSync(fake);
+    fs.writeFileSync(ca, 'private-ca-bytes');
+    fs.writeFileSync(path.join(fake, 'fake.js'), 'private-fake-bytes');
+    fs.writeFileSync(declaration, JSON.stringify({ ca, fakes: { example: { dir: fake, run: ['true'] } } }));
+    if (declared) f.task.STAND_TASK = 'overlay.json';
+    f.env.STAND_TASK = declaration;
+    f.save();
+    let box, deployed, observed;
+    const { journal, row, status } = await throughConductor(f, async plan => {
+      box = plan.env.CODIS_STAND_BOX;
+      fs.writeFileSync(ca, 'changed-ca');
+      fs.writeFileSync(path.join(fake, 'fake.js'), 'changed-fake');
+      const request = requester(plan);
+      const { generation } = await request('take', 'take');
+      assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+      deployed = await request('deploy', 'deploy', generation);
+      assert.equal(deployed.rc, 0);
+      assert.equal(deployed.commit, f.head);
+      assert.equal(deployed.address, f.config.stand.codis.address);
+      observed = JSON.parse(fs.readFileSync(f.calls, 'utf8'));
+      return { verdict: 'environment', head: f.head, summary: 'fixture stops after deploy' };
+    });
+    const tester = journal.find(r => r.type === 'result' && r.stand);
+    assert.ok(tester?.stand.cleanup.confirmed, JSON.stringify(row));
+    assert.equal(tester.stand.primary.verdict, 'environment');
+    assert.ok(observed, JSON.stringify(row));
+    assert.equal(Boolean(observed.task), declared, 'task path must come from the conductor card');
+    assert.equal(observed.ca, declared ? 'private-ca-bytes' : undefined);
+    assert.equal(observed.body, declared ? 'private-fake-bytes' : undefined);
+    if (declared) {
+      assert.ok(observed.task.startsWith(f.resourceStore + path.sep));
+      assert.equal(fs.existsSync(observed.task), false);
+    }
+    assert.equal(fs.existsSync(path.dirname(box)), false);
+    assert.equal(fs.existsSync(f.mount), false);
+    const publicOutput = JSON.stringify({ deployed, journal, status });
+    for (const secret of [declaration, f.resourceStore, 'private-ca-bytes', 'private-fake-bytes'])
+      assert.ok(!publicOutput.includes(secret));
+  }
 });
 
 test('R13 the legacy Codex prompt keeps the conditional own-stack instructions', async t => {

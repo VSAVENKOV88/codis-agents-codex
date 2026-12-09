@@ -5,58 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { fixture, options, client, run } = require('./fixtures/stand-role');
-
-function project(t) {
-  const f = fixture(t);
-  const stateHome = f.file('project-state');
-  const store = path.join(stateHome, f.config.stand.project);
-  const script = f.file('project-cli.js');
-  const calls = f.file('project-calls');
-  fs.mkdirSync(store, { recursive: true });
-  fs.writeFileSync(script, `
-    const fs = require('node:fs');
-    const cp = require('node:child_process');
-    const path = require('node:path');
-    if (process.argv[2] === 'reset') {
-      if (process.argv[3] !== '--project' || process.argv[4] !== ${JSON.stringify(f.config.stand.project)}) process.exit(63);
-      process.exit(0);
-    }
-    const [op, wt, projectFlag, project, holderFlag, holder, taskFlag, task] = process.argv.slice(2);
-    if (op !== 'deploy' || projectFlag !== '--project' || holderFlag !== '--holder' ||
-        (task && taskFlag !== '--task') || process.env.STAND_TASK || process.env.SECRET_CANARY) process.exit(63);
-    const commit = cp.execFileSync('/usr/bin/git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8' }).trim();
-    const settings = task && JSON.parse(fs.readFileSync(task, 'utf8'));
-    const ca = settings?.ca && fs.readFileSync(settings.ca, 'utf8');
-    const fake = settings?.fakes?.example;
-    const body = fake && fs.readFileSync(path.join(fake.dir, 'fake.js'), 'utf8');
-    fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ wt, holder, task, settings, ca, body }) + '\\n');
-    const overlay = ${JSON.stringify(f.file('active-overlay'))};
-    if (task && !Object.keys(settings).length) fs.unlinkSync(overlay);
-    const actualHolder = fs.existsSync(${JSON.stringify(f.file('stale-receipt'))}) ? 'old-holder' : holder;
-    fs.writeFileSync(path.join(process.env.STAND_HOME, project, 'state.json'),
-      JSON.stringify({ status: 'ok', commit, wt, holder: actualHolder, extra: 'x'.repeat(5000) }));
-  `);
-  const docker = f.file('bin/docker');
-  const labels = ['server', 'builder'].map((name, i) => ({ Id: (i + 1).toString().repeat(64), Config: { Labels: {
-    'com.docker.compose.project': f.config.stand.project, 'com.docker.compose.service': name,
-    'codis.stand.project': f.config.stand.project, 'codis.stand.base': f.base,
-  } } }));
-  f.stub('docker', `case "$1" in
-    ps) printf '%s\\n' ${labels.map(object => object.Id).join(' ')} ;;
-    inspect) printf '%s\\n' '${JSON.stringify(labels)}' ;;
-    *) exit 61 ;;
-  esac`);
-  f.stub('sysctl', "echo 'total = 30000,00M  used = 1000,00M  free = 20000,00M (encrypted)'");
-  f.stub('memory_pressure', "echo 'System-wide memory free percentage: 20%'");
-  f.stub('vm_stat', "printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapouts: 0.\\n'");
-  f.stub('df', "printf 'Filesystem 1M-blocks Used Available Capacity Mounted\\n/dev/test 100000 99679 321 100%% /\\n'");
-  f.config.ownerStackReadOnly = 'owner';
-  f.config.stand.cwd = f.file('bin');
-  f.config.stand.codis = { script, stateHome, docker, address: 'http://127.0.0.1:8080/' };
-  delete f.config.stand.imageBase;
-  return { ...f, calls, stateHome };
-}
+const { project, options, requester, run } = require('./fixtures/stand-role');
 
 test('T3/T4/T7 deploy uses pinned resources, a readable full project state, and a fresh copy after reset', { timeout: 24000 }, async t => {
   const f = project(t);
@@ -118,16 +67,6 @@ test('T3/T4/T7 deploy uses pinned resources, a readable full project state, and 
   assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
   assert.equal(launched, true);
 });
-
-function requester(plan) {
-  return async (...argv) => {
-    const result = await run(process.execPath, [client, ...argv], { env: plan.env }).catch(error => {
-      if (!error.stdout) throw error;
-      return error;
-    });
-    return JSON.parse(result.stdout);
-  };
-}
 
 for (const explicit of [false, true]) {
   test(`T8 ${explicit ? 'empty declaration clears' : 'absent declaration retains'} an active project overlay`,
@@ -329,3 +268,150 @@ test('T7.a a failed binding publication does not pin the failed declaration for 
     await run('python3', ['-I', path.join(__dirname, 'fixtures/stand-task-binding.py'),
       path.resolve(__dirname, '../scripts/stand-task.py')]);
   });
+
+test('T7.a a CoDis call without a declaration checks recovery before project reset', { timeout: 15000 }, async t => {
+  const f = project(t);
+  f.save();
+  const task = 'a'.repeat(64);
+  const input = seedInput(f);
+  await withTaskLease(f, task, input, async () => {});
+  const bindings = path.join(f.resourceStore, 'bindings');
+  const binding = path.join(bindings, task);
+  const pending = binding + '.pending';
+  const candidate = JSON.parse(fs.readFileSync(binding, 'utf8'));
+  const recovery = JSON.stringify({ previous: candidate, candidate });
+
+  for (const bytes of [
+    'unreadable',
+    JSON.stringify({ previous: candidate, candidate: { ...candidate, version: '0'.repeat(32) } }),
+  ]) {
+    fs.writeFileSync(pending, bytes);
+    let refused;
+    await f.agent({ async launch(plan) {
+      const request = requester(plan);
+      const { generation } = await request('take', 'take');
+      refused = await request('wait', 'wait', generation);
+      return { output: '{"ok":true}' };
+    } })('Test.', options('test:example#1'));
+    assert.equal(fs.existsSync(f.resets), false, 'project reset ran before checking the binding');
+    assert.equal(refused?.rc, 77);
+    assert.equal(fs.readFileSync(pending, 'utf8'), bytes);
+  }
+
+  fs.writeFileSync(pending, recovery);
+  let holding;
+  const agent = f.agent({ async launch(plan) {
+    const request = requester(plan);
+    const { generation } = await request('take', 'take');
+    holding = await request('wait', 'wait', generation);
+    return { output: '{"ok":true}' };
+  } });
+  assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
+  assert.equal(holding?.phase, 'holding');
+  assert.equal(fs.readFileSync(f.resets, 'utf8'), 'reset\nreset\n');
+  assert.equal(fs.existsSync(pending), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(binding, 'utf8')), candidate);
+});
+
+function seedInput(f) {
+  const input = f.file('task/reset-fixture.json');
+  fs.writeFileSync(input, '{"env":{"EXAMPLE":"fixture"}}');
+  return input;
+}
+
+async function withTaskLease(f, task, input, use) {
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const context = { root: f.resourceStore, task, call: 'fixture-' + task, input, roots: [f.file('task')] };
+  const helper = path.resolve(__dirname, '../scripts/stand-task.py');
+  const args = op => ['-I', helper, op, JSON.stringify(context)];
+  const lease = spawn('python3', args('lease'));
+  const close = once(lease, 'close');
+  try {
+    const [data] = await once(lease.stdout, 'data');
+    assert.deepEqual(JSON.parse(data.toString()), { result: null });
+    await use(async () => JSON.parse((await run('python3', [
+      ...args('expose'), JSON.stringify({ ticket: 'previous-ticket', holder: 'previous-holder' }),
+    ])).stdout).result);
+  } finally {
+    lease.kill('SIGKILL');
+    await close;
+  }
+}
+
+for (const operation of ['take', 'reset', 'release']) {
+  test(`T7.c ordinary CLI ${operation} collects only sources freed by successful reset`, { timeout: 17000 }, async t => {
+    const f = project(t);
+    const { spawn } = require('node:child_process');
+    const { once } = require('node:events');
+    const readline = require('node:readline');
+    const script = path.resolve(__dirname, '../scripts/stand.sh');
+    const env = { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') };
+    f.config.stand.status = 'true';
+    f.config.stand.reset = [
+      JSON.stringify(process.execPath), JSON.stringify(f.config.stand.codis.script), 'reset --project {project}',
+    ].join(' ');
+    f.save();
+    const opts = { env, cwd: f.file('worktree') };
+    const cli = async action => {
+      const result = await run('zsh', [script, action], opts).catch(error => error);
+      return result.code ?? 0;
+    };
+    const holders = [];
+    async function take() {
+      const child = spawn('zsh', [script, 'take'], opts);
+      const closed = once(child, 'close');
+      holders.push({ child, closed });
+      const lines = readline.createInterface({ input: child.stdout });
+      try {
+        for await (const line of lines)
+          if (line.includes('ticket taken by')) return 0;
+        return (await closed)[0];
+      } finally {
+        lines.close();
+      }
+    }
+
+    try {
+      if (operation !== 'take') assert.equal(await take(), 0);
+      const input = seedInput(f);
+      const old = 'b'.repeat(64);
+      const adjacent = 'c'.repeat(64);
+      let mounted;
+      await withTaskLease(f, old, input, async expose => { mounted = await expose(); });
+      fs.writeFileSync(f.mount, mounted);
+      await withTaskLease(f, adjacent, input, async () => {
+        const sets = path.join(f.resourceStore, 'sets');
+        const neighbor = fs.readdirSync(sets).map(name => path.join(sets, name))
+          .find(dir => {
+            const record = JSON.parse(fs.readFileSync(path.join(dir, 'record'), 'utf8'));
+            return record.kind === 'pending' && record.call === 'fixture-' + adjacent;
+          });
+        assert.ok(neighbor, 'live neighboring issue');
+        const reset = operation === 'take' ? take : () => cli(operation);
+        fs.writeFileSync(f.file('fail-reset'), '');
+        assert.equal(await reset(), 31);
+        assert.equal(fs.readFileSync(f.mount, 'utf8'), mounted);
+        assert.ok(fs.existsSync(mounted), 'failed reset must retain source');
+        assert.ok(fs.existsSync(neighbor));
+        fs.unlinkSync(f.file('fail-reset'));
+        if (operation === 'release') {
+          assert.equal(await take(), 0);
+          const replacement = 'd'.repeat(64);
+          await withTaskLease(f, replacement, input, async expose => { mounted = await expose(); });
+          fs.writeFileSync(f.mount, mounted);
+        }
+        assert.equal(await reset(), 0);
+        assert.equal(fs.existsSync(f.mount), false);
+        assert.equal(fs.existsSync(mounted), false, 'confirmed reset must retire source');
+        assert.ok(fs.existsSync(neighbor), 'live neighboring issue must survive');
+        assert.ok(fs.existsSync(path.join(f.resourceStore, 'bindings', old)), 'pinned version must survive');
+      });
+    } finally {
+      for (const { child, closed } of holders) {
+        child.kill('SIGTERM');
+        await closed;
+      }
+    }
+  });
+}
