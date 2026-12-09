@@ -237,6 +237,10 @@ function openCall(options, startCli = runCli) {
     return snapshot();
   }
 
+  function isCurrentTicket(ticket) {
+    return Boolean(ticket) && ticket === active && ticket.takeExit === undefined;
+  }
+
   function dispatch({ operation, generation }) {
     if (!admitted) return { rc: 77, phase: 'denied' };
     if (execution && closed) return { rc: 77, phase: 'closed' };
@@ -250,7 +254,7 @@ function openCall(options, startCli = runCli) {
     if (closed) return { rc: 77, phase: 'closed' };
     if (operation === 'take') return take();
     if (ticket?.pending?.operation === 'release' && operation === 'release') return ticket.pending.result;
-    if (!ticket || ticket !== active || ticket.takeExit !== undefined) {
+    if (!isCurrentTicket(ticket)) {
       if (operation === 'release') return ticket ? { ...snapshot(ticket), rc: 0 } : { rc: 0 };
       return { rc: 77 };
     }
@@ -277,6 +281,10 @@ function openCall(options, startCli = runCli) {
   }
 
   return {
+    hasIssuedGeneration(generation) {
+      const ticket = generations.get(generation);
+      return isCurrentTicket(ticket) && Boolean(ticket.owner);
+    },
     async request(input) {
       if (!validRequest(input, callId)) return { rc: 64 };
       const signature = JSON.stringify([input.operation, input.generation]);

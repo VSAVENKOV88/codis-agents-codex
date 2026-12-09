@@ -203,7 +203,11 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
 
   async function dispatch(input) {
     const { operation } = input;
-    if (changing && ['deploy', 'reset', 'release'].includes(operation)) return { rc: 75 };
+    if (changing) {
+      // Only a deploy with an issued ticket can be refused as busy.
+      if (operation === 'deploy') return { rc: adapter.hasIssuedGeneration(input.generation) ? 75 : 77 };
+      if (operation === 'reset' || operation === 'release') return { rc: 75 };
+    }
     if (operation === 'take' || operation === 'reset' || operation === 'deploy') {
       const changes = operation !== 'take';
       if (changes) changing = true;

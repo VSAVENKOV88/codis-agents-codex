@@ -182,12 +182,14 @@ function fixture(t) {
   const spawned = [];
   const heldExits = [];
   const blockers = [];
+  let closingFixtures = false;
   function track(child) {
     child.closed = new Promise(resolve => child.once('close', resolve));
     spawned.push(child);
     return child;
   }
   t.after(async () => {
+    closingFixtures = true;
     for (const flush of heldExits) flush();
     for (const child of blockers) if (!child.stdin.writableEnded) child.stdin.end();
     await Promise.all(services.map(service => service.close({ stop: true })));
@@ -246,7 +248,7 @@ function fixture(t) {
           // Leave the cached generation live in the service while a real successor takes the host lock.
           const emit = child.emit.bind(child);
           child.emit = (event, ...values) => {
-            if (event !== 'close') return emit(event, ...values);
+            if (event !== 'close' || closingFixtures) return emit(event, ...values);
             heldExits.push(() => emit(event, ...values));
             return true;
           };
@@ -791,7 +793,9 @@ test('D02/07/12 busy deploy answers follow ticket state and survive reset comple
   assert.equal((await neighbour.send('status', 'still-holding')).generation, neighbourToken);
   assert.equal((await neighbour.send('release', 'release-neighbour', neighbourToken)).rc, 0);
   assert.equal((await owner.send('wait', 'wait-next', next)).phase, 'holding');
-  assert.equal(withoutDelivery(await owner.cli('deploy', 'waiting-current', next)).rc, 77);
+  assert.deepEqual(withoutDelivery(await owner.cli('deploy', 'waiting-current', next)), {
+    callId: 'owner', requestId: 'waiting-current', rc: 77,
+  });
   await duringReset('replacement', next, [['completed', current, 77], ['current', next, 75]], 0, 1);
 
   assert.equal((await owner.cli('deploy', 'fresh-after-reset', next)).rc, 0);
