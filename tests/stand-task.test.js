@@ -269,8 +269,9 @@ test('T7.a a failed binding publication does not pin the failed declaration for 
       path.resolve(__dirname, '../scripts/stand-task.py')]);
   });
 
-test('T7.a a CoDis call without a declaration checks recovery before project reset', { timeout: 15000 }, async t => {
+test('T7.a both CoDis take paths check recovery before project reset without a declaration', { timeout: 18000 }, async t => {
   const f = project(t);
+  configureOrdinaryReset(f);
   f.save();
   const task = 'a'.repeat(64);
   const input = seedInput(f);
@@ -286,6 +287,15 @@ test('T7.a a CoDis call without a declaration checks recovery before project res
     JSON.stringify({ previous: candidate, candidate: { ...candidate, version: '0'.repeat(32) } }),
   ]) {
     fs.writeFileSync(pending, bytes);
+    await assert.rejects(run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), 'take'], {
+      env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') },
+      cwd: f.file('worktree'),
+    }), error => {
+      assert.equal(fs.existsSync(f.resets), false, 'ordinary CLI ran project reset before checking the binding');
+      assert.equal(error.code, 77);
+      return true;
+    });
+    assert.equal(fs.readFileSync(pending, 'utf8'), bytes);
     let refused;
     await f.agent({ async launch(plan) {
       const request = requester(plan);
@@ -319,6 +329,13 @@ function seedInput(f) {
   return input;
 }
 
+function configureOrdinaryReset(f) {
+  f.config.stand.status = 'true';
+  f.config.stand.reset = [
+    JSON.stringify(process.execPath), JSON.stringify(f.config.stand.codis.script), 'reset --project {project}',
+  ].join(' ');
+}
+
 async function withTaskLease(f, task, input, use) {
   const { spawn } = require('node:child_process');
   const { once } = require('node:events');
@@ -347,10 +364,7 @@ for (const operation of ['take', 'reset', 'release']) {
     const readline = require('node:readline');
     const script = path.resolve(__dirname, '../scripts/stand.sh');
     const env = { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') };
-    f.config.stand.status = 'true';
-    f.config.stand.reset = [
-      JSON.stringify(process.execPath), JSON.stringify(f.config.stand.codis.script), 'reset --project {project}',
-    ].join(' ');
+    configureOrdinaryReset(f);
     f.save();
     const opts = { env, cwd: f.file('worktree') };
     const cli = async action => {
