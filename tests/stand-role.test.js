@@ -496,6 +496,7 @@ async function throughConductor(f, launch, extra = {}) {
   let result;
   try { result = await CR.runScript({
     host: 'codex', runId: 'fixture', steps, callsDir: f.file('state'), profile: extra.profile,
+    onTaskEnd: (key, result) => steps.finish(key, result),
     adapter: { codexHome: home, bin: path.join(__dirname, 'fixtures/chain-run/bin/codex'), hostChecks: extra.hostChecks },
     args: { owner: 'Fixture', tasks: parsed.tasks, config: {
       ...f.config, configPath: f.file('project.json'), scriptsDir: path.resolve(__dirname, '../scripts'),
@@ -507,6 +508,7 @@ async function throughConductor(f, launch, extra = {}) {
       if (role === 'prog') return { output: JSON.stringify({ status: 'ready', changedFiles: [], commits: [], head: f.git('rev-parse', 'HEAD'),
         mutations: '', fullRun: '', acceptance: null, questions: [], summary: '' }) };
       assert.equal(role, 'test');
+      if (extra.launchTester) return extra.launchTester(plan);
       return { output: JSON.stringify(await launch(plan)) };
     },
     exec: async step => {
@@ -596,17 +598,23 @@ test('R7/G1 an unconfirmed channel cleanup still checks the launched tester agai
   assertUnconfirmedPostCheck(f, output);
 });
 
-function assertUnconfirmedPostCheck(f, output) {
+function assertUnconfirmedPostCheck(f, output, primary = { outcome: 'ok', verdict: 'green' }) {
   const { row, journal, checks } = output;
   const tester = journal.find(r => r.type === 'result' && r.stand);
   assert.equal(tester?.stand.cleanup.confirmed, false, JSON.stringify(row));
-  assert.equal(tester.stand.primary.verdict, 'green');
+  assert.equal(tester.stand.primary.outcome, primary.outcome);
+  assert.equal(tester.stand.primary.verdict, primary.verdict);
   const post = checks.find(step => step.kind === 'post');
   assert.ok(post, JSON.stringify(row));
   assert.equal(post.argv[post.argv.indexOf('--since') + 1], f.head);
   assert.match(row.why, /app\.js/);
   assert.equal(row.confirmedHead, undefined);
-  assert.ok(journal.findIndex(r => r.type === 'result' && r.stand) < journal.findIndex(r => r.stepKind === 'post'));
+  const testerEnd = journal.findIndex(r => r.type === 'result' && r.stand);
+  const postIntent = journal.findIndex(r => r.stepKind === 'post');
+  const postId = journal[postIntent].stepId;
+  assert.ok(testerEnd < postIntent);
+  assert.ok(journal.findIndex(r => r.type === 'result' && r.stepId === postId) > postIntent);
+  assert.ok(journal.findIndex(r => r.type === 'end') > journal.findLastIndex(r => r.type === 'result'));
   assert.ok(!journal.some(r => r.stepKind === 'review'));
 }
 
@@ -705,17 +713,20 @@ test('Closure G1 the signalled conductor checks a started tester before finalizi
     if (dir.startsWith(f.file('runs/stand-'))) throw Error('fixture cleanup failure');
     return rm(dir, opts);
   };
+  f.stub('tester', `
+    cat >/dev/null
+    printf '%s\\n' '// tester changed product' >> app.js
+    printf '%s\\n' "$PPID" > '${witness}'
+    exec /bin/sleep 20
+  `);
+  const { spawnRole } = require('../scripts/role-exec');
   let output;
   try {
-    output = await throughConductor(f, async () => {
-      fs.appendFileSync(f.file('worktree/app.js'), '// tester changed product\n');
-      const stopped = once(process, 'SIGTERM');
-      fs.writeFileSync(witness, String(process.pid));
-      await stopped;
-      return { verdict: 'green', head: f.head, summary: 'fixture' };
+    output = await throughConductor(f, null, {
+      launchTester: plan => spawnRole({ ...plan, bin: f.file('bin/tester') }, { ceilingMs: 12000, graceMs: 100 }),
     });
   } finally { fs.rmSync = rm; }
-  assertUnconfirmedPostCheck(f, output);
+  assertUnconfirmedPostCheck(f, output, { outcome: 'signalled', verdict: null });
   assert.equal(output.row.signal, 'SIGTERM');
   assert.equal(output.journal.find(r => r.type === 'result' && r.stand).stand.signal, 'SIGTERM');
   process.exitCode = 0;
