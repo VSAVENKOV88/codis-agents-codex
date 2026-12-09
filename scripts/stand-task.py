@@ -229,6 +229,12 @@ def known_origin(origin):
             and fullmatch(r"[a-z0-9][a-z0-9_-]*", origin.get("project")))
 
 
+def retained_source(state):
+    kind = state["kind"]
+    # A legacy release marker could have been published before mount or overlay verification.
+    return kind in {"mounted", "resetting"} or (kind == "released" and not known_origin(state.get("origin")))
+
+
 def overlaps(a, b):
     # A bind of either a parent or a descendant can still depend on this set.
     if sys.platform == "darwin":
@@ -351,7 +357,7 @@ class Store:
         for entry in self.entries():
             state = self.state(entry)
             kind = state["kind"]
-            if kind in {"mounted", "resetting"} or entry.name in reachable:
+            if retained_source(state) or entry.name in reachable:
                 continue
             if kind == "pending" and (state["call"] in live):
                 continue
@@ -521,7 +527,7 @@ class Store:
         remaining = uncertain = 0
         for entry in self.entries():
             state = self.state(entry)
-            if state["kind"] not in {"mounted", "resetting"}:
+            if not retained_source(state):
                 continue
             if not confirmed:
                 if state["kind"] == "mounted" and known_origin(state.get("origin")):
