@@ -339,8 +339,9 @@ function configureOrdinaryReset(f) {
 }
 
 function fixtureOrigin(f) {
-  return { version: 1, endpoint: path.join(fs.realpathSync('/var/run'), 'docker.sock'),
-    engine: 'engine-a', project: f.config.stand.project };
+  let endpoint = path.join(fs.realpathSync.native('/var/run'), 'docker.sock');
+  if (fs.existsSync(endpoint)) endpoint = fs.realpathSync.native(endpoint);
+  return { version: 1, endpoint, engine: 'engine-a', project: f.config.stand.project };
 }
 
 async function withTaskLease(f, task, input, use, { legacy = false } = {}) {
@@ -590,7 +591,7 @@ test('Closure G2 uses the same local endpoint for image-base admission and actua
     const f = project(t);
     const foreign = f.commit('Dockerfile', 'FROM foreign\n');
     f.git('reset', '--hard', f.head);
-    const endpoint = path.join(fs.realpathSync('/var/run'), 'docker.sock');
+    const endpoint = fixtureOrigin(f).endpoint;
     installEngineFixture(f, endpoint, foreign);
     f.save();
     const result = await reviewAgent(f, t, { async launch(plan) {
@@ -636,7 +637,10 @@ function installEngineFixture(f, endpoint, foreign = f.base, primary = f.base) {
           *" -a "*) if [ -f '${f.file('stopped-container')}' ]; then cat '${f.file('stopped-container')}'; fi ;;
         esac ;;
       inspect)
-        if [ -f '${f.file('inspect-override')}' ]; then cat '${f.file('inspect-override')}'
+        if [ -f '${f.file('inspect-override')}' ]; then
+          node -e 'const rows = JSON.parse(require("node:fs").readFileSync(process.argv[1]));
+            console.log(JSON.stringify(rows.filter(row => process.argv.slice(2).includes(row.Id))));' \
+            '${f.file('inspect-override')}' "$@"
         elif [ "$DOCKER_HOST" = 'unix://${endpoint}' ] && [ -z "$DOCKER_CONTEXT" ]; then
           printf '%s\\n' '${JSON.stringify(labels).replaceAll(f.base, primary)}'
         else
