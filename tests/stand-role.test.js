@@ -29,14 +29,17 @@ test('R3 validates the shared stand card at the conductor input', () => {
   assert.equal(taskTable({ tasks: [task] }).a.standBaseSha, task.standBaseSha);
 });
 
-test('R10 refuses explicit STAND_TASK before loading project config', async t => {
+test('T1 accepts a trusted STAND_TASK path only with full shared stand opt-in', async t => {
   const f = fixture(t);
   const tasksFile = f.file('tasks.json');
   const missingConfig = f.file('missing-config.json');
   const legacy = { key: 'a', dir: f.file('task'), wt: f.file('worktree'), branch: 'task' };
   for (const [name, card, reason, exit] of [
-    ['shared opt-in', { ...legacy, standAcceptance: { mode: 'shared' }, STAND_TASK: '/overlay' }, /Stand task overlays are unsupported/, 64],
-    ['without opt-in', { ...legacy, STAND_TASK: '/overlay' }, /Stand task overlays are unsupported/, 64],
+    ['shared opt-in', { ...legacy, standAcceptance: { mode: 'shared' }, STAND_TASK: 'overlays/task.json' }, null, 65],
+    ['without opt-in', { ...legacy, STAND_TASK: '/overlay' }, /STAND_TASK/, 64],
+    ['light mode', { ...legacy, mode: 'light', standAcceptance: { mode: 'shared' }, STAND_TASK: '/overlay' }, /STAND_TASK/, 64],
+    ['invalid type', { ...legacy, standAcceptance: { mode: 'shared' }, STAND_TASK: true }, /STAND_TASK/, 64],
+    ['empty path', { ...legacy, standAcceptance: { mode: 'shared' }, STAND_TASK: ' ' }, /STAND_TASK/, 64],
     ['legacy card', legacy, null, 65],
   ]) {
     await t.test(name, async () => {
@@ -51,7 +54,11 @@ test('R10 refuses explicit STAND_TASK before loading project config', async t =>
         return true;
       });
       if (reason) assert.match(parseTasks(input).error || '', reason);
-      else assert.deepEqual(parseTasks(input), { tasks: [legacy] });
+      else {
+        const parsed = parseTasks(input);
+        assert.deepEqual(parsed, { tasks: [card] });
+        assert.equal(taskTable(parsed).a.STAND_TASK, card.STAND_TASK);
+      }
     });
   }
 });
