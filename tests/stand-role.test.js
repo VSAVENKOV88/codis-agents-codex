@@ -356,7 +356,7 @@ test('R5/R9 the launcher crash is published once after removal, with private dia
 test('R3.b accepts one complete, successful selection record on the private stream', async t => {
   const { EventEmitter } = require('node:events');
   const { PassThrough } = require('node:stream');
-  const { selectForRole } = require('../scripts/stand-channel-service');
+  const { prepareStandSnapshot, selectForRole } = require('../scripts/stand-channel-service');
   const f = fixture(t);
   const choice = { decision: 'shared-stand', reason: 'image-fresh', baseSha: f.base, headSha: f.head, imageBase: f.base };
   const line = JSON.stringify(choice) + '\n';
@@ -365,12 +365,15 @@ test('R3.b accepts one complete, successful selection record on the private stre
     configPath: f.file('project.json'), channelRoot: f.file('state'), worktree: f.file('worktree'),
     writableRoots: [f.file('task'), f.file('tmp')],
   };
+  const prepared = prepareStandSnapshot(input);
+  assert.ok(prepared.snapshot);
+  t.after(() => prepared.dispose());
   for (const [data, rc, expected] of [
     [line, 0, choice], ['', 0], [line.slice(0, 13), 0], [line + line, 0],
     [line.replace('image-fresh', 'private-canary'), 0], [line.replace(f.head, f.base), 0],
     [line, 78],
   ]) {
-    const result = await selectForRole(input, { spawn() {
+    const result = await selectForRole(input, prepared, { spawn() {
       const child = new EventEmitter();
       const output = new PassThrough();
       child.stdio = [null, null, null, output];
@@ -382,7 +385,7 @@ test('R3.b accepts one complete, successful selection record on the private stre
     if (expected) assert.deepEqual(result, expected);
     else assert.equal(result.reason, 'selection-transport');
   }
-  assert.equal((await selectForRole(input, { spawn() { throw new Error('spawn'); } })).reason, 'selection-transport');
+  assert.equal((await selectForRole(input, prepared, { spawn() { throw new Error('spawn'); } })).reason, 'selection-transport');
 });
 
 test('R4.a concurrent selectors completing in reverse order keep their own SHA and channel', { timeout: 12000 }, async t => {
@@ -896,14 +899,14 @@ for (const [mode, name] of stopCases.entries()) {
         } : plan => spawnRole({ ...plan, bin: f.file('bin/tester') }, { ceilingMs: 12000, graceMs: 100 }),
         beforeFinish: mode === 2 ? (steps, state, neighbor) => {
           // A wait and its pending verdict are supplied at the journal boundary before end clears them.
+          const waitLabel = 'train:example#open';
+          const waitId = 'fixture-wait';
+          open = [{ stepId: steps.begin('example', { label: waitLabel, kind: 'exec', effect: 'reuse', waitId }),
+            label: waitLabel, waitId }];
+          steps.abandon('example', open[0]);
           const label = 'train:example#fixture';
           const stepId = steps.begin('example', { label, kind: 'exec', effect: 'reuse' });
           steps.end('example', stepId, { outcome: 'ok', value: { verdict: 'safe-pending' } });
-          const waitLabel = 'train:example#open';
-          const waitId = 'fixture-wait';
-          open = [{ stepId: steps.begin('example', { label: waitLabel, kind: 'exec', effect: 'wait', waitId }),
-            label: waitLabel, waitId }];
-          steps.abandon('example', open[0]);
           steps.abandon('neighbor', { stepId: 'neighbor:1', label: 'train:neighbor#open', waitId: 'other' });
           steps.finish('neighbor', { status: 'done' });
           assert.equal(neighbor.state.ended.status, 'done');
@@ -922,13 +925,18 @@ for (const [mode, name] of stopCases.entries()) {
     assert.ok(post.length);
     assert.ok(post.every(step => step.argv[step.argv.indexOf('--since') + 1] === f.head));
     assert.equal(row.signal, 'SIGTERM');
-    assert.equal(journal.find(r => r.type === 'result' && r.stand).stand.signal, 'SIGTERM');
+    const tester = journal.find(r => r.type === 'result' && r.stand);
+    assert.equal(tester.stand.signal, 'SIGTERM');
+    if (!pending) {
+      const intent = journal.find(r => r.type === 'intent' && r.stepId === tester.stepId);
+      pending = [{ stepId: tester.stepId, label: intent.label, outcome: tester.outcome, value: 'null' }];
+    }
     for (const result of [row, status.results[0]]) {
       assert.equal(result.head, end.head);
       assert.equal(result.head, f.head);
       assert.deepEqual(result.counts, end.counts);
       assert.deepEqual(result.open, open || []);
-      assert.deepEqual(result.untaken, pending || []);
+      assert.deepEqual(result.untaken, pending);
     }
     if (mode === 2) {
       assert.notEqual(f.git('rev-parse', 'HEAD'), row.head);

@@ -918,12 +918,15 @@ const stopped = (key, why) => ({ task: key, status: 'stopped', why });
 const signalledResult = (key, sig, fields) => Object.assign(stopped(key, `signalled: ${sig} (chain-run.js stop or kill)`), { signal: sig }, fields || { open: [], untaken: [] });
 
 // pipeline(items, fn) of the script: every chain at once; a chain that throws gets its own stopped result with the text
-// of the exception, a chain stopped by a signal (StopError) the result of signalled(key, sig); onTaskEnd(key, result)
-// runs when a chain is over, whatever its end.
+// of the exception. signalled(key, sig, result?) collects stop fields before onTaskEnd clears the journal.
+// A stopped workflow may supply its own result after checking a launched tester.
 function makePipeline(note, onTaskEnd, signalled) {
   return (items, fn) => Promise.all(items.map(async (it) => {
     let r;
-    try { r = await fn(it); } catch (e) {
+    try {
+      r = await fn(it);
+      if (r?.status === 'stopped' && r.signal && signalled) r = signalled(it.key, r.signal, r);
+    } catch (e) {
       if (e instanceof StopError) {
         note(`[${it.key}] stopped by ${e.signal}`);
         r = signalled ? signalled(it.key, e.signal) : stopped(it.key, `signalled: ${e.signal}`);
@@ -1053,8 +1056,12 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
+    const withStopFields = (key, sig, result) => {
+      const fields = steps?.has(key) ? steps.stopFields(key) : { open: [], untaken: [] };
+      return result ? Object.assign(result, fields) : signalledResult(key, sig, fields);
+    };
     const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', 'codexHostChecks', 'codexCoordinator', src)(
-      agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
+      agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), withStopFields),
       parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick, hostChecks, o.host === 'codex');
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));

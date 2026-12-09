@@ -500,7 +500,7 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 
 ### Shared stand for a full Codex tester
 
-Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason. Task overlays and live CoDis deploy confirmation require separate support.
+Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. Initial selection and subsequent operations use a single private copy of the project config for that call. The conductor removes it after the call ends, including when selection refuses or is interrupted. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason. Task overlays and live CoDis deploy confirmation require separate support.
 
 The adapter opens a fresh channel for each shared selection and gives the tester the installed client. The tester can write to that call's requests directory in addition to its ordinary role roots. Cards without the declaration keep the legacy stand instructions.
 
@@ -1222,7 +1222,9 @@ log names it ignored). Every task not ended gets the result `{status: "stopped",
 stop or kill)", signal, counts, head, open: [{stepId, label, waitId}], untaken: [{stepId, label, outcome, value}],
 adapter?}`: `counts` and `head` are those of the end line of its journal (copy `counts` into the next `prior` as is),
 `open` the wait steps left open, `untaken` the verdicts recorded that the chain had not used yet (information, not a
-correction of the counts). A task stopped before its first step (the signal came while the conductor registered the
+correction of the counts). A started Codex tester with a shared-stand channel still undergoes its mandatory post-check.
+Its stopped result includes the same journal fields and retains the specific post-check or cleanup reason when one is available.
+A task stopped before its first step (the signal came while the conductor registered the
 tasks or checked the host) carries its `prior` as `counts`, `open: []`, `untaken: []`. Tasks that ended before the
 signal keep their result. The conductor writes `results.json` and exits 128+n of the first signal (143, 130, 129),
 also when every task is `done` and also when `results.json` cannot be written (the reason goes to stderr and the log);

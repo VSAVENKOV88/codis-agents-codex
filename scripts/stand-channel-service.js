@@ -157,6 +157,32 @@ function channelContext(options) {
   return { worktree, configPath, callRoot, env, trustedPath };
 }
 
+// The call owns this snapshot from before the first probe through the last operation.
+function prepareStandSnapshot(options) {
+  let ownedRoot;
+  function dispose() {
+    if (!ownedRoot) return true;
+    try {
+      fs.rmSync(ownedRoot, { recursive: true, force: true });
+      ownedRoot = undefined;
+      return true;
+    } catch { return false; }
+  }
+  try {
+    const context = channelContext(options);
+    if (context.reason) return context;
+    const { callRoot, configPath } = context;
+    fs.mkdirSync(callRoot, { mode: 0o700 });
+    ownedRoot = callRoot;
+    const snapshot = path.join(callRoot, 'project.json');
+    fs.copyFileSync(configPath, snapshot, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(snapshot, 0o400);
+    return { ...context, snapshot, dispose };
+  } catch {
+    return { reason: 'channel-unavailable', dispose };
+  }
+}
+
 function readSelection(child, { baseSha, headSha }) {
   // At most one decision with three full SHA fields and a reason from the fixed vocabulary.
   const stream = child.stdio[3];
@@ -189,17 +215,17 @@ function readSelection(child, { baseSha, headSha }) {
   }));
 }
 
-async function selectForRole(options, launches) {
+async function selectForRole(options, prepared, launches) {
   const unavailable = reason => ({ decision: 'unavailable', reason, baseSha: null, headSha: null, imageBase: null });
   if (!sha(options.baseSha)) return unavailable('invalid-task-base');
   try {
-    const { reason, worktree, configPath, env } = channelContext(options);
+    const { reason, worktree, snapshot, env } = prepared;
     if (reason) return unavailable(reason);
     const input = {
       needsDocker: true, stackDeclared: options.stackDeclared, baseSha: options.baseSha, headSha: options.headSha,
       worktree, env,
     };
-    const child = launches.spawn(process.execPath, [__filename, '--select', configPath], {
+    const child = launches.spawn(process.execPath, [__filename, '--select', snapshot], {
       env, cwd: worktree, stdio: ['pipe', 'ignore', 'ignore', 'pipe'],
     }, 'selection');
     const result = readSelection(child, input);
@@ -211,7 +237,9 @@ async function selectForRole(options, launches) {
 }
 
 // All options are from the trusted caller. The role may write box contents only.
-function openStandService(options, { openCall: makeCall = openCall, admission, launches = createLaunches() } = {}) {
+function openStandService(options, {
+  openCall: makeCall = openCall, admission, launches = createLaunches(), prepared,
+} = {}) {
   const { engine, role, runId, taskId, callId, selection, baseSha, headSha, writableRoots } = options;
   if (!['darwin', 'linux'].includes(process.platform) ||
       engine !== 'codex' || role !== 'tester' || ![runId, taskId, callId].every(isId) ||
@@ -229,25 +257,10 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
   let answers;
   let adapter;
   let check;
-  let ownedRoot;
-  function dispose() {
-    if (!ownedRoot) return true;
-    try {
-      fs.rmSync(ownedRoot, { recursive: true, force: true });
-      ownedRoot = undefined;
-      return true;
-    } catch { return false; }
-  }
-  const failOpen = reason => ownedRoot ? { ...refused(reason), dispose } : refused(reason);
+  const { reason, dispose, worktree, callRoot, snapshot, env, trustedPath } = prepared || prepareStandSnapshot(options);
+  const failOpen = reason => ({ ...refused(reason), dispose });
+  if (reason) return failOpen(reason);
   try {
-    const context = channelContext(options);
-    if (context.reason) return refused(context.reason);
-    const { worktree, configPath, callRoot, env, trustedPath } = context;
-    fs.mkdirSync(callRoot, { mode: 0o700 });
-    ownedRoot = callRoot;
-    const snapshot = path.join(callRoot, 'project.json');
-    fs.copyFileSync(configPath, snapshot, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(snapshot, 0o400);
     const launchConfig = config.resolve(JSON.parse(fs.readFileSync(snapshot, 'utf8')), { file: snapshot, env });
     if (!admission && (!launchConfig.config?.stand || launchConfig.errors.length)) return failOpen('invalid-launch-config');
     if (launchConfig.config) launchConfig.config.configPath = snapshot;
@@ -411,4 +424,4 @@ if (require.main === module && ['--admission', '--select'].includes(process.argv
   }
 }
 
-module.exports = { openStandService, createLaunches, selectForRole };
+module.exports = { openStandService, createLaunches, prepareStandSnapshot, selectForRole };

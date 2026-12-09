@@ -52,7 +52,7 @@ const codexHome = require('./codex-home');
 const { openCommitService, VERIFIED_CODEX_VERSIONS, codexVersion } = require('./commit-service');
 const { openHeavyService } = require('./heavy-service');
 const { cyberRefusal } = require('./codex-recovery');
-const { openStandService, createLaunches, selectForRole } = require('./stand-channel-service');
+const { openStandService, createLaunches, prepareStandSnapshot, selectForRole } = require('./stand-channel-service');
 const { realish, inside, overlap, roleRoots } = require('./role-roots');
 
 // The JSON Schema keywords the twelve schemas of role-chain.js use. Strict mode of the OpenAI API supports a subset of
@@ -689,7 +689,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
     const started = new Date();
     const t0 = process.hrtime.bigint();
     let plan, fin, res = null, svc = null, commitSum = null, svcStop = null, heavy = null, heavySum = null, heavyStop = null;
-    let stand, standStop, launches, standInterrupted, standSummary, standFailureCode;
+    let stand, standSnapshot, standStop, launches, standInterrupted, standSummary, standFailureCode;
     const callNotes = []; // the adapter's own notes of the call (the compare of the answer)
     try { plan = prepare(prompt, opts); } catch (e) { plan = { label: opts && opts.label, refused: `internal error: ${e.message}` }; }
     if (plan.refused) fin = { outcome: 'refused', error: plan.refused };
@@ -740,7 +740,8 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
         };
         enter(standStop);
         if (!standInterrupted) {
-          const selection = await selectForRole(input, launches);
+          standSnapshot = prepareStandSnapshot(input);
+          const selection = await selectForRole(input, standSnapshot, launches);
           if (!standInterrupted) {
             standSummary.selection = selection;
             if (transition) {
@@ -755,7 +756,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           fin = { outcome: 'environment', error: `shared stand: ${standSummary.selection.reason}` };
         } else if (!fin) {
           const selection = standSummary.selection;
-          stand = openStandService({ ...input, selection, baseSha: selection.baseSha, headSha: selection.headSha }, { launches });
+          stand = openStandService({ ...input, selection, baseSha: selection.baseSha, headSha: selection.headSha }, { launches, prepared: standSnapshot });
           if (stand.rc !== 0) fin = { outcome: 'environment', error: `shared stand: ${stand.reason}` };
           else {
             plan.addStandBox(stand.box);
@@ -858,7 +859,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           await launches.stop();
         }
         if (!launches.reap()) reason = 'groups-unconfirmed';
-        else if (stand?.dispose && !stand.dispose()) reason = 'channel-removal-failed';
+        else if (standSnapshot?.dispose && !standSnapshot.dispose()) reason = 'channel-removal-failed';
         standSummary.cleanup = { confirmed: reason === null, reason };
         standSummary.primary = primary;
         if (standInterrupted) standSummary.signal = stopping;
