@@ -58,7 +58,8 @@ ST_PARENT=${CODIS_STAND_PARENT:-}
 ST_PID=${CODIS_STAND_PID:-}
 ST_ACQUIRED=${CODIS_STAND_ACQUIRED:-}
 ST_STATUS=${CODIS_STAND_STATUS:-}
-unset CODIS_STAND_PARENT CODIS_STAND_PID CODIS_STAND_ACQUIRED CODIS_STAND_STATUS
+ST_TASK_CONTEXT=${CODIS_STAND_TASK_CONTEXT:-}
+unset CODIS_STAND_PARENT CODIS_STAND_PID CODIS_STAND_ACQUIRED CODIS_STAND_STATUS CODIS_STAND_TASK_CONTEXT
 [[ -z $ST_STATUS || ( $cmd == status && $ST_STATUS == 1 ) ]] || exit 64
 while (( $# )); do
   case $1 in
@@ -105,6 +106,16 @@ _st_cmd() {
   else
     ( cd -- "$STCWD" || exit 66; zsh -c "$c" )
   fi
+}
+# A successful CoDis reset confirms that bind sources may be retired under the operation lock.
+_st_reset() {
+  if [[ -z $ST_TASK_CONTEXT ]]; then
+    _st_cmd reset
+    return $?
+  fi
+  node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&- || return $?
+  node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+  node "$H/stand-task.js" reset "$ST_TASK_CONTEXT" 3>&-
 }
 # Is the ticket free right now (a lock attempt in a subshell: its fd closes with it, the holder's lock is untouched).
 _st_lockfree() { ( zsystem flock -t 0 -f _f $LOCK ) 2>/dev/null }
@@ -278,7 +289,11 @@ st_take() {
   node "$H/stand.js" freshness --gate --wt "$wt" || _st_end refused $?
   _st_stopped && _st_signal
   print -r -- "stand $PROJECT: ticket acquired, resetting the stand before it is given"
-  _st_cmd reset; rc=$?
+  _st_reset; rc=$?
+  _st_stopped && _st_signal
+  if (( ! rc )) && [[ -n $ST_TASK_CONTEXT ]]; then
+    node "$H/stand-task.js" issue "$ST_TASK_CONTEXT" 3>&-; rc=$?
+  fi
   _st_stopped && _st_signal
   (( rc )) && { print -u2 -r -- "stand: reset failed (exit $rc) - the ticket is not given and is free again"; _st_end refused $rc; }
   until zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock; do sleep $SLOT_POLL; done
@@ -391,7 +406,7 @@ st_operation() {
   if [[ $action == reset ]]; then
     zsystem flock -t 0 -f resetfd "$RESET_LOCK" 2>/dev/null || { _st_busy; return; }
     zsystem flock -u $afd
-    _st_cmd reset; rc=$?
+    _st_reset; rc=$?
     until zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock; do sleep $SLOT_POLL; done
     zsystem flock -u "$opfd"
     zsystem flock -u "$resetfd"
@@ -401,7 +416,7 @@ st_operation() {
   pid=$W_PID tacq=$W_TACQ hwt=$W_WT
   zsystem flock -u $afd
   print -r -- "stand $PROJECT: resetting before the ticket is free"
-  _st_cmd reset; rc=$?
+  _st_reset; rc=$?
   zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock || { _st_busy; return; }
   _st_current "$pid" "$tacq" "$hwt" || { _st_busy; return; }
   kind=release

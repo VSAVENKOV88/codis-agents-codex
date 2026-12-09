@@ -24,6 +24,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const TG = require('./trusted-git');
 const cfg = require('./config');
+const { inspectBase } = require('./stand-codis');
 
 const CMDS = ['up', 'deploy', 'reset', 'status', 'down'];
 const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -79,7 +80,7 @@ function freshness(config, { target, wt, env = process.env, pinned } = {}) {
   const result = { project: stand.project, target: wt ? 'HEAD' : target || null, targetSha: null, imageBase: null, files: [] };
   const state = (name, reason) => Object.assign(result, { state: name, ...(reason ? { reason } : {}) });
   if (!wt && !target && !pinned) return state('unchecked', 'target not specified');
-  if (!stand.imageBase) return state('unchecked', 'imageBase not configured');
+  if (!stand.codis && !stand.imageBase) return state('unchecked', 'imageBase not configured');
   if (!stand.imageFiles.length) return state('unchecked', 'no image files configured');
   const git = pinned ? pinned.git : gitIn(wt || config.repoDir, env);
   if (pinned) {
@@ -94,7 +95,7 @@ function freshness(config, { target, wt, env = process.env, pinned } = {}) {
   });
   const up = run(stand.status);
   if (failed(up)) return state('down', `status exit ${up.error || up.status === null ? 'unavailable' : up.status}`);
-  const probe = run(stand.imageBase);
+  const probe = stand.codis ? inspectBase(stand, { cwd: stand.cwd || config.repoDir, env }) : run(stand.imageBase);
   if (failed(probe)) return state('unknown', `imageBase exit ${probe.error || probe.status === null ? 'unavailable' : probe.status}`);
   if (!/^[a-fA-F0-9]{40}\n?$/.test(probe.stdout || '')) return state('unknown', 'imageBase must return one full commit SHA');
   const imageBase = probe.stdout.trim().toLowerCase();

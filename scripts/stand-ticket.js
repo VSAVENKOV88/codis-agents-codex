@@ -37,13 +37,14 @@ async function slice(promise, ms, fallback) {
   }
 }
 
-function runCli({ operation, onReady, owner, worktree, config, env, execution }) {
+function runCli({ operation, onReady, owner, worktree, config, env, execution, taskContext }) {
   const internal = { ...env, CODIS_AGENTS_CONFIG: config };
-  for (const key of ['CODIS_STAND_PARENT', 'CODIS_STAND_PID', 'CODIS_STAND_ACQUIRED', 'CODIS_STAND_STATUS']) {
+  for (const key of ['CODIS_STAND_PARENT', 'CODIS_STAND_PID', 'CODIS_STAND_ACQUIRED', 'CODIS_STAND_STATUS', 'CODIS_STAND_TASK_CONTEXT', 'STAND_TASK']) {
     delete internal[key];
   }
   if (operation === 'status') internal.CODIS_STAND_STATUS = '1';
   if (onReady) internal.CODIS_STAND_PARENT = String(process.pid);
+  if (taskContext) internal.CODIS_STAND_TASK_CONTEXT = taskContext;
   if (owner) {
     internal.CODIS_STAND_PID = String(owner.pid);
     internal.CODIS_STAND_ACQUIRED = owner.acquired;
@@ -90,6 +91,7 @@ function openCall(options, startCli = runCli) {
     worktree: realpathSync(options.worktree),
     env: { ...(options.env ?? process.env) },
     execution,
+    taskContext: options.taskContext,
   } : {};
   const requests = new Map();
   const generations = new Map();
@@ -174,7 +176,7 @@ function openCall(options, startCli = runCli) {
   function change(ticket, operation) {
     ticket.clean = false;
     if (operation === 'release') ticket.phase = 'releasing';
-    const child = operation === 'deploy' ? startDeploy(ticket.owner, launch, options.deploy) :
+    const child = operation === 'deploy' ? startDeploy(ticket.owner, launch, { ...options.deploy, generation: ticket.generation }) :
       invoke(operation, { owner: ticket.owner });
     const result = child.done.then(async outcome => {
       if (execution && !interrupted) {
@@ -289,6 +291,7 @@ function openCall(options, startCli = runCli) {
 
   return {
     completedRelease,
+    needsTake: () => !active || active.phase === 'released',
     hasIssuedGeneration(generation) {
       const ticket = generations.get(generation);
       return isCurrentTicket(ticket) && Boolean(ticket.owner);

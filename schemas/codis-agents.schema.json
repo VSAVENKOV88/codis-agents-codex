@@ -129,7 +129,18 @@
         "reset": { "type": "string", "description": "Makes the stand as new (sessions, builds, storage, task settings); run by stand.sh before a ticket is given and at release, while the ticket is held." },
         "status": { "type": "string", "description": "Exits 0 only while the stand is up and ready; its output is shown by stand.sh status. take refuses while it fails." },
         "down": { "type": "string", "description": "Takes the stand down (the coordinator: stand.sh down; refused while the ticket is held, unless --force)." },
-        "imageBase": { "type": "string", "description": "Optional read-only command in stand.cwd (or repoDir). stdout must be exactly one full 40-digit commit SHA, optionally followed by one newline: the actual image base, not the last deploy. Errors or invalid output mean unknown; raw output is never shown. Without it freshness is unchecked and legacy take/deploy still work." },
+        "imageBase": { "type": "string", "description": "Optional read-only command in stand.cwd (or repoDir). stdout must contain the full image-base commit SHA, optionally followed by one newline. With stand.codis the adapter reads the base from the server and builder labels." },
+        "codis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["script", "stateHome", "docker", "address"],
+          "properties": {
+            "script": { "type": "string", "description": "Absolute path to the trusted CoDis devstand script, outside role-writable directories." },
+            "stateHome": { "type": "string", "description": "Absolute path to the trusted project state home." },
+            "docker": { "type": "string", "description": "Absolute path to the trusted Docker executable." },
+            "address": { "type": "string", "description": "HTTP(S) address returned after a verified deploy." }
+          }
+        },
         "imageFiles": { "type": "array", "items": { "type": "string" }, "description": "Globs of the files that define the stand's image (Dockerfile, package manifests, compose files, .dockerignore). A task whose commits touch one builds its own stack instead (stand.sh image-diff). A glob without / matches the file name at any depth; * and ? stay within a path segment, ** crosses them." },
         "memLimitMB": { "type": "number", "exclusiveMinimum": 0, "description": "Memory ceiling of the whole stand in MB (for reference; shown by stand.sh status)." },
         "cwd": { "type": "string", "description": "Directory the stand's commands run in (zsh, cwd): an absolute path or one starting with ~, an existing directory (config.js check). Without it: repoDir. Lets the commands use paths relative to a checkout other than repoDir, so the config of a branch and of the main checkout can be the same." }

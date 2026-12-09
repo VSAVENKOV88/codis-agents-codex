@@ -6,6 +6,8 @@ const cp = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { constants: { signals } } = require('node:os');
 const { selectStand } = require('./stand');
+const codisProject = require('./stand-codis');
+const { runTask } = require('./stand-task');
 const git = require('./trusted-git');
 
 const fullSha = /^[a-f0-9]{40}$/;
@@ -59,7 +61,7 @@ function openLinuxDirectory(parent) {
   }
 }
 
-function readReceipt(adapter) {
+function readReceipt(adapter, limit = receiptLimit) {
   const parent = path.dirname(adapter.receipt);
   let directory;
   let fd;
@@ -76,16 +78,16 @@ function readReceipt(adapter) {
       fd = fs.openSync(adapter.receipt, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | 0x20000000);
     }
     const proof = fs.fstatSync(fd, stat);
-    if (!proof.isFile() || proof.nlink !== 1n || proof.size > BigInt(receiptLimit) ||
+    if (!proof.isFile() || proof.nlink !== 1n || proof.size > BigInt(limit) ||
         !sameFile(before, fs.lstatSync(parent, stat)) || !sameFile(proof, fs.lstatSync(adapter.receipt, stat))) return null;
-    const bytes = Buffer.alloc(receiptLimit + 1);
+    const bytes = Buffer.alloc(limit + 1);
     let offset = 0;
     while (offset < bytes.length) {
       const n = fs.readSync(fd, bytes, offset, bytes.length - offset);
       if (!n) break;
       offset += n;
     }
-    if (offset > receiptLimit) return null;
+    if (offset > limit) return null;
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset)));
   } catch {
     return null;
@@ -106,7 +108,7 @@ const isExpectedHead = (worktree, headSha) => {
 };
 
 function prepare(context) {
-  const { worktree, headSha, copy } = context;
+  const { worktree, headSha, copy, task } = context;
   if (!isExpectedHead(worktree, headSha)) return 77;
   // Fetch only the exact object over the local transport. The copy has its own objects, index and detached HEAD.
   fs.mkdirSync(copy, { mode: 0o700 });
@@ -115,20 +117,36 @@ function prepare(context) {
   git.out(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', '--no-auto-maintenance',
     '--no-write-fetch-head', '--', worktree, headSha], opts);
   git.out(['checkout', '--quiet', '--detach', headSha], opts);
-  return isExpectedHead(copy, headSha) && selectStand(context).decision === 'shared-stand' ? 0 : 77;
+  if (!isExpectedHead(copy, headSha) || selectStand(context).decision !== 'shared-stand') return 77;
+  // The ticket is checked again by the lock holder after a reservation can block.
+  const refusal = task && runTask('deploy-ready', task).reason;
+  if (refusal === 'stand-task-project-limit') return 75;
+  return refusal ? 77 : 0;
 }
 
-function effect({ adapter, copy, headSha, worktree, holder, outcome }) {
+function effect({ adapter, codis, task, generation, owner, copy, headSha, worktree, holder, outcome, env }) {
   if (!isExpectedHead(worktree, headSha) || !isExpectedHead(copy, headSha)) return 77;
   const [file, ...args] = adapter.command;
-  // The trusted adapter takes the canonical copy and the unique holder marker as its final arguments.
-  const result = cp.spawnSync(file, [...args, copy, holder], { cwd: copy, stdio: 'ignore' });
+  let result;
+  if (codis) {
+    const flags = ['--holder', holder];
+    if (task) {
+      const { result: declaration, reason } = runTask('expose', task, { ticket: generation, owner, holder });
+      if (reason || !declaration) return 77;
+      flags.push('--task', declaration);
+    }
+    if (!isExpectedHead(worktree, headSha) || !isExpectedHead(copy, headSha)) return 77;
+    result = codisProject.cli(codis, ['deploy', copy], flags, env);
+  } else {
+    result = cp.spawnSync(file, [...args, copy, holder], { cwd: copy, stdio: 'ignore' });
+  }
   const operationRc = result.status ?? (result.signal ? 128 + signals[result.signal] : 78);
   const output = { rc: operationRc, operationRc };
   if (operationRc === 0) {
     output.rc = 75;
     output.cleanup = 'unconfirmed';
-    const proof = readReceipt(adapter);
+    // CoDis stores the task summary with the receipt. Only the matching operation is projected to the channel.
+    const proof = readReceipt(adapter, codis ? 1024 * 1024 : receiptLimit);
     if (!isExpectedHead(worktree, headSha)) {
       output.rc = 77;
     } else if (proof?.status === 'ok' && proof.commit === headSha && proof.holder === holder && proof.wt === copy) {
@@ -186,7 +204,7 @@ function startDeploy(owner, launch, context) {
         directory = fs.mkdtempSync(path.join(callRoot, 'deploy-'));
         const outcome = path.join(directory, 'result.json');
         const input = {
-          ...context, copy: path.join(directory, 'repo'), outcome, holder: randomBytes(16).toString('hex'),
+          ...context, owner, copy: path.join(directory, 'repo'), outcome, holder: randomBytes(16).toString('hex'),
         };
         worker = execution.spawn('/bin/zsh', ['-f', path.join(__dirname, 'stand.sh'), 'deploy-pinned', '--wt', worktree, directory], {
           cwd: worktree,

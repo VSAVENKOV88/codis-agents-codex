@@ -9,6 +9,8 @@ const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openCall } = require('./stand-ticket');
 const { bindAdapter } = require('./stand-deploy');
+const { bindCodis } = require('./stand-codis');
+const { contextFor, findPython, prepareTask } = require('./stand-task');
 const { selectStand } = require('./stand');
 const config = require('./config');
 const { realish, overlap, within } = require('./role-roots');
@@ -222,6 +224,28 @@ async function selectForRole(options, prepared, launches) {
   try {
     const { reason, worktree, snapshot, env } = prepared;
     if (reason) return unavailable(reason);
+    const launchConfig = config.resolve(JSON.parse(fs.readFileSync(snapshot, 'utf8')), { file: snapshot, env });
+    if (launchConfig.errors.length) return unavailable('invalid-launch-config');
+    if (launchConfig.config?.stand?.codis) {
+      prepared.codis = bindCodis(launchConfig.config, prepared.trustedPath);
+      if (!prepared.codis || !bindAdapter(prepared.codis, prepared.codis.project, prepared.trustedPath))
+        return unavailable('stand-codis-invalid');
+      prepared.codis.python = findPython(env, prepared.trustedPath);
+      if (!prepared.codis.python && (options.taskPath !== undefined || fs.existsSync(prepared.codis.root)))
+        return unavailable('stand-task-python-unavailable');
+    }
+    if (options.taskPath !== undefined) {
+      if (!prepared.codis) return unavailable('stand-task-adapter-required');
+      try {
+        prepared.task = contextFor(options, prepared, prepared.codis);
+      } catch {
+        return unavailable('stand-task-invalid-input');
+      }
+      const task = prepareTask(launches, prepared.task, env);
+      prepared.closeTask = task.close;
+      const outcome = await task.ready;
+      if (outcome.reason) return unavailable(outcome.reason);
+    }
     const input = {
       needsDocker: true, stackDeclared: options.stackDeclared, baseSha: options.baseSha, headSha: options.headSha,
       worktree, env,
@@ -258,7 +282,9 @@ function openStandService(options, {
   let answers;
   let adapter;
   let check;
-  const { reason, dispose, worktree, callRoot, snapshot, env, trustedPath } = prepared || prepareStandSnapshot(options);
+  let taskContext;
+  const { reason, dispose, worktree, callRoot, snapshot, env, trustedPath, codis, task, closeTask } =
+    prepared || prepareStandSnapshot(options);
   const failOpen = reason => ({ ...refused(reason), dispose });
   if (reason) return failOpen(reason);
   try {
@@ -274,10 +300,16 @@ function openStandService(options, {
       needsDocker: true, launchConfig, stackDeclared: false, worktree,
       baseSha: baseSha.toLowerCase(), headSha: headSha.toLowerCase(), env,
     };
-    const deployAdapter = bindAdapter(options.deployAdapter, launchConfig.config?.stand?.project, trustedPath);
+    if (launchConfig.config?.stand?.codis && !codis) return failOpen('stand-codis-invalid');
+    const deployAdapter = bindAdapter(codis || options.deployAdapter, launchConfig.config?.stand?.project, trustedPath);
+    if (codis) {
+      taskContext = path.join(callRoot, 'stand-task-context.json');
+      fs.writeFileSync(taskContext, JSON.stringify({ codis, task, admission: admissionContext }),
+        { flag: 'wx', mode: 0o600 });
+    }
     adapter = makeCall({
-      callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches,
-      deploy: deployAdapter && { ...admissionContext, callRoot, adapter: deployAdapter },
+      callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches, taskContext,
+      deploy: deployAdapter && { ...admissionContext, callRoot, adapter: deployAdapter, codis, task },
     });
     check = admission || (() => checkAdmission(launches, admissionContext));
   } catch {
@@ -308,6 +340,13 @@ function openStandService(options, {
       const changes = operation !== 'take';
       if (changes) changing = true;
       try {
+        if (operation === 'take' && task && adapter.needsTake()) {
+          const reservation = launches.spawn(process.execPath, [require.resolve('./stand-task'), 'check', taskContext],
+            { env, cwd: worktree, stdio: 'ignore' }, 'task-reservation');
+          const rc = await new Promise(resolve => reservation.once('close', resolve));
+          if (closed) return closedResult;
+          if (rc !== 0) return { rc: rc || 78, phase: 'denied' };
+        }
         // Deploy repeats admission after the medium wait, under the operation lock.
         if (operation !== 'deploy' && !await check(operation)) {
           return closed ? closedResult : { rc: 77, phase: 'denied' };
@@ -395,8 +434,9 @@ function openStandService(options, {
         const complete = (async () => {
           const result = await adapter.close();
           await Promise.all(inFlight);
+          const taskClosed = closeTask ? await closeTask() : true;
           while (!stopped && !launches.reap()) await delay(POLL_MS);
-          return stopped ? stopping : publishClosed(result);
+          return stopped ? stopping : publishClosed(taskClosed ? result : { ...result, cleanup: 'unconfirmed' });
         })();
         closing = Promise.race([complete, interrupted]);
       }

@@ -728,6 +728,7 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
           ...c.stand, engine: c.host, role: plan.role, taskId: plan.key.replaceAll('.', '_').slice(0, 64), callId: randomUUID(),
           worktree: plan.cwd, writableRoots: allRoots, env: c.env || process.env,
           baseSha: plan.t.standBaseSha, headSha: opts.standHead, stackDeclared: Boolean(plan.t.stack),
+          taskPath: plan.t.STAND_TASK, taskDir: plan.t.dir, taskKey: plan.key,
         };
         const pinned = value => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : null;
         standSummary = { callId: input.callId, requested: { baseSha: pinned(input.baseSha), headSha: pinned(input.headSha) }, started: false };
@@ -854,6 +855,8 @@ Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [reque
             standSummary.release = { rc: result.rc, cleanup: result.cleanup ?? null, operationRc: result.operationRc ?? null };
             if (result.rc !== 0 || (result.cleanup !== undefined && result.cleanup !== 0)) reason = 'ticket-cleanup-unconfirmed';
           } else if (standInterrupted && !await standInterrupted) reason = 'groups-unconfirmed';
+          else if (standSnapshot?.closeTask && !await standSnapshot.closeTask() && standSummary.selection?.decision === 'shared-stand')
+            reason = 'channel-removal-failed';
         } catch {
           reason = 'close-failed';
           await launches.stop();

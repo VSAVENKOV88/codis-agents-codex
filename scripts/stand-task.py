@@ -1,0 +1,473 @@
+"""Private task snapshots. All writers take the same kernel lock before changing the store."""
+
+import contextlib
+import errno
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import uuid
+
+MIB = 1024 * 1024
+JSON_LIMIT = 65536
+DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, reason="stand-task-invalid-input"):
+    if not condition:
+        raise Refused(reason)
+
+
+def consistent(before, after):
+    return (before.st_dev, before.st_ino, before.st_mode, before.st_size,
+            before.st_mtime_ns, before.st_ctime_ns) == (
+            after.st_dev, after.st_ino, after.st_mode, after.st_size,
+            after.st_mtime_ns, after.st_ctime_ns)
+
+
+@contextlib.contextmanager
+def opened(name, flags, parent=None, *, anchor=False):
+    before = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    directory = flags == DIR
+    require(stat.S_ISDIR(before.st_mode) if directory else
+            stat.S_ISREG(before.st_mode) and before.st_nlink == 1)
+    def same(after):
+        return ((before.st_dev, before.st_ino, before.st_mode) ==
+                (after.st_dev, after.st_ino, after.st_mode)) if anchor else consistent(before, after)
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        require(same(os.fstat(fd)))
+        yield fd
+        require(same(os.fstat(fd)) and same(os.stat(name, dir_fd=parent, follow_symlinks=False)))
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def source(name, flags, roots):
+    require(isinstance(name, str) and name.startswith("/") and "\0" not in name)
+    # Reject traversal before normalization can hide a symlink component.
+    require(".." not in name.split("/"))
+    target = os.path.normpath(name)
+    require(any(os.path.commonpath((root, target)) == root for root in roots))
+    parts = Path(target).parts
+    with contextlib.ExitStack() as stack:
+        fd = stack.enter_context(opened(parts[0], DIR, anchor=True))
+        for part in parts[1:-1]:
+            fd = stack.enter_context(opened(part, DIR, fd, anchor=True))
+        yield fd if len(parts) == 1 and flags == DIR else stack.enter_context(opened(parts[-1], flags, fd))
+
+
+def fsync_dir(directory):
+    fd = os.open(directory, DIR)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write(file, data):
+    with file.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def publish(file, record):
+    tmp = file.with_name(file.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    write(tmp, json.dumps(record).encode())
+    tmp.replace(file)
+    fsync_dir(file.parent)
+
+
+def read_json(file):
+    return json.loads(file.read_bytes())
+
+
+def limited(fd, limit):
+    data = bytearray()
+    while len(data) <= limit:
+        chunk = os.read(fd, min(65536, limit + 1 - len(data)))
+        if not chunk:
+            return bytes(data)
+        data.extend(chunk)
+    raise Refused("stand-task-input-limit")
+
+
+def fullmatch(pattern, item):
+    return isinstance(item, str) and re.fullmatch(pattern, item) is not None
+
+
+def env_shape(env):
+    return isinstance(env, dict) and all(
+        fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key) and (
+            isinstance(value, str)
+            or type(value) is int or (type(value) is float and math.isfinite(value)))
+        for key, value in env.items())
+
+
+def declaration(raw):
+    value = json.loads(raw.decode("utf-8"))
+    require(isinstance(value, dict) and value.keys() <= {"ca", "env", "fakes"})
+    env = value.get("env", {})
+    require(env_shape(env))
+    if "ca" in value:
+        require(isinstance(value["ca"], str) and value["ca"].startswith("/") and "NODE_EXTRA_CA_CERTS" not in env)
+    fakes = value.get("fakes", {})
+    require(isinstance(fakes, dict))
+    for name, fake in fakes.items():
+        require(fullmatch(r"[a-z0-9][a-z0-9_-]*", name))
+        require(isinstance(fake, dict) and fake.keys() <= {"dir", "run", "user", "aliases", "ports", "env"})
+        require(isinstance(fake.get("dir"), str) and fake["dir"].startswith("/"))
+        run = fake.get("run")
+        require(isinstance(run, list) and run and all(isinstance(arg, str) for arg in run))
+        require("user" not in fake or isinstance(fake["user"], str) and bool(fake["user"]))
+        aliases = fake.get("aliases", [])
+        require(isinstance(aliases, list) and all(fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.-]*", a) for a in aliases))
+        ports = fake.get("ports", [])
+        require(isinstance(ports, list) and all(fullmatch(r"[0-9]{1,5}:[0-9]{1,5}", p) and
+                all(1 <= int(part) <= 65535 for part in p.split(":")) for p in ports))
+        require(env_shape(fake.get("env", {})))
+    return value
+
+
+class Budget:
+    def __init__(self, usage):
+        self.bytes, self.entries, self.sets = usage
+        self.fake_bytes = 0
+        self.fake_entries = 0
+        require(self.sets < 16, "stand-task-project-limit")
+
+    def add(self, size, items=0, fake=False):
+        self.bytes += size
+        self.entries += items
+        require(self.bytes <= 256 * MIB and self.entries <= 16384, "stand-task-project-limit")
+        if fake:
+            self.fake_bytes += size
+            self.fake_entries += items
+            require(self.fake_bytes <= 64 * MIB and self.fake_entries <= 4096, "stand-task-input-limit")
+
+
+def copy_file(fd, output, budget, fake=False):
+    if fake:
+        budget.add(0, 1, True)
+    count = 0
+    with output.open("xb") as stream:
+        while True:
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            count += len(data)
+            require(fake or count <= MIB, "stand-task-input-limit")
+            budget.add(len(data), fake=fake)
+            stream.write(data)
+        if fake:
+            os.fchmod(stream.fileno(), 0o644 | (os.fstat(fd).st_mode & 0o111))
+        stream.flush()
+        os.fsync(stream.fileno())
+    require(count == os.fstat(fd).st_size)
+
+
+def copy_tree(fd, output, budget):
+    # The descriptor walk excludes links in every component and bounds even empty directories.
+    budget.add(0, 1, True)
+    output.mkdir()
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            child = output / entry.name
+            require(entry.is_dir(follow_symlinks=False) or entry.is_file(follow_symlinks=False))
+            if entry.is_dir(follow_symlinks=False):
+                with opened(entry.name, DIR, fd) as nested:
+                    copy_tree(nested, child, budget)
+            else:
+                with opened(entry.name, FILE, fd) as nested:
+                    copy_file(nested, child, budget, fake=True)
+    fsync_dir(output)
+
+
+def measurement(directory):
+    size = 0
+    count = 0
+    for name in ("source.json", "ca"):
+        file = directory / name
+        if file.exists():
+            size += file.stat().st_size
+    fake = directory / "fake"
+    if fake.exists():
+        def fail(error):
+            raise error
+        for parent, directories, files in os.walk(fake, onerror=fail):
+            count += len(directories) + len(files)
+            size += sum((Path(parent) / file).stat().st_size for file in files)
+    return size, count, 1
+
+
+def usage(entries):
+    return tuple(map(sum, zip((0, 0, 0), *(measurement(entry) for entry in entries))))
+
+
+class Store:
+    def __init__(self, context):
+        self.context = context
+        self.root = Path(context["root"])
+        self.sets = self.root / "sets"
+        self.bindings = self.root / "bindings"
+        self.leases = self.root / "leases"
+        self.call = context.get("call")
+
+    @contextlib.contextmanager
+    def locked(self, create=True):
+        if not create and not self.root.exists():
+            yield False
+            return
+        self.root.parent.mkdir(mode=0o700, exist_ok=True)
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        with (self.root / "lock").open("a+b") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            for directory in (self.sets, self.bindings, self.leases):
+                directory.mkdir(mode=0o700, exist_ok=True)
+            fsync_dir(self.root)
+            fsync_dir(self.root.parent)
+            fsync_dir(self.root.parent.parent)
+            yield True
+
+    def entries(self):
+        entries = list(self.sets.iterdir())
+        require(all(fullmatch(r"[a-f0-9]{32}", entry.name) and not entry.is_symlink() and entry.is_dir()
+                    for entry in entries), "stand-task-store-unconfirmed")
+        return entries
+
+    def live_versions(self, keep, version):
+        live = {}
+        if keep:
+            live[keep] = version
+        for file in self.leases.iterdir():
+            if file.name == keep:
+                continue
+            with file.open("r+b") as stream:
+                try:
+                    fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    live[file.name] = stream.read().decode("ascii")
+                    continue
+                file.unlink()
+        return live
+
+    def remove(self, directory):
+        # Keep the state marker as a recovery record until the accounted storage is gone.
+        for child in directory.iterdir():
+            if child.name != "record":
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        fsync_dir(directory)
+        (directory / "record").unlink(missing_ok=True)
+        directory.rmdir()
+        fsync_dir(self.sets)
+
+    def state(self, entry):
+        file = entry / "record"
+        state = read_json(file) if file.exists() else {"kind": "preparing"}
+        require(state.get("kind") in {"preparing", "version", "pending", "mounted", "resetting", "released"},
+                "stand-task-store-unconfirmed")
+        return state
+
+    def sweep(self, keep=None, version=None):
+        live = self.live_versions(keep, version)
+        reachable = set(live.values())
+        for binding in self.bindings.iterdir():
+            if binding.name.endswith(".tmp"):
+                binding.unlink()
+            else:
+                reachable.add(read_json(binding)["version"])
+        for entry in self.entries():
+            state = self.state(entry)
+            kind = state["kind"]
+            if kind in {"mounted", "resetting"} or entry.name in reachable:
+                continue
+            if kind == "pending" and (state["call"] in live):
+                continue
+            require(kind in {"preparing", "version", "pending", "released"}, "stand-task-store-unconfirmed")
+            self.remove(entry)
+
+    def create(self, raw, settings, roots, src, record):
+        budget = Budget(usage(self.entries()))
+        budget.add(len(raw))
+        entry = self.sets / uuid.uuid4().hex
+        entry.mkdir(mode=0o700)
+        fsync_dir(self.sets)
+        try:
+            write(entry / "source.json", raw)
+            if "ca" in settings:
+                with source(str(src / "ca") if src else settings["ca"], FILE, roots) as fd:
+                    copy_file(fd, entry / "ca", budget)
+                settings["ca"] = str(entry / "ca")
+            fakes = settings.get("fakes", {})
+            if fakes:
+                (entry / "fake").mkdir()
+            for name, fake in fakes.items():
+                target = entry / "fake" / name
+                original = Path(fake["dir"])
+                require(not self.root.is_relative_to(original), "stand-task-invalid-input")
+                with source(str(src / "fake" / name) if src else fake["dir"], DIR, roots) as fd:
+                    copy_tree(fd, target, budget)
+                fake["dir"] = str(target)
+            if fakes:
+                fsync_dir(entry / "fake")
+            if record["kind"] == "pending":
+                write(entry / "task.json", json.dumps(settings).encode())
+            publish(entry / "record", record)
+            return entry
+        except Exception:
+            self.remove(entry)
+            raise
+
+    def version(self):
+        binding = self.bindings / self.context["task"]
+        source_path = self.context["input"]
+        old = read_json(binding) if binding.exists() else None
+        if old and old["input"] == source_path:
+            version = self.sets / old["version"]
+            require(self.state(version)["kind"] == "version", "stand-task-store-unconfirmed")
+            return version
+        # A new version needs room for both placements before any external operation.
+        require(len(self.entries()) <= 14, "stand-task-project-limit")
+        with source(source_path, FILE, self.context["roots"]) as fd:
+            raw = limited(fd, JSON_LIMIT)
+        version = self.create(raw, declaration(raw), self.context["roots"], None, {"kind": "version"})
+        try:
+            entry = self.copy(version)
+            publish(binding, {"input": source_path, "version": version.name})
+        except Exception:
+            if "entry" in locals():
+                self.remove(entry)
+            self.sweep(self.call)
+            raise
+        return version
+
+    def copy(self, version):
+        raw = (version / "source.json").read_bytes()
+        return self.create(raw, declaration(raw), [str(version)], version, {"kind": "pending", "call": self.call})
+
+    def for_call(self, kinds):
+        for entry in self.entries():
+            state = self.state(entry)
+            if state["kind"] in kinds and state["call"] == self.call:
+                yield entry, state
+
+    def caller_version(self):
+        try:
+            with (self.leases / self.call).open("r+b") as lease:
+                try:
+                    fcntl.lockf(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    version = lease.read().decode("ascii")
+                    require(fullmatch(r"[a-f0-9]{32}", version), "stand-task-store-unconfirmed")
+                    return version
+        except FileNotFoundError:
+            pass
+        raise Refused("stand-task-call-ended")
+
+    def reserve(self, recover, *, bind=False):
+        pinned = None if bind else self.caller_version()
+        self.sweep(self.call, pinned)
+        version = self.version() if bind else self.sets / pinned
+        require(self.state(version)["kind"] == "version", "stand-task-store-unconfirmed")
+        if any(self.for_call({"pending"})):
+            return version
+        try:
+            self.copy(version)
+        except Refused as error:
+            if not recover or str(error) != "stand-task-project-limit":
+                raise
+            entries = self.entries()
+            survivors = [entry for entry in entries if self.state(entry)["kind"] not in {"mounted", "resetting"}]
+            require(len(entries) != len(survivors), "stand-task-project-limit")
+            budget = Budget(usage(survivors))
+            size, count, _ = measurement(version)
+            budget.add(size, count)
+        return version
+
+    def expose(self, holder):
+        self.caller_version()
+        require(not any(self.for_call({"resetting"})), "stand-task-store-unconfirmed")
+        mounted = list(self.for_call({"mounted"}))
+        if mounted:
+            entry, record = mounted[0]
+            require(len(mounted) == 1 and record["ticket"] == holder["ticket"] and
+                    record["owner"] == holder["owner"], "stand-task-store-unconfirmed")
+        else:
+            pending = list(self.for_call({"pending"}))
+            require(len(pending) == 1, "stand-task-store-unconfirmed")
+            entry, record = pending[0]
+        publish(entry / "record", {**record, "kind": "mounted", **holder})
+        return str(entry / "task.json")
+
+    def reset(self, confirmed):
+        for entry in self.entries():
+            state = self.state(entry)
+            if state["kind"] not in {"mounted", "resetting"}:
+                continue
+            publish(entry / "record", {**state, "kind": "released" if confirmed else "resetting"})
+        if confirmed:
+            self.sweep()
+
+
+def main():
+    operation = sys.argv[1]
+    store = Store(json.loads(sys.argv[2]))
+    if operation == "lease":
+        with contextlib.ExitStack() as live:
+            with store.locked():
+                lease = live.enter_context((store.leases / store.call).open("xb"))
+                fcntl.lockf(lease, fcntl.LOCK_EX)
+                version = store.reserve(recover=True, bind=True)
+                lease.write(version.name.encode("ascii"))
+                lease.flush()
+                os.fsync(lease.fileno())
+                fsync_dir(store.leases)
+            print(json.dumps({"result": None}), flush=True)
+            sys.stdin.buffer.read()
+        with store.locked():
+            store.sweep()
+            (store.leases / store.call).unlink(missing_ok=True)
+        return None
+    with store.locked(create=operation not in {"resetting", "reset"}) as available:
+        if not available:
+            return None
+        if operation in {"resetting", "reset"}:
+            store.reset(operation == "reset")
+        elif operation == "deploy-ready":
+            require(not any(store.for_call({"resetting"})), "stand-task-store-unconfirmed")
+            if not any(store.for_call({"mounted"})):
+                store.reserve(recover=False)
+        elif operation == "expose":
+            return store.expose(json.loads(sys.argv[3]))
+        else:
+            store.reserve(recover=operation == "check")
+    return None
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps({"result": main()}), flush=True)
+    except Refused as error:
+        print(json.dumps({"reason": str(error)}), flush=True)
+        sys.exit(77)
+    except (OSError, ValueError, RecursionError, KeyError) as error:
+        reason = "stand-task-storage" if isinstance(error, OSError) and error.errno in (
+            errno.ENOSPC, errno.EIO, errno.EDQUOT) else "stand-task-invalid-input"
+        print(json.dumps({"reason": reason}), flush=True)
+        sys.exit(77)
