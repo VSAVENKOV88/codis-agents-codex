@@ -16,10 +16,10 @@ const catalog = require('./role-exec/codex-models.json');
 const schema = { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
 const options = label => ({ label, schema, agentType: 'general-purpose' });
 
-function fixture(t) {
+function fixture(t, { conductor = false } = {}) {
   const temp = fs.realpathSync(os.tmpdir());
   // A role can write /tmp even when it receives a separate TMPDIR.
-  const site = temp === fs.realpathSync('/tmp') ? path.dirname(__dirname) : temp;
+  const site = conductor || temp === fs.realpathSync('/tmp') ? path.dirname(__dirname) : temp;
   const root = fs.mkdtempSync(path.join(site, '.stand-role-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   const file = name => path.join(root, name);

@@ -457,3 +457,189 @@ test('R4/R6.a/G2 stop during Git, status and imageBase leaves an independent tes
   assert.equal(second.messages.find(m => m.reply).reply.callId, live.callId);
   assert.equal(fs.existsSync(path.dirname(live.box)), false);
 });
+
+test('R9 preserves the Codex refusal code while keeping the diagnostic private', async t => {
+  const f = fixture(t);
+  const marker = 'private-refusal-detail';
+  f.stub('codex', `
+    cat >/dev/null
+    printf '%s\\n' '{"type":"turn.failed","error":{"message":"This content was flagged for possible cybersecurity risk. ${marker}"}}'
+    exit 1
+  `);
+  const cfg = f.agentConfig();
+  cfg.codex.bin = f.file('bin/codex');
+  delete cfg.launch;
+  await createAgent(cfg)('Test.', options('test:example#1'));
+  const [rec] = f.records;
+  const recovery = require('../scripts/codex-recovery');
+  assert.equal(recovery.cyberRefusal(rec), true);
+  assert.equal(recovery.interruption({ status: 'stopped', adapter: [rec] }).kind, 'cybersecurity-risk');
+  assert.ok(!JSON.stringify(rec).includes(marker));
+  assert.ok(fs.readFileSync(path.join(rec.callDir, 'events.jsonl'), 'utf8').includes(marker));
+});
+
+async function throughConductor(f, launch, extra = {}) {
+  const CR = require('../scripts/chain-run');
+  const home = f.file('codex');
+  require('./fixtures/codex-home').install(home);
+  fs.writeFileSync(path.join(home, 'codis-agents-models.json'), JSON.stringify(require('./fixtures/role-exec/codex-models.json')));
+  fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
+  fs.mkdirSync(f.file('runs'), { recursive: true });
+  const task = { ...f.task, title: 'Stand role', base: 'task', kind: 'tail', noAnalysis: 'fixture', accept: 'Check the stand' };
+  const parsed = CR.parseTasks(JSON.stringify([task]));
+  assert.ifError(parsed.error);
+  const journal = [], checks = [];
+  const steps = CR.makeSteps({ runId: 'fixture', table: CR.taskTable({ tasks: parsed.tasks }),
+    journals: { example: { append: row => journal.push(row) } }, note: () => {} });
+  const saved = Object.fromEntries(Object.keys(f.env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, f.env);
+  let result;
+  try { result = await CR.runScript({
+    host: 'codex', runId: 'fixture', steps, callsDir: f.file('state'), profile: extra.profile,
+    adapter: { codexHome: home, bin: path.join(__dirname, 'fixtures/chain-run/bin/codex'), hostChecks: extra.hostChecks },
+    args: { owner: 'Fixture', tasks: parsed.tasks, config: {
+      ...f.config, configPath: f.file('project.json'), scriptsDir: path.resolve(__dirname, '../scripts'),
+      guardSubsetCommand: 'true', innerSelect: false, testerWritable: ['^tests/'],
+    } },
+    launch: async plan => {
+      const role = plan.label.split(':')[0];
+      if (role === 'pre') return { output: '{"ok":true,"problems":[],"blockingQuestions":[]}' };
+      if (role === 'prog') return { output: JSON.stringify({ status: 'ready', changedFiles: [], commits: [], head: f.git('rev-parse', 'HEAD'),
+        mutations: '', fullRun: '', acceptance: null, questions: [], summary: '' }) };
+      assert.equal(role, 'test');
+      return { output: JSON.stringify(await launch(plan)) };
+    },
+    exec: async step => {
+      checks.push(step);
+      if (step.kind === 'env') return { value: { ok: true, problems: [], notes: [] } };
+      if (step.kind === 'post') {
+        // Use the real diff check, with a stub for leftovers so this guard needs no process listing.
+        const end = step.argv.indexOf('--allow');
+        const diff = JSON.parse((await run(process.execPath, [
+          path.resolve(__dirname, '../scripts/role-diff-check.js'),
+          ...step.argv.slice(2, end + 2),
+        ]).catch(e => { if (!e.stdout) throw e; return e; })).stdout);
+        extra.afterPost?.(diff);
+        return { value: { ok: diff.ok, diff, left: { ok: true, found: [], removed: [], remaining: [] } } };
+      }
+      if (step.kind === 'hostcheck') return { value: await CR.execStep(step) };
+      assert.equal(step.kind, 'left');
+      return { value: { ok: true, found: [], removed: [], remaining: [] } };
+    },
+  }); } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.ifError(result.threw);
+  return { row: result.results[0], journal, checks };
+}
+
+test('R1/R3/R9/R13 the conductor pins both selections and publishes only safe tester results', async t => {
+  const f = fixture(t, { conductor: true });
+  const marker = 'private-raw-answer';
+  let box, secondHead, prompt;
+  const { row, journal } = await throughConductor(f, plan => {
+    box = plan.env.CODIS_STAND_BOX;
+    prompt = plan.stdin;
+    const head = f.git('rev-parse', 'HEAD');
+    return { verdict: 'red', head, summary: marker + ' ' + box };
+  }, { afterPost: () => { secondHead ??= f.commit('Dockerfile', 'FROM scratch\n# changed\n'); } });
+  const [testResult, retry] = journal.filter(r => r.type === 'result' && r.stand);
+  assert.ok(testResult, JSON.stringify(row));
+  assert.deepEqual(testResult.stand.requested, { baseSha: f.base, headSha: f.head });
+  assert.deepEqual(retry?.stand.requested, { baseSha: f.base, headSha: secondHead });
+  assert.equal(retry.stand.selection.reason, 'task-image-changed');
+  assert.equal(retry.stand.selection.headSha, secondHead);
+  assert.ok(box);
+  assert.ok(prompt.includes(client));
+  assert.ok(!prompt.includes('stand.sh take'));
+  assert.ok(!JSON.stringify({ row, journal }).includes(marker));
+  assert.ok(!JSON.stringify({ row, journal }).includes(box));
+});
+
+test('R13 the legacy Codex prompt keeps the conditional own-stack instructions', async t => {
+  const f = fixture(t, { conductor: true });
+  delete f.task.standAcceptance;
+  let prompt;
+  await throughConductor(f, plan => {
+    prompt = plan.stdin;
+    return { verdict: 'environment', head: f.head, summary: 'fixture' };
+  });
+  assert.ok(prompt?.includes('Only when the stand does not fit, your own stack: docker compose -p local'));
+  assert.ok(prompt.includes('stand.sh take'));
+  assert.ok(!prompt.includes(client));
+});
+
+test('R7/G1 an unconfirmed channel cleanup still checks the launched tester against its original HEAD', async t => {
+  const f = fixture(t, { conductor: true });
+  const rm = fs.rmSync;
+  fs.rmSync = (dir, opts) => {
+    if (dir.startsWith(f.file('runs/stand-'))) throw Error('fixture cleanup failure');
+    return rm(dir, opts);
+  };
+  let output;
+  try {
+    output = await throughConductor(f, () => {
+      fs.appendFileSync(f.file('worktree/app.js'), '// tester changed product\n');
+      return { verdict: 'green', head: f.head, summary: 'fixture' };
+    });
+  } finally { fs.rmSync = rm; }
+  const { row, journal, checks } = output;
+  const tester = journal.find(r => r.type === 'result' && r.stand);
+  assert.equal(tester?.stand.cleanup.confirmed, false, JSON.stringify(row));
+  assert.equal(tester.stand.primary.verdict, 'green');
+  const post = checks.find(step => step.kind === 'post');
+  assert.ok(post, JSON.stringify(row));
+  assert.equal(post.argv[post.argv.indexOf('--since') + 1], f.head);
+  assert.match(row.why, /app\.js/);
+  assert.equal(row.confirmedHead, undefined);
+});
+
+test('R12.b delivered stop after acceptance and before open or go closes the call', { timeout: 12000 }, async t => {
+  for (const boundary of ['before-open', 'before-go']) {
+    const f = fixture(t);
+    const witness = f.file('cli-started');
+    f.stub('codex', `touch "${witness}"; cat >/dev/null`);
+    const source = `
+      const { createAgent } = require(${JSON.stringify(require.resolve('../scripts/role-exec'))});
+      process.on('message', cfg => {
+        delete cfg.launch;
+        cfg.standTransition = (at, selection) => {
+          if (at !== ${JSON.stringify(boundary)}) return;
+          return new Promise(resolve => {
+            process.once('SIGTERM', () => process.send({ acknowledged: true }, resolve));
+            process.send({ at, selection });
+          });
+        };
+        cfg.onRecord = record => process.send({ record }, () => process.disconnect());
+        createAgent(cfg)('Test.', ${JSON.stringify({ ...options('test:example#1'), standHead: f.head })});
+      });
+    `;
+    const child = spawn(process.execPath, ['-e', source], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    const close = once(child, 'close');
+    const messages = [];
+    child.on('message', msg => messages.push(msg));
+    const cfg = f.agentConfig();
+    cfg.codex.bin = f.file('bin/codex');
+    child.send(cfg);
+    const first = await once(child, 'message').then(([msg]) => msg);
+    assert.equal(first.at, boundary, JSON.stringify(first.record));
+    assert.equal(first.selection.headSha, f.head);
+    const roots = () => fs.readdirSync(f.file('state')).filter(name => name.startsWith('stand-'));
+    assert.equal(roots().length, boundary === 'before-open' ? 0 : 1);
+    assert.equal(fs.existsSync(witness), false);
+    child.kill('SIGTERM');
+    assert.deepEqual(await close, [143, null]);
+    assert.ok(messages.some(msg => msg.acknowledged));
+    assert.equal(fs.existsSync(witness), false);
+    assert.deepEqual(roots(), []);
+    const records = messages.filter(msg => msg.record).map(msg => msg.record);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].outcome, 'signalled');
+    assert.deepEqual(records[0].stand.cleanup, { confirmed: true, reason: null });
+    assert.equal(Boolean(records[0].stand.release), boundary === 'before-go');
+  }
+});
