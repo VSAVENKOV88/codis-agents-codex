@@ -638,6 +638,14 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
         }
         return child;
       };
+      if (${JSON.stringify(boundary)} === 'before-open') {
+        const service = require(${JSON.stringify(require.resolve('../scripts/stand-channel-service'))});
+        const open = service.openStandService;
+        service.openStandService = (...args) => {
+          process.send({ opened: true });
+          return open(...args);
+        };
+      }
       const { createAgent } = require(${JSON.stringify(require.resolve('../scripts/role-exec'))});
       process.on('message', cfg => {
         delete cfg.launch;
@@ -666,8 +674,11 @@ test('R12.b delivered stop after acceptance and before open or go closes the cal
     const roots = () => fs.readdirSync(f.file('state')).filter(name => name.startsWith('stand-'));
     assert.equal(roots().length, boundary === 'before-open' ? 0 : 1);
     assert.equal(fs.existsSync(witness), false);
+    const lateOpen = new Promise(resolve => {
+      child.on('message', msg => { if (msg.opened) resolve('channel opened after accepting stop'); });
+    });
     child.kill('SIGTERM');
-    assert.deepEqual(await close, [143, null]);
+    assert.deepEqual(await Promise.race([close, lateOpen]), [143, null]);
     assert.ok(messages.some(msg => msg.acknowledged));
     assert.equal(fs.existsSync(witness), false);
     assert.deepEqual(roots(), []);
