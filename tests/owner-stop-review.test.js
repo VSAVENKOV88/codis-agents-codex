@@ -396,6 +396,18 @@ function testRegistration(tmp) {
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
 try {
+  {
+    const f = fixture(tmp, { cyber: false });
+    const answer = (run, token) => spawnSync(process.execPath, [script('codex-review'), 'answer-owner',
+      f.file, f.task.key, run, f.head, 'Use the approved host profile', token], { encoding: 'utf8' });
+    refused(answer(retry, f.evidence.token), 'stale stop');
+    refused(answer(f.source, 'obsolete'), 'wrong token');
+    accepted(answer(f.source, f.evidence.token), 'owner answer');
+    refused(answer(f.source, f.evidence.token), 'duplicate answer');
+    assert.equal(read(f.evidence.report).route, 'owner');
+    f.begin();
+    noChange(f, () => assert.throws(() => f.begin({}, retry)));
+  }
   testOneRestart(tmp);
   testEvidence(tmp);
   testOtherStops(tmp);

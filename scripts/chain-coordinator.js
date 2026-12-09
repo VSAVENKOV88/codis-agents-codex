@@ -28,10 +28,13 @@ function actions(dir, req, state) {
     const mutations = Array.isArray(ids) && ids.length && ids.length <= 128 &&
       ids.every(x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x));
     const event = require('./codex-recovery').interruption(result);
-    rows.push({ runId: id, task, head, token, reason, report,
+    const ownerAnswered = event?.kind !== 'cybersecurity-risk' && saved?.route === 'owner' &&
+      matchesReport({ runId: id, task, head, token }, saved) && ledger?.current && ledger.ownerAnswer &&
+      ledger.ownerAnswer === digest(saved);
+    rows.push({ ...(ownerAnswered ? { ownerAnswered: true } : {}), runId: id, task, head, token, reason, report,
       ...(event?.kind === 'cybersecurity-risk' ? { cause: event.kind, autoRetry: false } : {}),
       ...(ledger ? { ledger } : {}), ...(mutations ? { hostMutations: ids } : {}),
-      stage: complete ? saved.route : 'analysis', approvalRequired: complete && saved.route === 'owner' ? true : ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
+      stage: ownerAnswered ? 'coordinator' : complete ? saved.route : 'analysis', approvalRequired: complete && saved.route === 'owner' && !ownerAnswered ? true : ledger ? (ledger.approvalRequired ?? (result?.decisionRequired ? true : null)) : !!result?.decisionRequired });
   }
   const done = state.state === 'finished';
   const refused = read(path.join(dir, 'refused.json'));

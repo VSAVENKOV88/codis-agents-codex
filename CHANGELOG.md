@@ -4,6 +4,10 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.77 - 2026-12-09
+
+- После ответа владельца обычная остановленная задача возвращается координатору. Журнал сохраняет исходный отчёт и ответ для конкретного запуска и коммита.
+
 ## 0.4.76 - 2026-12-09
 
 - Let the owner inspect and authorize one continuation of an idle Codex task after a service refusal.

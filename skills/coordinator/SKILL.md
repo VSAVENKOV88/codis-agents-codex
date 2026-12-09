@@ -282,6 +282,11 @@ Keep the original stop, exact prior counts and confirmed restart handoff. Never 
 An uncertain registration requires investigation. A new service refusal requires a new decision.
 The service restrictions and existing review and analysis requirements still apply.
 
+For a current ordinary idle stop routed to the owner, record their explicit answer with the owner command
+`node <plugin>/scripts/codex-review.js answer-owner <config> <key> <run-id> <head> "<answer>" <report-token>`.
+Verify status shows coordinator and continue with the normal checked handoff. Select required host profiles before launch.
+Publish the original start receipt before freezing the brief for a checked return.
+
 Never retry automatically. Read the verdict, reports and worktree. Record diagnosis, evidence and
 next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
 A closed route ends work. For a coordinator route, start a new chain on the same key, branch,

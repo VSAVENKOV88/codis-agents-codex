@@ -76,6 +76,7 @@ function disposition(req, key, run, root) {
       return { state: row.state, run: row.run, head: row.head, current: row.run === run,
         approvalRequired: !req.coordinatorVersion && row.state === 'blocked',
         ...(req.coordinatorVersion && row.state === 'blocked' ? { coordinatorRequired: true } : {}), count: row.count,
+        ownerAnswer: row.ownerAnswers?.find(answer => answer.run === run && answer.head === row.head && row.run === run)?.reportHash,
         checkpoint: row.continuation?.at || null };
     });
   } catch { return { state: 'unknown', approvalRequired: null }; }
@@ -346,7 +347,7 @@ function exactRestart(t, counts) {
     fail('expected exact prior and coordinator start');
 }
 
-function ownerStop(r, config, head, profileDir, repo, ctx) {
+function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity-risk') {
   const CB = require('./chain-brief');
   const CO = require('./chain-coordinator');
   const { key, run, wt, branch, count } = r;
@@ -395,13 +396,13 @@ function ownerStop(r, config, head, profileDir, repo, ctx) {
       fail('owner stop registration outcome is unknown');
   }
   const action = CO.actions(source.runDir, req, { ...done, state: 'finished' }).find(x => x.task === key);
-  if (action?.cause !== 'cybersecurity-risk' || action.stage !== 'owner' || action.head !== head)
+  if (!action || (action.cause || 'ordinary') !== kind || action.stage !== 'owner' || action.head !== head)
     fail('owner stop requires a cybersecurity-risk report routed to the owner');
   const raw = readText(action.report);
   const report = JSON.parse(raw);
   if (!CO.matchesReport(action, report) || report.route !== 'owner') fail('stale owner stop report');
   const digest = approvalDigest(r, [profileDir, source.brief, req.coordinatorVersion, count, raw]);
-  return { cause: action.cause, report, counts, digest };
+  return { cause: action.cause, report, counts, digest, ...(kind === 'ordinary' ? { reportHash: createHash('sha256').update(JSON.stringify(report)).digest('hex') } : {}) };
 }
 
 // A recorded diagnosis authorizes no launch by itself. begin still consumes the confirmed handoff.
@@ -434,7 +435,7 @@ function coordinatorReturn(r, config, t, head) {
     fail('coordinator diagnosis required for ' + r.run);
   const record = JSON.parse(readText(action.report));
   if (record.token !== action.token || record.head !== head || record.runId !== r.run ||
-      record.task !== r.key || record.route !== 'coordinator') fail('stale coordinator report');
+      record.task !== r.key || !(record.route === 'coordinator' || (record.route === 'owner' && action.ownerAnswered))) fail('stale coordinator report');
   exactRestart(t, row.counts);
   return record;
 }
@@ -531,6 +532,19 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     fs.mkdirSync(config.sharedDir, { recursive: true });
     fs.mkdirSync(path.join(home, 'codis-review'), { recursive: true, mode: 0o700 });
     return project(profile(true), config)(null, true);
+  }
+  if (cmd === 'answer-owner') {
+    if (!reason?.trim() || !digest) fail('expected answer-owner CONFIG KEY RUN HEAD ANSWER TOKEN');
+    const dir = profile(true);
+    project(dir, config)(({ tasks, repo }) => {
+      const row = tasks.find(task => task.key === key);
+      if (!row || row.run !== run || row.ownerAnswers?.some(answer => answer.run === run))
+        fail('missing, stale or already answered stop');
+      const point = ownerStop(row, config, head, dir, repo, undefined, 'ordinary');
+      if (point.report.token !== digest) fail('owner report changed');
+      (row.ownerAnswers ||= []).push({ run, head, reason, reportHash: point.reportHash, at: new Date().toISOString() });
+    });
+    return;
   }
   if (cmd === 'inspect-stop' || cmd === 'approve-stop') {
     const dir = profile(true);
