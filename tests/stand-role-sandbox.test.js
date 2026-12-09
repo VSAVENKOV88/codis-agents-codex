@@ -76,6 +76,8 @@ test('R5/R11/G3 workspace-write permits only the active requests and ordinary ro
   assert.ok(privateRoot, f.records[0].error);
   assert.equal(f.records[0].outcome, 'crashed');
   assert.equal(f.records[0].error, 'tester crashed');
+  // Only a successful sandbox run returns the deliberately red role result.
+  assert.equal(f.records[0].rc, 1, 'sandbox assertions must pass before the fixture returns red');
   assert.equal(f.records[0].stand.cleanup.confirmed, true);
   assert.ok(fs.existsSync(f.file('worktree/worktree-write')));
   assert.ok(fs.existsSync(f.file('task/task-write')));

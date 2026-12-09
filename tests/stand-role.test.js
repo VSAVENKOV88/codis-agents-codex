@@ -770,8 +770,12 @@ test('Closure G2 a private host case triggers a same-HEAD tester with a fresh ch
     const reply = await request('status', 'same');
     if (!old) {
       const ticket = await request('take', 'first-ticket');
+      assert.match(ticket.generation || '', /^[a-f0-9]{32}$/, JSON.stringify(ticket));
       old = { box, reply, ticket, bytes: fs.readFileSync(path.join(answers, reply.delivery + '.json')) };
-      if (ticket.generation) await request('cancel', 'first-cancel', ticket.generation);
+      const held = await request('wait', 'first-wait', ticket.generation);
+      assert.equal(held.phase, 'holding', JSON.stringify(held));
+      const released = await request('release', 'first-release', ticket.generation);
+      assert.equal(released.cleanup, 0, JSON.stringify(released));
       return { verdict: 'environment', head: f.head, summary: privateValues[0],
         environment: 'HOST_MUTATIONS: R11\n' + answers };
     }
@@ -779,12 +783,11 @@ test('Closure G2 a private host case triggers a same-HEAD tester with a fresh ch
     fs.writeFileSync(path.join(answers, delivery + '.json'), old.bytes);
     checked.push(!fs.existsSync(old.box), reply.callId === callId,
       readAnswer({ answers }, { callId, requestId: 'same', operation: 'status' }, delivery) === null);
-    if (old.ticket.generation) checked.push((await request('wait', 'old-ticket', old.ticket.generation)).rc === 77);
+    checked.push((await request('wait', 'old-ticket', old.ticket.generation)).rc === 77);
     return { verdict: 'environment', head: f.head, summary: box, environment: privateValues[0] };
   }, { profile, hostChecks });
   assert.equal(ids.length, 2, JSON.stringify(row));
   assert.notEqual(ids[0], ids[1]);
-  assert.match(old.ticket.generation || '', /^[a-f0-9]{32}$/, JSON.stringify(old.ticket));
   assert.deepEqual(checked, [true, true, true, true]);
   assert.deepEqual(checks.filter(step => step.kind === 'hostcheck').map(step => step.argv[5]), [f.head, f.head]);
   assert.equal(checks.filter(step => step.kind === 'hostcheck')[1].argv.at(-1), '["R11"]');
