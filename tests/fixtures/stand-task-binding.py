@@ -168,6 +168,77 @@ def check(helper, *, update, fault):
                 retry.wait(timeout=10)
 
 
+def check_sweep(helper, operation):
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        store = root / "store"
+        context = dict(root=str(store), roots=[str(root)], task="0" * 64)
+        prior = root / "prior.json"
+        candidate = root / "candidate.json"
+        prior.write_text('{"env":{"WITNESS":"prior"}}')
+        candidate.write_text('{"env":{"WITNESS":"candidate"}}')
+
+        def start(action, call, source, *extra, task=context["task"], fault=None):
+            args = [helper, action]
+            if fault:
+                args = [__file__, "inject", *args, fault]
+            args.append(json.dumps(dict(context, call=call, input=str(source), task=task)))
+            args.extend(json.dumps(value) for value in extra)
+            return subprocess.Popen([sys.executable, "-I", *args], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, text=True)
+
+        neighbor_task = "1" * 64
+        with start("lease", "neighbor", prior, task=neighbor_task) as neighbor:
+            output, _ = neighbor.communicate(timeout=10)
+            assert neighbor.returncode == 0, output
+        neighbor_binding = store / "bindings" / neighbor_task
+        neighbor_bytes = neighbor_binding.read_bytes()
+        binding = store / "bindings" / context["task"]
+        evidence = binding.with_suffix(".pending")
+        with start("lease", "live", prior) as live:
+            try:
+                assert json.loads(live.stdout.readline()) == {"result": None}
+                prior_bytes = binding.read_bytes()
+                mounted = None
+                if operation != "reserve":
+                    with start("expose", "live", prior, dict(ticket="gen", owner={}, holder="marker")) as expose:
+                        output, _ = expose.communicate(timeout=10)
+                        assert expose.returncode == 0, output
+                        mounted = Path(json.loads(output)["result"])
+                with start("lease", "interrupted", candidate, fault="interrupted") as writer:
+                    output, _ = writer.communicate(timeout=10)
+                    assert writer.returncode == -signal.SIGKILL, output
+                assert evidence.exists() and binding.read_bytes() != prior_bytes
+                candidate_version = json.loads(binding.read_bytes())["version"]
+                prior.write_text('{"env":{"WITNESS":"changed"}}')
+
+                if operation == "close":
+                    output, _ = live.communicate(timeout=10)
+                    assert live.returncode == 0, output
+                else:
+                    with start(operation, "live", prior) as collector:
+                        output, _ = collector.communicate(timeout=10)
+                        assert collector.returncode == 0, (operation, output)
+
+                assert binding.read_bytes() == prior_bytes, (operation, "did not restore the prior binding")
+                assert not evidence.exists(), operation
+                assert not (store / "sets" / candidate_version).exists(), operation
+                assert neighbor_binding.read_bytes() == neighbor_bytes, operation
+                neighbor_version = json.loads(neighbor_bytes)["version"]
+                assert (store / "sets" / neighbor_version / "source.json").is_file(), operation
+                if mounted:
+                    assert mounted.exists() == (operation == "close"), operation
+                else:
+                    with start("expose", "live", prior, dict(ticket="gen", owner={}, holder="marker")) as expose:
+                        output, _ = expose.communicate(timeout=10)
+                        assert expose.returncode == 0, output
+                    assert json.loads(Path(json.loads(output)["result"]).read_text())["env"]["WITNESS"] == "prior"
+            finally:
+                if live.poll() is None:
+                    live.stdin.close()
+                    live.wait(timeout=10)
+
+
 if sys.argv[1] == "inject":
     inject_fault(sys.argv[2], sys.argv[3], json.loads(sys.argv[5]), sys.argv[4])
 else:
@@ -175,3 +246,5 @@ else:
                   "interrupt-restore", "after-commit", "unreadable", "missing-version"):
         for update in (True, False):
             check(sys.argv[1], update=update, fault=fault)
+    for operation in ("close", "reserve", "reset"):
+        check_sweep(sys.argv[1], operation)
