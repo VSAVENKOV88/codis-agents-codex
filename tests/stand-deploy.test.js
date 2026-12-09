@@ -32,6 +32,7 @@ test('D07/G3 the channel reserves either operation before admission and still an
         baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), writableRoots: [worktree],
       }, {
         openCall: () => ({
+          completedRelease: () => undefined,
           hasIssuedGeneration: token => token === generation,
           async request(input) {
             operations.push(input.operation);

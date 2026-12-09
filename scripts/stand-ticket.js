@@ -241,6 +241,13 @@ function openCall(options, startCli = runCli) {
     return Boolean(ticket) && ticket === active && ticket.takeExit === undefined;
   }
 
+  function completedRelease(generation) {
+    const ticket = generations.get(generation);
+    // A holder can exit before its release command reports the cleanup result.
+    if (ticket?.takeExit === undefined || ticket.pending?.operation === 'release') return undefined;
+    return { ...snapshot(ticket), rc: 0 };
+  }
+
   function dispatch({ operation, generation }) {
     if (!admitted) return { rc: 77, phase: 'denied' };
     if (execution && closed) return { rc: 77, phase: 'closed' };
@@ -255,7 +262,7 @@ function openCall(options, startCli = runCli) {
     if (operation === 'take') return take();
     if (ticket?.pending?.operation === 'release' && operation === 'release') return ticket.pending.result;
     if (!isCurrentTicket(ticket)) {
-      if (operation === 'release') return ticket ? { ...snapshot(ticket), rc: 0 } : { rc: 0 };
+      if (operation === 'release') return completedRelease(generation) ?? { rc: 0 };
       return { rc: 77 };
     }
     if (operation === 'cancel') {
@@ -281,6 +288,7 @@ function openCall(options, startCli = runCli) {
   }
 
   return {
+    completedRelease,
     hasIssuedGeneration(generation) {
       const ticket = generations.get(generation);
       return isCurrentTicket(ticket) && Boolean(ticket.owner);

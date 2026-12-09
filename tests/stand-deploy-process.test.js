@@ -747,12 +747,13 @@ test('D02/07/12 and CH20 busy deploy and release answers follow ticket state', {
       assert.equal((await owner.send('release', requestId, '8'.repeat(32))).rc, 64);
     }
     assert.equal(releaseCommands(), releases);
+    t.diagnostic(barrier + ': release replies ' + attempts.map(([label, , result]) => label + '=' + result.rc).join(', '));
     return async () => {
-      for (const [label, generation, result] of attempts) {
+      await Promise.all(attempts.map(async ([label, generation, result]) => {
         const requestId = barrier + '-release-' + label;
         const reply = await owner.cli('release', requestId, generation);
         assert.deepEqual(withoutDelivery(reply), { callId: 'owner', requestId, ...result }, requestId);
-      }
+      }));
       assert.equal(releaseCommands(), releases);
     };
   }
@@ -838,6 +839,7 @@ test('D02/07/12 and CH20 busy deploy and release answers follow ticket state', {
     const effects = f.effects();
     assert.equal(effects.length, 1);
     assert.ok(ps(effects[0].pid));
+    t.diagnostic('deploy project at barrier: PID ' + effects[0].pid);
     const replay = await checkBusyReleases('deploy', [completed, busyCurrent, ['unknown', foreign, { rc: 75 }]]);
     const status = await owner.send('status', 'during-deploy');
     assert.equal(status.generation, next);

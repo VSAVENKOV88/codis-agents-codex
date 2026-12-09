@@ -206,7 +206,9 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
     if (changing) {
       // Only a deploy with an issued ticket can be refused as busy.
       if (operation === 'deploy') return { rc: adapter.hasIssuedGeneration(input.generation) ? 75 : 77 };
-      if (operation === 'reset' || operation === 'release') return { rc: 75 };
+      // Reading a completed release snapshot cannot start a second stand operation.
+      if (operation === 'release') return adapter.completedRelease(input.generation) ?? { rc: 75 };
+      if (operation === 'reset') return { rc: 75 };
     }
     if (operation === 'take' || operation === 'reset' || operation === 'deploy') {
       const changes = operation !== 'take';
