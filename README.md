@@ -248,7 +248,7 @@ codis-agents/
 ├── scripts/      66 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        227 test files of the plugin itself (npm test)
+└── tests/        229 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
