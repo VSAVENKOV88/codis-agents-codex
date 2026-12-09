@@ -229,6 +229,7 @@ test('R4.a concurrent selectors completing in reverse order keep their own SHA a
     return agent('Test.', { ...options('test:example#1'), standHead: head });
   }
   const pending = invoke(first, first.head, 'first');
+  let firstResult;
   try {
     await until(() => fs.existsSync(entered));
     assert.deepEqual(await invoke(second, secondHead, 'second'), { ok: true }, second.records[0]?.error);
@@ -236,9 +237,9 @@ test('R4.a concurrent selectors completing in reverse order keep their own SHA a
     assert.equal(first.records.length, 0);
   } finally {
     fs.writeFileSync(release, '');
-    await pending;
+    firstResult = await pending;
   }
-  assert.deepEqual(await pending, { ok: true }, first.records[0]?.error);
+  assert.deepEqual(firstResult, { ok: true }, first.records[0]?.error);
   assert.deepEqual(opened.map(call => call.name), ['second', 'first']);
   assert.notEqual(opened[0].id, opened[1].id);
   assert.notEqual(opened[0].box, opened[1].box);
@@ -319,10 +320,10 @@ test('R12.b a valid selection published after stop cannot open the channel', { t
   const finished = next();
   assert.equal(child.kill('SIGTERM'), true);
   const { record, opens, launches, published } = await finished;
-  assert.deepEqual(await closed, [143, null]);
   assert.equal(published, true);
   assert.equal(opens, 0);
   assert.equal(launches, 0);
+  assert.deepEqual(await closed, [143, null]);
   assert.equal(record.outcome, 'signalled');
   assert.equal(record.stand.selection, undefined);
   assert.deepEqual(record.stand.requested, { baseSha: f.base, headSha: f.head });
