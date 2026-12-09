@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const { openCall } = require('./stand-ticket');
+const { bindAdapter } = require('./stand-deploy');
 const { selectStand } = require('./stand');
 const config = require('./config');
 const { realish, overlap, within } = require('./role-roots');
@@ -29,7 +30,13 @@ function createLaunches({
   function reap() {
     for (const resource of live) {
       if (!resource.groupGone && !groupLives(resource.child.pid)) resource.groupGone = true;
-      if (resource.closed && resource.groupGone) live.delete(resource);
+      if (resource.closed && resource.groupGone && !resource.draining) {
+        if (!resource.onDrain) live.delete(resource);
+        else {
+          resource.draining = true;
+          resource.onDrain().finally(() => live.delete(resource));
+        }
+      }
     }
     return live.size === 0;
   }
@@ -52,12 +59,19 @@ function createLaunches({
       return child;
     },
     reap,
+    onDrain(child, callback) {
+      const resource = [...live].find(item => item.child === child);
+      if (resource) resource.onDrain = callback;
+      else callback();
+    },
     interrupt(child) {
       reap();
       for (const resource of live) {
         if (resource.child !== child || resource.groupGone) continue;
-        try { kill(-child.pid, 'SIGKILL'); } catch { /* The group may have already exited. */ }
+        try { kill(-child.pid, resource.operation === 'deploy-slot' ? 'SIGTERM' : 'SIGKILL'); } catch { /* The group may have already exited. */ }
+        return true;
       }
+      return false;
     },
     stop() {
       if (stopped) return stopping;
@@ -68,7 +82,8 @@ function createLaunches({
       for (const holder of [false, true]) {
         for (const { child, operation, groupGone } of live) {
           if (groupGone || (operation === 'take') !== holder) continue;
-          try { kill(-child.pid, 'SIGKILL'); } catch { /* The drain check decides whether it exited. */ }
+          // The slot waiter must run its existing queue and holder cleanup trap.
+          try { kill(-child.pid, operation === 'deploy-slot' ? 'SIGTERM' : 'SIGKILL'); } catch { /* The drain check decides whether it exited. */ }
         }
       }
       for (const { child } of live) {
@@ -161,17 +176,23 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
     answers = path.join(callRoot, 'answers');
     fs.mkdirSync(box, { mode: 0o700 });
     fs.mkdirSync(answers, { mode: 0o700 });
-    adapter = makeCall({ callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches });
-    check = admission || (() => checkAdmission(launches, {
-      needsDocker: true, launchConfig, stackDeclared: false, worktree, baseSha, headSha, env,
-    }));
+    const admissionContext = {
+      needsDocker: true, launchConfig, stackDeclared: false, worktree,
+      baseSha: baseSha.toLowerCase(), headSha: headSha.toLowerCase(), env,
+    };
+    const deployAdapter = bindAdapter(options.deployAdapter, launchConfig.config?.stand?.project, trustedPath);
+    adapter = makeCall({
+      callId, selection: 'shared-stand', worktree, config: snapshot, env, execution: launches,
+      deploy: deployAdapter && { ...admissionContext, callRoot, adapter: deployAdapter },
+    });
+    check = admission || (() => checkAdmission(launches, admissionContext));
   } catch {
     return refused('channel-unavailable');
   }
 
   let closed = false;
   let stopped = false;
-  let checkingReset = false;
+  let changing = false;
   let closing;
   let stopping;
   let resolveStop;
@@ -182,16 +203,24 @@ function openStandService(options, { openCall: makeCall = openCall, admission, l
 
   async function dispatch(input) {
     const { operation } = input;
-    if (operation === 'take' || operation === 'reset') {
-      if (operation === 'reset' && checkingReset) return { rc: 75 };
-      if (operation === 'reset') checkingReset = true;
+    if (changing) {
+      // Only a deploy with an issued ticket can be refused as busy.
+      if (operation === 'deploy') return { rc: adapter.hasIssuedGeneration(input.generation) ? 75 : 77 };
+      // Reading a completed release snapshot cannot start a second stand operation.
+      if (operation === 'release') return adapter.completedRelease(input.generation) ?? { rc: 75 };
+      if (operation === 'reset') return { rc: 75 };
+    }
+    if (operation === 'take' || operation === 'reset' || operation === 'deploy') {
+      const changes = operation !== 'take';
+      if (changes) changing = true;
       try {
-        const admitted = await check(operation);
-        if (closed) return closedResult;
-        if (!admitted) return { rc: 77, phase: 'denied' };
-        return await adapter.request(input);
+        // Deploy repeats admission after the medium wait, under the operation lock.
+        if (operation !== 'deploy' && !await check(operation)) {
+          return closed ? closedResult : { rc: 77, phase: 'denied' };
+        }
+        return closed ? closedResult : await adapter.request(input);
       } finally {
-        if (operation === 'reset') checkingReset = false;
+        if (changes) changing = false;
       }
     }
     return adapter.request(input);

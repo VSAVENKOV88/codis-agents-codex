@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { TextDecoder } = require('node:util');
 const { isId, validRequest } = require('./stand-ticket');
+const { isAddress } = require('./stand-deploy');
 
 const POLL_MS = 500;
 const DEADLINE_MS = 30_000;
@@ -73,6 +74,11 @@ function publicResult(value) {
   if (isCode(value?.operationRc)) clean.operationRc = value.operationRc;
   if (Number.isSafeInteger(value?.position) && value.position >= 0) clean.position = value.position;
   if (typeof value?.ticket === 'string' && /^\d{1,32}$/.test(value.ticket)) clean.ticket = value.ticket;
+  if (clean.rc === 0 && clean.operationRc === 0 && typeof value.commit === 'string' &&
+      /^[a-f0-9]{40}$/.test(value.commit) && isAddress(value.address)) {
+    clean.commit = value.commit;
+    clean.address = value.address;
+  }
   return clean;
 }
 
