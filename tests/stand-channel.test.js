@@ -289,7 +289,7 @@ test('CH22/24 CLI return codes, bounded client wait and retrieval with the origi
   assert.equal((await request(service, input)).phase, 'closed');
 });
 
-function ticketFixture(t, { deferHolderExit = false, denyResetInterrupt = false, ...dependencies } = {}) {
+function ticketFixture(t, { deferHolderExit = false, denyResetInterrupt = false, admission, ...dependencies } = {}) {
   const children = [];
   const signals = [];
   const attempts = [];
@@ -328,7 +328,10 @@ function ticketFixture(t, { deferHolderExit = false, denyResetInterrupt = false,
     attempts.push(operation);
     return spawn(file, args, options, operation);
   };
-  const result = fixture(t, {}, { launches, openCall: require('../scripts/stand-ticket').openCall });
+  const result = fixture(t, {}, {
+    launches, openCall: require('../scripts/stand-ticket').openCall,
+    ...(admission && { admission }),
+  });
   const latest = op => children.filter(child => child.operation === op).at(-1);
   return { ...result, attempts, signals, latest };
 }
@@ -399,6 +402,56 @@ test('CH20 late release of a known generation in the same call leaves its succes
   assert.equal(current.generation, second.generation);
   assert.equal(current.cleanup, undefined);
   assert.equal(successor.exited, undefined);
+});
+
+test('CH20 busy release waits for the cleanup result even after the holder exits', async t => {
+  let admitReset;
+  const resetGate = new Promise(resolve => { admitReset = resolve; });
+  const { service, latest, stage, send, attempts } = ticketFixture(t, {
+    admission: operation => operation === 'reset' ? resetGate : true,
+  });
+  const { generation: gen } = await send(msg('take', 'take'));
+  latest('take').stdio[3].end('1.001\n');
+  await turn();
+
+  const release = msg('release', 'first-release', gen);
+  const releaseDelivery = stage(release);
+  service.scan();
+  await turn();
+  latest('take').finish(0);
+  await turn();
+  assert.equal(readAnswer(service, release, releaseDelivery), null);
+
+  const busy = msg('release', 'busy-release', gen);
+  const reset = msg('reset', 'blocked-reset', gen);
+  const resetDelivery = stage(reset);
+  service.scan();
+  await turn();
+  try {
+    const { delivery, ...reply } = await send(busy);
+    assert.match(delivery, /^[a-f0-9]{32}$/);
+    assert.deepEqual(reply, { callId: 'call', requestId: 'busy-release', rc: 75 });
+    assert.deepEqual(attempts, ['take', 'release']);
+
+    latest('release').stdout.write('stand: reset failed at release fixture\n');
+    latest('release').finish(11);
+    await turn();
+    const outcome = readAnswer(service, release, releaseDelivery);
+    assert.equal(outcome.rc, 11);
+    assert.equal(outcome.cleanup, 11);
+    const saved = await send(msg('release', 'completed-release', gen));
+    assert.equal(saved.rc, 0);
+    assert.equal(saved.generation, gen);
+    assert.equal(saved.phase, 'released');
+    assert.equal(saved.cleanup, 11);
+    assert.equal(saved.clean, false);
+  } finally {
+    admitReset(true);
+    await turn();
+  }
+  assert.equal(readAnswer(service, reset, resetDelivery).rc, 77);
+  assert.equal((await send(busy)).rc, 75);
+  assert.deepEqual(attempts, ['take', 'release']);
 });
 
 test('CH16/18/20/26 ordinary close waits for the holder after release and preserves both codes', async t => {
