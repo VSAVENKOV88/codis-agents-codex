@@ -451,7 +451,9 @@ test('R3.b malformed selection frames are refused before opening the channel', a
     ['array decision', { decision: ['shared-stand'] }],
     ['object decision', { decision: { value: 'shared-stand' } }],
     ['array reason', { reason: ['image-fresh'] }],
+    ['object reason', { reason: { value: 'image-fresh' } }],
     ['unknown decision', { decision: 'unknown' }],
+    ['reason for another decision', { reason: 'docker-not-needed' }],
   ]) {
     await t.test(name, async () => {
       const frame = JSON.stringify({ ...choice, ...fields }) + '\n';
