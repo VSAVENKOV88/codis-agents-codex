@@ -4,7 +4,6 @@ import contextlib
 import errno
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -109,19 +108,24 @@ def fullmatch(pattern, item):
     return isinstance(item, str) and re.fullmatch(pattern, item) is not None
 
 
-def env_shape(env):
-    return isinstance(env, dict) and all(
-        fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key) and (
-            isinstance(value, str)
-            or type(value) is int or (type(value) is float and math.isfinite(value)))
-        for key, value in env.items())
+def env_shape(env, *, server=False):
+    if not isinstance(env, dict):
+        return False
+    for key, value in env.items():
+        if server and not fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):
+            return False
+        if isinstance(value, str):
+            continue
+        if type(value) not in (int, float) or not abs(value) <= sys.float_info.max:
+            return False
+    return True
 
 
 def declaration(raw):
     value = json.loads(raw.decode("utf-8"))
     require(isinstance(value, dict) and value.keys() <= {"ca", "env", "fakes"})
     env = value.get("env", {})
-    require(env_shape(env))
+    require(env_shape(env, server=True))
     if "ca" in value:
         require(isinstance(value["ca"], str) and value["ca"].startswith("/") and "NODE_EXTRA_CA_CERTS" not in env)
     fakes = value.get("fakes", {})
