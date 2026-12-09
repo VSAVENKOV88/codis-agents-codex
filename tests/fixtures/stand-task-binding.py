@@ -13,9 +13,12 @@ import tempfile
 def fail_binding_sync(helper, context):
     sync = os.fsync
     bindings = Path(context["root"]) / "bindings"
+    binding = bindings / context["task"]
+    previous = binding.read_bytes() if binding.exists() else None
 
     def inject(fd):
-        if os.fstat(fd).st_ino == bindings.stat().st_ino:
+        if (os.path.samestat(os.fstat(fd), bindings.stat())
+                and binding.exists() and binding.read_bytes() != previous):
             raise OSError(errno.ENOSPC, "simulated binding directory sync failure")
         return sync(fd)
 
@@ -24,7 +27,7 @@ def fail_binding_sync(helper, context):
     runpy.run_path(helper, run_name="__main__")
 
 
-def check(helper):
+def check(helper, *, update):
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         prior = root / "prior.json"
@@ -42,12 +45,24 @@ def check(helper):
             return subprocess.Popen([sys.executable, "-I", *arguments], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, text=True)
 
-        with invoke("lease", prior, "initial") as initial:
-            stdout, _ = initial.communicate(timeout=10)
-            assert initial.returncode == 0, stdout
+        binding = store / "bindings" / context["task"]
+        previous = None
+        if update:
+            with invoke("lease", prior, "initial") as initial:
+                stdout, _ = initial.communicate(timeout=10)
+                assert initial.returncode == 0, stdout
+            previous = binding.read_bytes()
         with invoke("lease", replacement, "failed", fault=True) as failed:
             stdout, _ = failed.communicate(timeout=10)
             assert failed.returncode == 77 and json.loads(stdout) == {"reason": "stand-task-storage"}, stdout
+
+        if update:
+            assert binding.read_bytes() == previous, "failed update replaced the previous binding"
+            version = json.loads(previous)["version"]
+            assert (store / "sets" / version / "source.json").read_bytes() == prior.read_bytes()
+        else:
+            assert not binding.exists(), "failed first publication created a binding"
+        assert len(list((store / "sets").iterdir())) == int(update), "failed publication leaked a snapshot"
 
         replacement.write_text('{"env":{"WITNESS":"retried"}}')
         with invoke("lease", replacement, "retry") as retry:
@@ -67,4 +82,5 @@ def check(helper):
 if sys.argv[1] == "inject":
     fail_binding_sync(sys.argv[2], json.loads(sys.argv[3]))
 else:
-    check(sys.argv[1])
+    check(sys.argv[1], update=True)
+    check(sys.argv[1], update=False)
