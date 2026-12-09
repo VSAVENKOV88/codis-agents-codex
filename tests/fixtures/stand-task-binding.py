@@ -13,7 +13,9 @@ import tempfile
 def fail_binding_sync(helper, context, fault):
     sync = os.fsync
     replace = os.replace
+    unlink = os.unlink
     bindings = Path(context["root"]) / "bindings"
+    leases = bindings.parent / "leases"
     binding = bindings / context["task"]
     previous = binding.read_bytes() if binding.exists() else None
     publication_failed = False
@@ -21,6 +23,8 @@ def fail_binding_sync(helper, context, fault):
 
     def inject(fd):
         nonlocal publication_failed
+        if fault == "lease" and os.path.samestat(os.fstat(fd), leases.stat()):
+            raise OSError(errno.ENOSPC, "simulated lease directory sync failure")
         if os.path.samestat(os.fstat(fd), bindings.stat()):
             if binding.exists() and binding.read_bytes() != previous:
                 publication_failed = True
@@ -36,9 +40,15 @@ def fail_binding_sync(helper, context, fault):
             raise OSError(errno.EIO, "simulated binding restore failure")
         return replace(src, dst)
 
+    def fail_remove(path, *args, **kwargs):
+        if publication_failed and Path(path) == binding:
+            raise OSError(errno.EIO, "simulated binding removal failure")
+        return unlink(path, *args, **kwargs)
+
     os.fsync = inject
     if fault == "restore":
         os.replace = fail_restore
+        os.unlink = fail_remove
     sys.argv = [helper, "lease", json.dumps(context)]
     runpy.run_path(helper, run_name="__main__")
 
@@ -48,8 +58,19 @@ def check(helper, *, update, fault):
         root = Path(temporary).resolve()
         prior = root / "prior.json"
         replacement = root / "replacement.json"
-        prior.write_text('{"env":{"WITNESS":"prior"}}')
-        replacement.write_text('{"env":{"WITNESS":"uncommitted"}}')
+        ca = root / "ca"
+        nested = root / "fake" / "nested"
+        nested.mkdir(parents=True)
+
+        def originals(card, witness):
+            card.write_text(json.dumps({
+                "env": {"WITNESS": witness}, "ca": str(ca),
+                "fakes": {"example": {"dir": str(nested.parent), "run": ["node", "fake.js"]}},
+            }))
+            ca.write_text(witness + "-ca")
+            (nested / "fake.js").write_text(witness + "-fake")
+
+        originals(prior, "prior")
         store = root / "store"
         context = dict(root=str(store), roots=[str(root)], task="0" * 64)
 
@@ -68,24 +89,26 @@ def check(helper, *, update, fault):
                 stdout, _ = initial.communicate(timeout=10)
                 assert initial.returncode == 0, stdout
             previous = binding.read_bytes()
+        originals(replacement, "uncommitted")
         with invoke("lease", replacement, "failed", injected=True) as failed:
             stdout, _ = failed.communicate(timeout=10)
             assert failed.returncode == 77 and json.loads(stdout) == {"reason": "stand-task-storage"}, stdout
 
-        if fault == "restore":
-            # The next process must recover the prior version before reading the old card.
-            prior.write_text('{"env":{"WITNESS":"changed-original"}}')
+        if update and fault in {"restore", "lease", "publish"}:
+            originals(prior, "changed-original")
             with invoke("lease", prior, "recover") as recovery:
                 stdout, _ = recovery.communicate(timeout=10)
                 assert recovery.returncode == 0, stdout
-            recovered = store / "sets" / json.loads(binding.read_bytes())["version"] / "source.json"
-            witness = json.loads(recovered.read_bytes())["env"]["WITNESS"]
-            assert witness == "prior", "recovery lost the prior binding after failed restore: " + witness
+            assert binding.read_bytes() == previous, "recovery lost the prior binding"
+            recovered = store / "sets" / json.loads(previous)["version"]
+            assert json.loads((recovered / "source.json").read_bytes())["env"]["WITNESS"] == "prior"
+            assert (recovered / "ca").read_text() == "prior-ca"
+            assert (recovered / "fake/example/nested/fake.js").read_text() == "prior-fake"
         elif update:
             assert binding.read_bytes() == previous, "failed update replaced the previous binding"
             version = json.loads(previous)["version"]
             assert (store / "sets" / version / "source.json").read_bytes() == prior.read_bytes()
-        else:
+        elif fault in {"publish", "persistent"}:
             assert not binding.exists(), "failed first publication created a binding"
         if fault == "persistent":
             assert len(list((store / "sets").iterdir())) == int(update) + 1, (
@@ -94,7 +117,7 @@ def check(helper, *, update, fault):
         elif fault == "publish":
             assert len(list((store / "sets").iterdir())) == int(update), "failed publication leaked a snapshot"
 
-        replacement.write_text('{"env":{"WITNESS":"retried"}}')
+        originals(replacement, "retried")
         with invoke("lease", replacement, "retry") as retry:
             try:
                 assert json.loads(retry.stdout.readline()) == {"result": None}
@@ -104,6 +127,8 @@ def check(helper, *, update, fault):
                     snapshot = Path(json.loads(stdout)["result"])
                     witness = json.loads(snapshot.read_text())["env"]["WITNESS"]
                     assert witness == "retried", "failed update was visible to a new process: " + witness
+                assert (snapshot.parent / "ca").read_text() == "retried-ca"
+                assert (snapshot.parent / "fake/example/nested/fake.js").read_text() == "retried-fake"
             finally:
                 retry.stdin.close()
                 retry.wait(timeout=10)
@@ -112,7 +137,6 @@ def check(helper, *, update, fault):
 if sys.argv[1] == "inject":
     fail_binding_sync(sys.argv[2], json.loads(sys.argv[4]), sys.argv[3])
 else:
-    for fault in ("publish", "persistent"):
+    for fault in ("publish", "persistent", "restore", "lease"):
         for update in (True, False):
             check(sys.argv[1], update=update, fault=fault)
-    check(sys.argv[1], update=True, fault="restore")
