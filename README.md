@@ -500,7 +500,7 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 
 ### Shared stand for a full Codex tester
 
-Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. Initial selection and subsequent operations use a single private copy of the project config for that call. The conductor removes it after the call ends, including when selection refuses or is interrupted. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason.
+Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. Initial selection and subsequent operations use a single private copy of the project config for that call. The conductor attempts to remove the call's private resources after the call ends, including after a selection refusal or an interruption. Confirmed cleanup includes removal of the private configuration snapshot and the call directory. If cleanup cannot be confirmed, the adapter reports an environment error separately from the original outcome, and private files may remain. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason.
 
 The conductor rejects any task card containing `STAND_TASK` before loading the project config, including cards without `standAcceptance`. Task overlays and live CoDis deploy confirmation require separate support.
 
