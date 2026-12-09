@@ -9,6 +9,7 @@ const { once } = require('node:events');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { parseTasks, taskTable } = require('../scripts/chain-run');
+const { createAgent } = require('../scripts/role-exec');
 const { fixture, options, client, run } = require('./fixtures/stand-role');
 
 async function until(fn) {
@@ -96,12 +97,14 @@ test('R2/R8 strips inherited addresses from old, light, Claude and other role la
       assert.equal(plan.env[name], undefined, name);
     return { output: plan.host === 'codex' ? '{"ok":true}' : { ok: true } };
   };
+  await f.agent({ launch })('Analyze.', options('analyst:example#1'));
+  await f.agent({ launch })('Program.', options('prog:example#1'));
   await f.agent({ launch })('Review.', options('review:example#1'));
   await f.agent({ launch, task: { ...f.task, mode: 'light', stack: undefined } })('Light.', options('test:example#1'));
   await f.agent({ launch, task: { ...f.task, standAcceptance: undefined } })('Old.', options('test:example#1'));
   await f.agent({ launch, host: 'claude', commit: undefined })('Claude.', options('test:example#1'));
-  assert.equal(launches, 4);
-  assert.deepEqual(f.records.map(record => record.outcome), Array(4).fill('ok'));
+  assert.equal(launches, 6);
+  assert.deepEqual(f.records.map(record => record.outcome), Array(6).fill('ok'));
 });
 
 
@@ -165,6 +168,50 @@ test('R5/R7/R12 records a failed launch and failed removal separately, and remov
   assert.deepEqual(f.records[1].stand.cleanup, { confirmed: false, reason: 'channel-removal-failed' });
   assert.equal(f.records[1].stand.primary.outcome, 'crashed');
   assert.ok(!JSON.stringify(f.records).includes(f.file('state/stand-')));
+});
+
+test('R5/R9 the launcher crash is published once after removal, with private diagnostics omitted', async t => {
+  const f = fixture(t);
+  const witness = f.file('launcher-witness');
+  const marker = 'fixture-private-diagnostic';
+  f.stub('codex', `
+    cat >/dev/null
+    printf '%s\\n' "$CODIS_STAND_BOX" > "${witness}"
+    test -f "$CODIS_STAND_BOX/../project.json" || exit 9
+    printf '%s %s\\n' "${marker}" "$CODIS_STAND_BOX" >&2
+    exit 42
+  `);
+  const published = [];
+  const logs = [];
+  const cfg = f.agentConfig({
+    onRecord(record) {
+      const box = fs.readFileSync(witness, 'utf8').trim();
+      const root = path.dirname(box);
+      published.push({ record, box, root, exists: fs.existsSync(root) });
+    },
+    log: message => logs.push(message),
+  });
+  cfg.codex.bin = f.file('bin/codex');
+  delete cfg.launch;
+  assert.equal(await createAgent(cfg)('Test.', options('test:example#1')), null);
+  assert.equal(published.length, 1);
+  const [{ record, box, root, exists }] = published;
+  assert.equal(exists, false, 'private channel still exists at publication');
+  assert.equal(fs.existsSync(path.join(root, 'project.json')), false);
+  assert.equal(record.outcome, 'crashed');
+  assert.equal(record.error, 'tester crashed');
+  assert.deepEqual(record.stand.primary, { outcome: 'crashed', rc: 42, verdict: null });
+  assert.deepEqual(record.stand.cleanup, { confirmed: true, reason: null });
+  const journal = fs.readFileSync(f.file('task/calls.jsonl'), 'utf8');
+  assert.deepEqual(journal.trimEnd().split('\n').map(line => JSON.parse(line)), [record]);
+  const prompt = fs.readFileSync(path.join(record.callDir, 'prompt.txt'), 'utf8');
+  const diagnostics = fs.readFileSync(path.join(record.callDir, 'stderr.log'), 'utf8');
+  assert.ok(diagnostics.includes(marker) && diagnostics.includes(box));
+  for (const output of [journal, prompt, logs.join('\n')]) {
+    for (const privateValue of [marker, box, root]) {
+      assert.equal(output.includes(privateValue), false, 'private diagnostics reached a published output');
+    }
+  }
 });
 
 test('R3.b accepts one complete, successful selection record on the private stream', async t => {
