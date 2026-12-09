@@ -500,7 +500,9 @@ writes that into the report's section Closure. A task with `noAnalysis` gets no 
 
 ### Shared stand for a full Codex tester
 
-Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. Initial selection and subsequent operations use a single private copy of the project config for that call. The conductor removes it after the call ends, including when selection refuses or is interrupted. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason. Task overlays and live CoDis deploy confirmation require separate support.
+Set `"standAcceptance": {"mode": "shared"}` and `"standBaseSha": "<full branch-point SHA>"` in the trusted task card. The conductor rechecks the full tester's HEAD against this base on each call. Initial selection and subsequent operations use a single private copy of the project config for that call. The conductor removes it after the call ends, including when selection refuses or is interrupted. If the selection needs an own stack or the shared stand cannot be proven current, the task stops for the coordinator with the selection reason.
+
+The conductor rejects any task card containing `STAND_TASK` before loading the project config, including cards without `standAcceptance`. Task overlays and live CoDis deploy confirmation require separate support.
 
 The adapter opens a fresh channel for each shared selection and gives the tester the installed client. The tester can write to that call's requests directory in addition to its ordinary role roots. Cards without the declaration keep the legacy stand instructions.
 

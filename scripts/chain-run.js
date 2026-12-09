@@ -319,9 +319,10 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
+    if (Object.hasOwn(t, 'STAND_TASK')) return { error: `task ${t.key}: Stand task overlays are unsupported (STAND_TASK)` };
     if (t.standAcceptance !== undefined && (!isPlain(t.standAcceptance) ||
-        Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared' || Object.hasOwn(t, 'STAND_TASK')))
-      return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}. Stand task overlays are unsupported` };
+        Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared'))
+      return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}` };
     if (t.standBaseSha !== undefined && (typeof t.standBaseSha !== 'string' || !/^[a-f0-9]{40}$/i.test(t.standBaseSha)))
       return { error: `task ${t.key}: standBaseSha must be a full commit SHA` };
     for (const [k, x] of Object.entries(t)) {

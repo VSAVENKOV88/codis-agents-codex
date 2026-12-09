@@ -184,7 +184,7 @@ function prepareStandSnapshot(options) {
 }
 
 function readSelection(child, { baseSha, headSha }) {
-  // At most one decision with three full SHA fields and a reason from the fixed vocabulary.
+  // One decision at most. Check string types before looking up the reason vocabulary to avoid coercing JSON values.
   const stream = child.stdio[3];
   let bytes = 0;
   let eof = false;
@@ -201,9 +201,10 @@ function readSelection(child, { baseSha, headSha }) {
         const raw = Buffer.concat(chunks).toString('utf8');
         const value = JSON.parse(raw);
         if (JSON.stringify(value) + '\n' !== raw) return resolve(null);
+        if (typeof value.decision !== 'string' || typeof value.reason !== 'string') return resolve(null);
         const reason = Object.hasOwn(decisionReasons, value.decision) && decisionReasons[value.decision];
         if (raw.endsWith('\n') && Object.keys(value).length === 5 &&
-            typeof value.reason === 'string' && reason && reason.test(value.reason) &&
+            reason && reason.test(value.reason) &&
             (value.baseSha === null || (sha(value.baseSha) && value.baseSha === baseSha?.toLowerCase())) &&
             (value.headSha === null || (sha(value.headSha) && (headSha === undefined || value.headSha === headSha?.toLowerCase()))) &&
             (value.imageBase === null || sha(value.imageBase)) &&
