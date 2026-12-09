@@ -562,7 +562,8 @@ test('R4/R6.a/G2 stop during Git, status and imageBase leaves an independent tes
     const close = once(child, 'close');
     const messages = [];
     child.on('message', message => messages.push(message));
-    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); });
+    // On assertion failure, the custom launcher can still be waiting for its IPC message.
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
     child.send(f.agentConfig());
     return { child, messages, close };
   }
