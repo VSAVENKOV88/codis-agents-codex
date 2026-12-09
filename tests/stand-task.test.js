@@ -69,6 +69,7 @@ test('T3/T4/T7 deploy uses pinned resources, a readable full project state, and 
   fs.writeFileSync(path.join(fake, 'fake.js'), 'original-fake');
   const settings = { ca, fakes: { example: {
     dir: fake, run: ['node', '/fake/fake.js'], aliases: ['fixture.test'], ports: ['12345:80'], user: '1000',
+    env: { 'fixture-mode': 'enabled' },
   } } };
   fs.writeFileSync(declaration, JSON.stringify(settings));
   f.save();
