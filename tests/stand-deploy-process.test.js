@@ -724,7 +724,7 @@ test('D07/G3 the real channel stays responsive during admission in either direct
   assert.equal(f.effects().length, 1);
 });
 
-test('D02/07/12 busy deploy answers follow ticket state and survive reset completion', { timeout: 35_000 }, async t => {
+test('D02/07/12 and CH20 busy deploy and release answers follow ticket state', { timeout: 35_000 }, async t => {
   const f = fixture(t);
   const owner = await f.service();
   const foreign = '7'.repeat(32);
@@ -735,8 +735,29 @@ test('D02/07/12 busy deploy answers follow ticket state and survive reset comple
     assert.match(delivery, /^[a-f0-9]{32}$/);
     return reply;
   };
+  const releaseCommands = () => f.commands.filter(({ args }) => args[2] === 'release').length;
+  const savedRelease = generation => ({ rc: 0, generation, phase: 'released', cleanup: 0, clean: false });
 
-  async function duringReset(phase, token, attempts, resetRc, resetCount) {
+  async function checkBusyReleases(barrier, attempts) {
+    const releases = releaseCommands();
+    for (const [label, generation, result] of attempts) {
+      const requestId = barrier + '-release-' + label;
+      const reply = await owner.send('release', requestId, generation, {}, { timeout: 500 });
+      assert.deepEqual(withoutDelivery(reply), { callId: 'owner', requestId, ...result }, requestId);
+      assert.equal((await owner.send('release', requestId, '8'.repeat(32))).rc, 64);
+    }
+    assert.equal(releaseCommands(), releases);
+    return async () => {
+      for (const [label, generation, result] of attempts) {
+        const requestId = barrier + '-release-' + label;
+        const reply = await owner.cli('release', requestId, generation);
+        assert.deepEqual(withoutDelivery(reply), { callId: 'owner', requestId, ...result }, requestId);
+      }
+      assert.equal(releaseCommands(), releases);
+    };
+  }
+
+  async function duringReset(phase, token, attempts, resetRc, resetCount, releases = []) {
     const before = read(resets);
     const effects = f.effects();
     put(gate);
@@ -756,7 +777,7 @@ test('D02/07/12 busy deploy answers follow ticket state and survive reset comple
       assert.equal((await owner.send('deploy', phase + '-' + label, conflict)).rc, 64);
       assert.deepEqual(await owner.send('deploy', phase + '-malformed', '1234'), { rc: 64 });
       assert.equal((await owner.send('reset', phase + '-busy-reset', token)).rc, 75);
-      assert.equal((await owner.send('release', phase + '-busy-release', foreign)).rc, 75);
+      const replayReleases = await checkBusyReleases(phase, [['unknown', foreign, { rc: 75 }], ...releases]);
       const status = await owner.send('status', phase + '-status');
       assert.equal(status.phase, phase === 'replacement' ? 'holding' : phase);
       assert.equal(status.generation, token);
@@ -771,6 +792,7 @@ test('D02/07/12 busy deploy answers follow ticket state and survive reset comple
         const requestId = phase + '-' + label;
         assert.deepEqual(withoutDelivery(await owner.cli('deploy', requestId, generation)), replies.get(requestId));
       }
+      await replayReleases();
       assert.equal(read(resets), before + 'reset\n'.repeat(resetCount));
       assert.deepEqual(f.effects(), effects);
     } finally {
@@ -781,25 +803,61 @@ test('D02/07/12 busy deploy answers follow ticket state and survive reset comple
 
   const current = await owner.take();
   await duringReset('holding', current, [['foreign', foreign, 77], ['current', current, 75]], 0, 1);
-  assert.equal((await owner.send('release', 'release-current', current)).phase, 'released');
-  await duringReset('released', current, [['completed', current, 77]], 77, 0);
+  const original = withoutDelivery(await owner.send('release', 'release-current', current));
+  assert.deepEqual(original, { callId: 'owner', requestId: 'release-current', ...savedRelease(current), operationRc: 0 });
+  const completed = ['completed', current, savedRelease(current)];
+  await duringReset('released', current, [['completed', current, 77]], 77, 0, [completed]);
 
   const neighbour = await f.service('neighbour');
   const neighbourToken = await neighbour.take();
   const waiting = await owner.send('take', 'take-next');
   assert.equal(waiting.phase, 'waiting');
   const next = waiting.generation;
-  await duringReset('waiting', next, [['current', next, 77]], 77, 0);
+  const waitingRelease = ['waiting', next, { rc: 75 }];
+  await duringReset('waiting', next, [['current', next, 77]], 77, 0, [waitingRelease]);
   assert.equal((await neighbour.send('status', 'still-holding')).generation, neighbourToken);
   assert.equal((await neighbour.send('release', 'release-neighbour', neighbourToken)).rc, 0);
   assert.equal((await owner.send('wait', 'wait-next', next)).phase, 'holding');
   assert.deepEqual(withoutDelivery(await owner.cli('deploy', 'waiting-current', next)), {
     callId: 'owner', requestId: 'waiting-current', rc: 77,
   });
-  await duringReset('replacement', next, [['completed', current, 77], ['current', next, 75]], 0, 1);
+  const busyCurrent = ['current', next, { rc: 75 }];
+  const releases = releaseCommands();
+  assert.deepEqual(withoutDelivery(await owner.cli('release', 'waiting-release-waiting', next)), {
+    callId: 'owner', requestId: 'waiting-release-waiting', rc: 75,
+  });
+  assert.equal(releaseCommands(), releases);
+  await duringReset('replacement', next, [['completed', current, 77], ['current', next, 75]], 0, 1, [completed, busyCurrent]);
 
-  assert.equal((await owner.cli('deploy', 'fresh-after-reset', next)).rc, 0);
-  assert.equal(f.effects().length, 1);
+  const deployGate = f.field('after-read');
+  const beforeDeploy = read(resets);
+  put(deployGate);
+  const deploy = owner.send('deploy', 'fresh-after-reset', next);
+  try {
+    await until(() => exists(f.field('read')));
+    const effects = f.effects();
+    assert.equal(effects.length, 1);
+    assert.ok(ps(effects[0].pid));
+    const replay = await checkBusyReleases('deploy', [completed, busyCurrent, ['unknown', foreign, { rc: 75 }]]);
+    const status = await owner.send('status', 'during-deploy');
+    assert.equal(status.generation, next);
+    assert.equal(status.phase, 'holding');
+    assert.deepEqual(f.effects(), effects);
+    assert.equal(read(resets), beforeDeploy);
+    fs.unlinkSync(deployGate);
+    assert.equal((await deploy).rc, 0);
+    await replay();
+    assert.deepEqual(f.effects(), effects);
+    assert.equal(read(resets), beforeDeploy);
+    assert.equal(releaseCommands(), releases);
+    const successorStatus = await owner.send('status', 'after-deploy');
+    assert.equal(successorStatus.generation, next);
+    assert.equal(successorStatus.phase, 'holding');
+    assert.equal(successorStatus.clean, false);
+  } finally {
+    fs.rmSync(deployGate, { force: true });
+    await deploy;
+  }
   const holder = f.commands.filter(({ args, callId }) => callId === 'owner' && args[2] === 'take').at(-1).child;
   assert.equal(await f.shell([standCli, 'release', '--force', '--wt', f.worktree]), 0);
   await holder.closed;
