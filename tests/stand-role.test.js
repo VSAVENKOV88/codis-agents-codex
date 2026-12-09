@@ -20,14 +20,40 @@ async function until(fn) {
   assert.fail('fixture did not reach its barrier');
 }
 
-test('R3/R10 validates the shared stand card at the conductor input', () => {
+test('R3 validates the shared stand card at the conductor input', () => {
   for (const standAcceptance of ['shared', { mode: 'other' }, { mode: 'shared', overlay: true }]) {
     assert.match(parseTasks(JSON.stringify([{ key: 'a', standAcceptance }])).error || '', /standAcceptance/);
   }
-  assert.match(parseTasks('[{"key":"a","standAcceptance":{"mode":"shared"},"STAND_TASK":"/overlay"}]').error, /overlays/);
   const task = { key: 'a', standAcceptance: { mode: 'shared' }, standBaseSha: '1'.repeat(40) };
   assert.deepEqual(taskTable({ tasks: parseTasks(JSON.stringify([task])).tasks }).a.standAcceptance, task.standAcceptance);
   assert.equal(taskTable({ tasks: [task] }).a.standBaseSha, task.standBaseSha);
+});
+
+test('R10 refuses explicit STAND_TASK before loading project config', async t => {
+  const f = fixture(t);
+  const tasksFile = f.file('tasks.json');
+  const missingConfig = f.file('missing-config.json');
+  const legacy = { key: 'a', dir: f.file('task'), wt: f.file('worktree'), branch: 'task' };
+  for (const [name, card, reason, exit] of [
+    ['shared opt-in', { ...legacy, standAcceptance: { mode: 'shared' }, STAND_TASK: '/overlay' }, /Stand task overlays are unsupported/, 64],
+    ['without opt-in', { ...legacy, STAND_TASK: '/overlay' }, /Stand task overlays are unsupported/, 64],
+    ['legacy card', legacy, null, 65],
+  ]) {
+    await t.test(name, async () => {
+      const input = JSON.stringify([card]);
+      fs.writeFileSync(tasksFile, input);
+      const args = ['start', '--host', 'codex', '--tasks', tasksFile, '--config', missingConfig];
+      await assert.rejects(run(process.execPath, [require.resolve('../scripts/chain-run'), ...args], { env: f.env }), error => {
+        assert.equal(error.code, exit, error.stderr);
+        assert.equal(error.stdout, '');
+        if (reason) assert.match(error.stderr, reason);
+        else assert.ok(error.stderr.includes(missingConfig), error.stderr);
+        return true;
+      });
+      if (reason) assert.match(parseTasks(input).error || '', reason);
+      else assert.deepEqual(parseTasks(input), { tasks: [legacy] });
+    });
+  }
 });
 
 test('R1/R5/R8/R9/R13 a fresh full tester gets the installed client and the next HEAD is selected against the same base', async t => {
@@ -370,6 +396,14 @@ test('R3.b accepts one complete, successful selection record on the private stre
   t.after(() => prepared.dispose());
   for (const [data, rc, expected] of [
     [line, 0, choice], ['', 0], [line.slice(0, 13), 0], [line + line, 0],
+    ...[
+      ['skip', 'docker-not-needed'],
+      ['own-stack-required', 'task-image-changed'],
+      ['unavailable', 'head-changed'],
+    ].map(([decision, reason]) => {
+      const record = { decision, reason, baseSha: null, headSha: null, imageBase: null };
+      return [JSON.stringify(record) + '\n', 0, record];
+    }),
     [line.replace('image-fresh', 'private-canary'), 0], [line.replace(f.head, f.base), 0],
     [line, 78],
   ]) {
@@ -386,6 +420,58 @@ test('R3.b accepts one complete, successful selection record on the private stre
     else assert.equal(result.reason, 'selection-transport');
   }
   assert.equal((await selectForRole(input, prepared, { spawn() { throw new Error('spawn'); } })).reason, 'selection-transport');
+});
+
+test('R3.b malformed selection frames are refused before opening the channel', async t => {
+  const f = fixture(t);
+  const choice = { decision: 'shared-stand', reason: 'image-fresh', baseSha: f.base, headSha: f.head, imageBase: f.base };
+  const source = `
+    const { spawn } = require('node:child_process');
+    const service = require(${JSON.stringify(require.resolve('../scripts/stand-channel-service'))});
+    const { createLaunches, openStandService } = service;
+    const [cfg, line] = process.argv.slice(1).map(JSON.parse);
+    let opens = 0;
+    let launches = 0;
+    service.openStandService = (...args) => { opens++; return openStandService(...args); };
+    service.createLaunches = () => createLaunches({
+      start(bin, args, opts) {
+        if (args[1] !== '--select') return spawn(bin, args, opts);
+        return spawn(bin, ['-e',
+          'const fs = require("node:fs"); fs.readFileSync(0); fs.writeFileSync(3, process.argv[1]);',
+          line], opts);
+      },
+    });
+    cfg.onRecord = record => console.log(JSON.stringify({ record, opens, launches }));
+    cfg.launch = () => { launches++; return { output: '{"ok":true}' }; };
+    require(${JSON.stringify(require.resolve('../scripts/role-exec'))}).createAgent(cfg)('Test.',
+      ${JSON.stringify({ ...options('test:example#1'), standHead: f.head })});
+  `;
+  for (const [name, fields] of [
+    ['valid shared decision', {}],
+    ['array decision', { decision: ['shared-stand'] }],
+    ['object decision', { decision: { value: 'shared-stand' } }],
+    ['array reason', { reason: ['image-fresh'] }],
+    ['unknown decision', { decision: 'unknown' }],
+  ]) {
+    await t.test(name, async () => {
+      const frame = JSON.stringify({ ...choice, ...fields }) + '\n';
+      const cfg = JSON.stringify(f.agentConfig());
+      const { stdout } = await run(process.execPath, ['-e', source, cfg, JSON.stringify(frame)], { timeout: 5000 });
+      const { record, opens, launches } = JSON.parse(stdout);
+      if (!Object.keys(fields).length) {
+        assert.equal(opens, 1);
+        assert.equal(launches, 1);
+        assert.deepEqual(record.stand.selection, choice);
+        return;
+      }
+      assert.equal(opens, 0);
+      assert.equal(launches, 0);
+      assert.equal(record.outcome, 'environment');
+      assert.deepEqual(record.stand.selection, {
+        decision: 'unavailable', reason: 'selection-transport', baseSha: null, headSha: null, imageBase: null,
+      });
+    });
+  }
 });
 
 test('R4.a concurrent selectors completing in reverse order keep their own SHA and channel', { timeout: 12000 }, async t => {
