@@ -82,12 +82,26 @@ def write(file, data):
         os.fsync(stream.fileno())
 
 
-def publish(file, record):
+def publish(file, record, *, rollback=False):
     tmp = file.with_name(file.name + ".tmp")
     tmp.unlink(missing_ok=True)
     write(tmp, json.dumps(record).encode())
+    previous = None
+    if rollback and file.exists():
+        # Keep the prior inode available without allocating a new file during rollback.
+        previous = file.with_name(file.name + ".previous.tmp")
+        os.link(file, previous)
     tmp.replace(file)
-    fsync_dir(file.parent)
+    try:
+        fsync_dir(file.parent)
+    except OSError:
+        if rollback:
+            if previous is None:
+                file.unlink()
+            else:
+                previous.replace(file)
+            fsync_dir(file.parent)
+        raise
 
 
 def read_json(file):
@@ -304,6 +318,9 @@ class Store:
             if kind == "pending" and (state["call"] in live):
                 continue
             require(kind in {"preparing", "version", "pending", "released"}, "stand-task-store-unconfirmed")
+            if kind == "version":
+                # Persist binding names before reclaiming versions, including after a failed rollback sync.
+                fsync_dir(self.bindings)
             self.remove(entry)
 
     def create(self, raw, settings, roots, src, record):
@@ -353,7 +370,7 @@ class Store:
         version = self.create(raw, declaration(raw), self.context["roots"], None, {"kind": "version"})
         try:
             entry = self.copy(version)
-            publish(binding, {"input": source_path, "version": version.name})
+            publish(binding, {"input": source_path, "version": version.name}, rollback=True)
         except Exception:
             if "entry" in locals():
                 self.remove(entry)
