@@ -5,12 +5,13 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
 
 
-def fail_binding_sync(helper, context, fault):
+def inject_fault(helper, operation, context, fault):
     sync = os.fsync
     replace = os.replace
     unlink = os.unlink
@@ -26,30 +27,38 @@ def fail_binding_sync(helper, context, fault):
         if fault == "lease" and os.path.samestat(os.fstat(fd), leases.stat()):
             raise OSError(errno.ENOSPC, "simulated lease directory sync failure")
         if os.path.samestat(os.fstat(fd), bindings.stat()):
-            if binding.exists() and binding.read_bytes() != previous:
+            if fault == "interrupted" and binding.exists() and binding.read_bytes() != previous:
+                os.kill(os.getpid(), signal.SIGKILL)
+            if fault in {"publish", "persistent", "restore"} and binding.exists() and binding.read_bytes() != previous:
                 publication_failed = True
                 raise OSError(errno.ENOSPC, "simulated binding directory sync failure")
             if publication_failed and fault == "persistent":
                 raise OSError(errno.ENOSPC, "simulated persistent binding directory sync failure")
         return sync(fd)
 
-    def fail_restore(src, dst):
+    def replace_binding(src, dst):
         nonlocal restore_failed
-        if publication_failed and not restore_failed and Path(dst) == binding:
+        if fault == "before-switch" and Path(dst) == binding:
+            os.kill(os.getpid(), signal.SIGKILL)
+        if fault == "restore" and publication_failed and not restore_failed and Path(dst) == binding:
             restore_failed = True
             raise OSError(errno.EIO, "simulated binding restore failure")
-        return replace(src, dst)
+        replace(src, dst)
+        if fault == "interrupt-restore" and Path(dst) == binding:
+            os.kill(os.getpid(), signal.SIGKILL)
 
-    def fail_remove(path, *args, **kwargs):
-        if publication_failed and Path(path) == binding:
+    def remove_binding(path, *args, **kwargs):
+        if fault == "restore" and publication_failed and Path(path) == binding:
             raise OSError(errno.EIO, "simulated binding removal failure")
-        return unlink(path, *args, **kwargs)
+        unlink(path, *args, **kwargs)
+        if ((fault == "interrupt-restore" and Path(path) == binding) or
+                (fault == "after-commit" and Path(path) == binding.with_suffix(".pending"))):
+            os.kill(os.getpid(), signal.SIGKILL)
 
     os.fsync = inject
-    if fault == "restore":
-        os.replace = fail_restore
-        os.unlink = fail_remove
-    sys.argv = [helper, "lease", json.dumps(context)]
+    os.replace = replace_binding
+    os.unlink = remove_binding
+    sys.argv = [helper, operation, json.dumps(context)]
     runpy.run_path(helper, run_name="__main__")
 
 
@@ -74,11 +83,11 @@ def check(helper, *, update, fault):
         store = root / "store"
         context = dict(root=str(store), roots=[str(root)], task="0" * 64)
 
-        def invoke(operation, source, call, *details, injected=False):
+        def invoke(operation, source, call, *details, injected=None):
             arguments = [helper, operation, json.dumps(dict(context, call=call, input=str(source)))]
             arguments.extend(json.dumps(detail) for detail in details)
             if injected:
-                arguments[0:2] = [__file__, "inject", helper, fault]
+                arguments[0:2] = [__file__, "inject", helper, operation, injected]
             return subprocess.Popen([sys.executable, "-I", *arguments], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, text=True)
 
@@ -90,28 +99,52 @@ def check(helper, *, update, fault):
                 assert initial.returncode == 0, stdout
             previous = binding.read_bytes()
         originals(replacement, "uncommitted")
-        with invoke("lease", replacement, "failed", injected=True) as failed:
+        writer_fault = "restore" if fault in {"interrupt-restore", "unreadable", "missing-version"} else fault
+        with invoke("lease", replacement, "failed", injected=writer_fault) as failed:
             stdout, _ = failed.communicate(timeout=10)
-            assert failed.returncode == 77 and json.loads(stdout) == {"reason": "stand-task-storage"}, stdout
+            if fault in {"before-switch", "interrupted", "after-commit"}:
+                assert failed.returncode == -signal.SIGKILL, (fault, stdout)
+            else:
+                assert failed.returncode == 77 and json.loads(stdout) == {"reason": "stand-task-storage"}, stdout
 
-        if update and fault in {"restore", "lease", "publish"}:
+        if fault in {"unreadable", "missing-version"}:
+            pending = binding.with_suffix(".pending")
+            if fault == "unreadable":
+                pending.write_text("{")
+            else:
+                candidate = json.loads(pending.read_bytes())["candidate"]["version"]
+                (store / "sets" / candidate / "source.json").unlink()
+            evidence = pending.read_bytes()
+            with invoke("lease", prior, "refused") as refusal:
+                stdout, _ = refusal.communicate(timeout=10)
+                assert refusal.returncode == 77 and json.loads(stdout) == {"reason": "stand-task-store-unconfirmed"}
+            assert pending.read_bytes() == evidence
+            return
+
+        if fault == "interrupt-restore":
+            with invoke("reset", prior, "reset", injected=fault) as reset:
+                stdout, _ = reset.communicate(timeout=10)
+                assert reset.returncode == -signal.SIGKILL, stdout
+        if update and fault in {"restore", "lease", "publish", "before-switch", "interrupted", "interrupt-restore"}:
             originals(prior, "changed-original")
             with invoke("lease", prior, "recover") as recovery:
                 stdout, _ = recovery.communicate(timeout=10)
                 assert recovery.returncode == 0, stdout
-            assert binding.read_bytes() == previous, "recovery lost the prior binding"
+            assert binding.read_bytes() == previous, (fault, "recovery lost the prior binding")
             recovered = store / "sets" / json.loads(previous)["version"]
             assert json.loads((recovered / "source.json").read_bytes())["env"]["WITNESS"] == "prior"
             assert (recovered / "ca").read_text() == "prior-ca"
             assert (recovered / "fake/example/nested/fake.js").read_text() == "prior-fake"
-        elif update:
+        elif update and fault == "persistent":
             assert binding.read_bytes() == previous, "failed update replaced the previous binding"
             version = json.loads(previous)["version"]
             assert (store / "sets" / version / "source.json").read_bytes() == prior.read_bytes()
         elif fault in {"publish", "persistent"}:
             assert not binding.exists(), "failed first publication created a binding"
         if fault == "persistent":
-            assert len(list((store / "sets").iterdir())) == int(update) + 1, (
+            versions = [entry for entry in (store / "sets").iterdir()
+                        if json.loads((entry / "record").read_text())["kind"] == "version"]
+            assert len(versions) == int(update) + 1, (
                 "reclaimed version while binding sync was still failing"
             )
         elif fault == "publish":
@@ -126,17 +159,19 @@ def check(helper, *, update, fault):
                     assert expose.returncode == 0, stdout
                     snapshot = Path(json.loads(stdout)["result"])
                     witness = json.loads(snapshot.read_text())["env"]["WITNESS"]
-                    assert witness == "retried", "failed update was visible to a new process: " + witness
-                assert (snapshot.parent / "ca").read_text() == "retried-ca"
-                assert (snapshot.parent / "fake/example/nested/fake.js").read_text() == "retried-fake"
+                expected = "uncommitted" if fault == "after-commit" else "retried"
+                assert witness == expected, (fault, expected, witness)
+                assert (snapshot.parent / "ca").read_text() == expected + "-ca"
+                assert (snapshot.parent / "fake/example/nested/fake.js").read_text() == expected + "-fake"
             finally:
                 retry.stdin.close()
                 retry.wait(timeout=10)
 
 
 if sys.argv[1] == "inject":
-    fail_binding_sync(sys.argv[2], json.loads(sys.argv[4]), sys.argv[3])
+    inject_fault(sys.argv[2], sys.argv[3], json.loads(sys.argv[5]), sys.argv[4])
 else:
-    for fault in ("publish", "persistent", "restore", "lease"):
+    for fault in ("publish", "persistent", "restore", "lease", "before-switch", "interrupted",
+                  "interrupt-restore", "after-commit", "unreadable", "missing-version"):
         for update in (True, False):
             check(sys.argv[1], update=update, fault=fault)
