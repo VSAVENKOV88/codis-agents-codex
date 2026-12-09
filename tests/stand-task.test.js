@@ -323,3 +323,9 @@ test('T2/T3 CA limit and nested fake links are checked before probing', { timeou
     else fs.unlinkSync(witness);
   }
 });
+
+test('T7.a a failed binding publication does not pin the failed declaration for a new process',
+  { timeout: 15000 }, async () => {
+    await run('python3', ['-I', path.join(__dirname, 'fixtures/stand-task-binding.py'),
+      path.resolve(__dirname, '../scripts/stand-task.py')]);
+  });
