@@ -294,6 +294,7 @@ function taskTable(args) {
     if (t.standAcceptance !== undefined) Object.assign(out[t.key], {
       standAcceptance: t.standAcceptance, standBaseSha: t.standBaseSha, stack: t.stack, light: t.mode === 'light',
     });
+    if (t.STAND_TASK !== undefined) out[t.key].STAND_TASK = t.STAND_TASK;
   }
   return out;
 }
@@ -319,10 +320,12 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
-    if (Object.hasOwn(t, 'STAND_TASK')) return { error: `task ${t.key}: Stand task overlays are unsupported (STAND_TASK)` };
     if (t.standAcceptance !== undefined && (!isPlain(t.standAcceptance) ||
         Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared'))
       return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}` };
+    if (Object.hasOwn(t, 'STAND_TASK') && (t.standAcceptance?.mode !== 'shared' || t.mode === 'light' ||
+        typeof t.STAND_TASK !== 'string' || !t.STAND_TASK.trim() || t.STAND_TASK.includes('\0')))
+      return { error: `task ${t.key}: STAND_TASK requires a path and full shared stand acceptance` };
     if (t.standBaseSha !== undefined && (typeof t.standBaseSha !== 'string' || !/^[a-f0-9]{40}$/i.test(t.standBaseSha)))
       return { error: `task ${t.key}: standBaseSha must be a full commit SHA` };
     for (const [k, x] of Object.entries(t)) {
@@ -1101,6 +1104,8 @@ function start(argv, required = false) {
   try { text = fs.readFileSync(a.tasks, 'utf8'); } catch (e) { usage(`the tasks file ${a.tasks}: ${e.code || e.message}`); }
   const pt = parseTasks(text);
   if (pt.error) usage(pt.error);
+  if (a.host !== 'codex' && pt.tasks.some(t => t.STAND_TASK !== undefined))
+    usage('STAND_TASK requires --host codex');
   let owner = '';
   if (a.owner !== undefined) { try { owner = fs.readFileSync(a.owner, 'utf8'); } catch (e) { usage(`the owner file ${a.owner}: ${e.code || e.message}`); } }
   const lc = loadConfig(a.config);

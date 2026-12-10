@@ -58,7 +58,8 @@ ST_PARENT=${CODIS_STAND_PARENT:-}
 ST_PID=${CODIS_STAND_PID:-}
 ST_ACQUIRED=${CODIS_STAND_ACQUIRED:-}
 ST_STATUS=${CODIS_STAND_STATUS:-}
-unset CODIS_STAND_PARENT CODIS_STAND_PID CODIS_STAND_ACQUIRED CODIS_STAND_STATUS
+ST_TASK_CONTEXT=${CODIS_STAND_TASK_CONTEXT:-}
+unset CODIS_STAND_PARENT CODIS_STAND_PID CODIS_STAND_ACQUIRED CODIS_STAND_STATUS CODIS_STAND_TASK_CONTEXT
 [[ -z $ST_STATUS || ( $cmd == status && $ST_STATUS == 1 ) ]] || exit 64
 while (( $# )); do
   case $1 in
@@ -81,7 +82,7 @@ if [[ $cmd == take || $cmd == release || $cmd == reset ]]; then
   _st_load_registration || { print -u2 "stand: registration modules unavailable"; exit 73; }
 fi
 source "$H/slots.zsh" || exit $?
-_st_err=$(node "$H/stand.js" check 2>&1) || { print -u2 -r -- "$_st_err"; exit 78 }
+ST_ADAPTER=$(node "$H/stand.js" check --report-codis 2>&1) || { print -u2 -r -- "$ST_ADAPTER"; exit 78 }
 PROJECT=$(node "$H/stand.js" get project)
 MEMLIM=$(node "$H/stand.js" get memLimitMB)
 STCWD=$(node "$H/stand.js" get cwd)   # stand.cwd, or repoDir without it: where the project's commands run
@@ -104,6 +105,22 @@ _st_cmd() {
     ( cd -- "$STCWD" || exit 66; zsh -c "$c" >&2 )
   else
     ( cd -- "$STCWD" || exit 66; zsh -c "$c" )
+  fi
+}
+# Hold the operation lock through reset and the independent proof that its task sources can be retired.
+_st_reset() {
+  if [[ -n $ST_TASK_CONTEXT ]]; then
+    node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&- || return $?
+    node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+    node "$H/stand-task.js" reset "$ST_TASK_CONTEXT" 3>&-
+    return $?
+  fi
+  if [[ $ST_ADAPTER != codis ]]; then
+    _st_cmd reset
+  elif [[ -n $ST_PID && $cmd == release ]]; then
+    node "$H/stand-task.js" ordinary-reset 3>&- >&2
+  else
+    node "$H/stand-task.js" ordinary-reset 3>&-
   fi
 }
 # Is the ticket free right now (a lock attempt in a subshell: its fd closes with it, the holder's lock is untouched).
@@ -278,7 +295,11 @@ st_take() {
   node "$H/stand.js" freshness --gate --wt "$wt" || _st_end refused $?
   _st_stopped && _st_signal
   print -r -- "stand $PROJECT: ticket acquired, resetting the stand before it is given"
-  _st_cmd reset; rc=$?
+  _st_reset; rc=$?
+  _st_stopped && _st_signal
+  if (( ! rc )) && [[ -n $ST_TASK_CONTEXT ]]; then
+    node "$H/stand-task.js" issue "$ST_TASK_CONTEXT" 3>&-; rc=$?
+  fi
   _st_stopped && _st_signal
   (( rc )) && { print -u2 -r -- "stand: reset failed (exit $rc) - the ticket is not given and is free again"; _st_end refused $rc; }
   until zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock; do sleep $SLOT_POLL; done
@@ -391,7 +412,7 @@ st_operation() {
   if [[ $action == reset ]]; then
     zsystem flock -t 0 -f resetfd "$RESET_LOCK" 2>/dev/null || { _st_busy; return; }
     zsystem flock -u $afd
-    _st_cmd reset; rc=$?
+    _st_reset; rc=$?
     until zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock; do sleep $SLOT_POLL; done
     zsystem flock -u "$opfd"
     zsystem flock -u "$resetfd"
@@ -401,7 +422,7 @@ st_operation() {
   pid=$W_PID tacq=$W_TACQ hwt=$W_WT
   zsystem flock -u $afd
   print -r -- "stand $PROJECT: resetting before the ticket is free"
-  _st_cmd reset; rc=$?
+  _st_reset; rc=$?
   zsystem flock -t 30 -i 0.1 -f afd $SLOTS_DIR/admit.lock || { _st_busy; return; }
   _st_current "$pid" "$tacq" "$hwt" || { _st_busy; return; }
   kind=release
@@ -504,17 +525,33 @@ case $cmd in
         print -u2 "stand: stand operation is busy or unconfirmed - try again"
         exit 75
       }
+      if [[ $7 == codis ]]; then
+        node "$3/stand-task.js" ordinary-check || exit $?
+      fi
       node "$3/stand.js" freshness --gate --wt "$4" || exit $?
       cd -- "$1" || exit 66
       # The slot signals the whole group. Keep the lock owner waiting while the
       # project handles the signal, and let an exec in the template replace only its subshell.
       trap ":" INT TERM HUP
-      ( trap - INT TERM HUP; eval "$2" )
+      (
+        trap - INT TERM HUP
+        if [[ $7 == codis ]]; then
+          exec node "$3/stand-task.js" ordinary-effect "$2" "$0" "$@"
+        fi
+        eval "$2"
+      )
       exit $?
-    ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL"
+    ' stand-deploy "$STCWD" "$c" "$H" "$W" "$OP_LOCK" "$REL" "$ST_ADAPTER"
     exit $? ;;
   status) st_status; exit $? ;;
-  up) _st_cmd up; exit $? ;;
+  up)
+    if [[ $ST_ADAPTER == codis ]]; then
+      zsystem flock -t 0 -f opfd "$OP_LOCK" 2>/dev/null || { _st_busy; exit $?; }
+      c=$(node "$H/stand.js" cmd up) || exit 78
+      ( cd -- "$STCWD" || exit 66; node "$H/stand-task.js" ordinary-effect "$c" )
+      exit $?
+    fi
+    _st_cmd up; exit $? ;;
   down)
     if [[ $(_st_state) == held ]] && (( ! OPT_FORCE )); then _st_who; print -u2 -r -- "stand: refused - the ticket is held by $W_WT (pid $W_PID); down --force to take the stand down anyway"; exit 77; fi
     _st_cmd down; exit $? ;;
