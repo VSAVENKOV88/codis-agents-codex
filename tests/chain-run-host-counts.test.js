@@ -151,7 +151,7 @@ try {
     const receipt = start('codex', [task(key, { prior: { rejections: 0 } })], '--codex-home', roleHome, ...extra);
     const stop = result(receipt);
     ok(`${key}: ordinary host check stops the run`, stop.exitCode === 3 && stop.results[0].infrastructureStage === 'host' && why.test(stop.results[0].why), JSON.stringify(stop.results[0]));
-    checkStop(receipt, stop.results[0], {});
+    checkStop(receipt, stop.results[0], { rejections: 0 });
   }
 
   const roleCatalog = start('codex', [task('role-catalog', { prior: counts })], '--codex-home', home('role-catalog-home'),
