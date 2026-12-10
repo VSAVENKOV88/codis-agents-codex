@@ -60,7 +60,7 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner' } = {}) {
     adapter: [{ outcome: 'crashed', label: 'prog:stop#1', error: cyber ? 'turn.failed: This content was flagged for possible cybersecurity risk.' : 'turn.failed: unexpected status 503' }] };
   const gate = run => policy.open(profile, config, run, owner);
   gate(source).begin(task, ctx, head);
-  for (let i = 0; i < count; i++) assert.equal(gate(source).reject(task.key), i === 2);
+  for (let i = 0; i < count; i++) assert.equal(gate(source).reject(task.key), i >= 2);
   gate(source).finish(task.key, stopped, head);
 
   function publish(run, result, route = 'owner', endedAt = '2026-12-08T01:00:00.000Z') {
@@ -245,13 +245,27 @@ function testOtherStops(tmp) {
   for (const [options, label] of [
     [{ cyber: false }, 'ordinary owner stop'],
     [{ route: 'coordinator' }, 'coordinator route'],
-    [{ count: 3 }, 'blocked stop'],
+    [{ count: 3, cyber: false }, 'ordinary blocked stop'],
   ]) {
     const f = fixture(tmp, options);
     noChange(f, () => {
       refused(f.inspect(), label);
       refused(f.approve('0'.repeat(64)), label);
     });
+  }
+
+  for (const count of [3, 5]) {
+    const f = fixture(tmp, { count });
+    const full = { analystFirst: true, noAnalysis: undefined };
+    noChange(f, () => assert.throws(() => f.begin(full)));
+    const digest = inspect(f);
+    accepted(f.approve(digest), 'approve blocked service stop');
+    assert.equal(f.state().state, 'blocked');
+    noChange(f, () => assert.throws(() => f.begin(), /fresh analyst required/));
+    f.begin(full);
+    assert.deepEqual(f.state().count, count);
+    assert.equal(f.state().stopDecisions[0].successor, successor);
+    noChange(f, () => assert.throws(() => f.begin(full, retry)));
   }
 
   const withTwo = fixture(tmp, { count: 2 });

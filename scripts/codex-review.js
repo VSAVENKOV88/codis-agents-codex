@@ -148,7 +148,7 @@ function open(expected, cfg, run, owner) {
         }
         if (r.wt !== wt || r.branch !== branch) fail('task identity changed');
         if (r.state === 'active') fail('unsettled run ' + r.run);
-        const decisionIndex = r.state === 'idle' ? (r.stopDecisions || []).findIndex(d => d.run === r.run) : -1;
+        const decisionIndex = ['idle', 'blocked'].includes(r.state) ? (r.stopDecisions || []).findIndex(d => d.run === r.run) : -1;
         const stopDecision = r.stopDecisions?.[decisionIndex];
         let stoppedRow;
         if (stopDecision) {
@@ -162,7 +162,7 @@ function open(expected, cfg, run, owner) {
         }
         const routed = !stopDecision && owner && t.restartOf && r.run === t.restartOf &&
           r.state !== 'approved' && coordinatorReturn(r, cfg, t, head);
-        if (!routed && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
+        if (!routed && !stopDecision && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
           fail('owner decision required for ' + r.run);
         if (routed) (r.diagnoses ||= []).push({ ...routed, successor: run });
         ctx.previousInfrastructure = r.infrastructure;
@@ -351,8 +351,9 @@ function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity
   const CB = require('./chain-brief');
   const CO = require('./chain-coordinator');
   const { key, run, wt, branch, count } = r;
-  if (r.state !== 'idle' || count >= 3 || !CB.validId(run) || !CB.validId(key) || !head || r.head !== head)
-    fail('no matching idle stop');
+  const eligible = count >= 3 ? kind === 'cybersecurity-risk' && r.state === 'blocked' : r.state === 'idle';
+  if (!eligible || !CB.validId(run) || !CB.validId(key) || !head || r.head !== head)
+    fail('no matching owner stop');
   if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||
       git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== branch ||
       git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'))
@@ -552,7 +553,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
     if (!inspect && (!reason?.trim() || !digest)) fail('expected approve-stop CONFIG KEY RUN HEAD REASON DIGEST');
     const point = project(dir, config, inspect)(({ tasks, repo }) => {
       const row = tasks.find(x => x.key === key);
-      if (!row || row.run !== run) fail('no matching idle stop');
+      if (!row || row.run !== run) fail('no matching owner stop');
       const point = ownerStop(row, config, head, dir, repo);
       if (inspect) return point;
       if (point.digest !== digest) fail('owner stop approval digest changed');

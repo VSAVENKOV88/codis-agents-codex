@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.77-informational" alt="Version 0.4.77"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.78-informational" alt="Version 0.4.78"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -728,7 +728,7 @@ node <plugin>/scripts/codex-review.js init <config>
 The second review rejection sends the task to analysis. The third ends the chain.
 
 For a Codex service refusal classified as `cybersecurity-risk`, stop and review the authorized scope with the owner.
-Only the owner may use these commands for a current idle stop with a saved owner report. Run them in the enrolled coordinator home.
+Only the owner may use these commands for the current service stop with a saved owner report. A review-blocked task retains its rejection history and requires a fresh analyst-first run after the one-use decision. Run them in the enrolled coordinator home.
 
     node <plugin>/scripts/codex-review.js inspect-stop <config> <key> <run-id> <head>
     node <plugin>/scripts/codex-review.js approve-stop <config> <key> <run-id> <head> "<reason>" <digest>

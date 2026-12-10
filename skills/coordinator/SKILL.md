@@ -272,7 +272,7 @@ node <plugin>/scripts/codex-review.js init <config>
 The second review rejection sends the task to analysis. The third ends the chain.
 
 For a Codex service refusal classified as `cybersecurity-risk`, stop and review the authorized scope with the owner.
-Only the owner may use these commands for a current idle stop with a saved owner report. Run them in the enrolled coordinator home.
+Only the owner may use these commands for the current service stop with a saved owner report. A review-blocked task retains its rejection history and requires a fresh analyst-first run after the one-use decision. Run them in the enrolled coordinator home.
 
     node <plugin>/scripts/codex-review.js inspect-stop <config> <key> <run-id> <head>
     node <plugin>/scripts/codex-review.js approve-stop <config> <key> <run-id> <head> "<reason>" <digest>
