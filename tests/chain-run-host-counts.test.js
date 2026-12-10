@@ -100,7 +100,7 @@ try {
   for (const value of ['2', 0, 3, true, null, {}, [2]]) {
     put(tasksFile, [{ ...seeded, ownerRefusalLimit: value }]);
     const invalid = run(cli, 'codex-start', '--host', 'codex', '--tasks', tasksFile, '--codex-home', wrongRevision);
-    ok(`codex-start отклоняет лимит ${JSON.stringify(value)} до запуска`,
+    ok(`codex-start rejects limit ${JSON.stringify(value)} before launch`,
       invalid.status === 64 && invalid.stderr.includes('ownerRefusalLimit') && !invalid.stdout.trim(), invalid.stderr);
   }
   const batch = start('codex', [fresh, seeded, refused], '--codex-home', wrongRevision);
