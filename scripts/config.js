@@ -156,7 +156,10 @@ const PRE_SPEC = { minFreeDiskGB: ['number', 10], minSwapGB: ['number', 4] };
 const STAND_SPEC = {
   project: ['string', undefined], ports: ['number[]', []], up: ['string', undefined], deploy: ['string', undefined],
   reset: ['string', undefined], status: ['string', undefined], down: ['string', undefined], imageFiles: ['string[]', []],
-  memLimitMB: ['number', null], cwd: ['path', ''], imageBase: ['string', ''],
+  memLimitMB: ['number', null], cwd: ['path', ''], imageBase: ['string', ''], codis: ['object', undefined],
+};
+const CODIS_STAND_SPEC = {
+  script: ['path', ''], stateHome: ['path', ''], docker: ['path', ''], dockerSocket: ['path', ''], address: ['string', ''],
 };
 const STAND_REQUIRED = ['project', 'up', 'deploy', 'reset', 'status', 'down'];
 // remoteRun (scripts/guards-remote.js): command / commandLegacy - the guard command on the runner (default guardCommand /
@@ -560,6 +563,16 @@ function resolve(raw, opts = {}) {
     // Docker Compose project names: lowercase letters, digits, dashes and underscores, starting with a letter or digit.
     if (s.project && !/^[a-z0-9][a-z0-9_-]*$/.test(s.project)) errors.push(`stand.project: not a compose project name (lowercase letters, digits, - and _): ${s.project}`);
     if (s.project && s.project === c.ownerStackReadOnly) errors.push(`stand.project: ${s.project} is the owner's stack (ownerStackReadOnly); the stand is reset and redeployed by roles`);
+    if (s.codis) {
+      s.codis = level(CODIS_STAND_SPEC, s.codis, 'stand.codis.', errors);
+      for (const k of ['script', 'stateHome', 'docker']) {
+        if (!path.isAbsolute(s.codis[k])) errors.push(`stand.codis.${k}: expected an absolute path`);
+      }
+      if (s.codis.dockerSocket && (!path.isAbsolute(s.codis.dockerSocket) || /[\x00-\x1f?#]/.test(s.codis.dockerSocket)))
+        errors.push('stand.codis.dockerSocket: expected an absolute local Unix socket path');
+      if (!s.codis.address) errors.push('stand.codis.address: required');
+      if (!c.ownerStackReadOnly) errors.push('stand.codis requires ownerStackReadOnly');
+    }
     if (s.deploy && !s.deploy.includes('{wt}')) errors.push('stand.deploy: must contain {wt} (the worktree to deploy)');
     if (!s.ports.every((p) => Number.isInteger(p) && p >= 1 && p <= 65535)) errors.push('stand.ports: expected port numbers 1-65535');
     if (s.memLimitMB !== null && !(s.memLimitMB > 0)) errors.push('stand.memLimitMB: expected a positive number (or leave it out)');

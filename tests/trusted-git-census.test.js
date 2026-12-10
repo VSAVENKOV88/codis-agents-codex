@@ -57,6 +57,18 @@ const DYNAMIC = [
   { file: 'scripts/detect.js', has: 'spawnSync(cmd, args,', count: 1, cls: 'not git: the generic sh (its git callers go through the module)' },
   { file: 'scripts/wt-remove-check.js', has: 'spawnSync(cmd, a,', count: 1, cls: 'not git: the generic run (du, find)' },
   { file: 'scripts/role-leftovers-check.js', has: 'spawnSync(cmd, a,', count: 1, cls: 'not git: the generic run (docker, ps, lsof)' },
+  { file: 'scripts/stand-channel-service.js', has: 'spawn(file, args, options, operation)', count: 1,
+    cls: 'only Node for admission or /bin/zsh for the ordinary ticket and its deploy slot' },
+  { file: 'scripts/stand-deploy.js', has: 'cp.spawnSync(file,', count: 1,
+    cls: 'the explicitly configured project adapter with a pinned copy and holder marker' },
+  { file: 'scripts/stand-codis.js', has: 'spawnSync(codis.docker, args,', count: 1,
+    cls: 'not git: the configured Docker CLI for container listing and inspection' },
+  { file: 'scripts/stand-codis.js', has: 'spawnSync(codis.docker, engineQuery,', count: 1,
+    cls: 'not git: the configured Docker CLI for the Engine ID query' },
+  { file: 'scripts/stand-codis.js', has: "spawnSync(node, [script, ...args, '--project', adapter.project, ...flags]", count: 1,
+    cls: 'not git: the pinned Node executable runs the configured CoDis deploy or reset script' },
+  { file: 'scripts/stand-task.js', has: 'spawnSync(context.python, parameters, {', count: 2,
+    cls: 'not git: the selected Python interpreter runs the isolated stand-task.py helper' },
 ];
 
 const files = spawnSync('git', ['-C', ROOT, 'ls-files', '-z', '--', 'scripts', 'workflows'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean)

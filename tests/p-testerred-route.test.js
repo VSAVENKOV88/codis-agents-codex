@@ -320,7 +320,7 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
   ok('D3. coordinator skill: a relaunch passes prior from the reports of the earlier run', /`prior`/.test(co) && /testerReds/.test(co) && !/say so in `start`/.test(co), '');
   const cl = read('CHANGELOG.md');
   ok('D4. CHANGELOG: 0.4.17 names prior', /## 0\.4\.17\b[\s\S]*?`prior`[\s\S]*?## 0\.4\.16\b/.test(cl), '');
-  const release = '0.4.80';
+  const release = '0.4.81';
   const versionBadge = read('README.md').match(/<a href="CHANGELOG\.md">\s*(<img\b[^>]*>)\s*<\/a>/i)?.[1] || '';
   ok(`D4. version ${release} in both manifests, the README badge and the latest changelog entry`,
     ['package.json', '.claude-plugin/plugin.json'].every(f => JSON.parse(read(f)).version === release) &&

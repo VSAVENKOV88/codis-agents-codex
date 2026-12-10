@@ -28,11 +28,13 @@
 // folder, the answers in commit.stateDir, CODIS_COMMIT_BOX and CODIS_COMMIT_ANSWERS in its environment, the service
 // open while the launcher runs and until a check it runs is stopped (its hooks run in codex sandbox with the rights of
 // the role); the record carries its summary. Their sandbox is the legacy workspace-write with the worktree as the
-// workspace root (-C, cwd) and the task folder as the one extra writable root, the network only for test
+// workspace root (-C, cwd), the task folder as an extra writable root, the network only for test
 // (scripts/role-roots.js), and npm_config_cache the npm cache of the call. With cfg.heavy they also get the heavy channel
 // (scripts/heavy-service.js): a box "heavy" in the call folder, CODIS_HEAVY_BOX and CODIS_HEAVY_ANSWERS,
 // the service open as long as the commit channel, its runs stopped when the call ends or the adapter is signalled; the
-// record carries its summary (heavy). Every role on codex gets the host section at
+// record carries its summary (heavy). A full tester with standAcceptance gets the shared stand client and an extra
+// write grant for its own requests. The adapter closes that channel and records the cleanup before publishing the call.
+// Every role on codex gets the host section at
 // the end of its prompt (hostSection). An ok answer of prog/test is compared with the adapter's commits (compareAnswer):
 // a head or a commit the adapter did not make, or a branch moved behind it, ends the call as invalid-result.
 //
@@ -45,9 +47,12 @@ const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
+const { randomUUID } = require('node:crypto');
 const codexHome = require('./codex-home');
 const { openCommitService, VERIFIED_CODEX_VERSIONS, codexVersion } = require('./commit-service');
 const { openHeavyService } = require('./heavy-service');
+const { cyberRefusal } = require('./codex-recovery');
+const { openStandService, createLaunches, prepareStandSnapshot, selectForRole } = require('./stand-channel-service');
 const { realish, inside, overlap, roleRoots } = require('./role-roots');
 
 // The JSON Schema keywords the twelve schemas of role-chain.js use. Strict mode of the OpenAI API supports a subset of
@@ -85,6 +90,13 @@ const KINDS = {
 };
 // The kinds of label that get the commit channel (cfg.commit): the roles that commit code or guards.
 const COMMIT_KINDS = new Set(['prog', 'test']);
+const STAND_CLIENT = path.join(__dirname, 'stand-channel-req.js');
+// The installed adapter is the sole source of per-call addresses.
+const roleEnv = base => {
+  const env = { ...base };
+  for (const key of ['CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK']) delete env[key];
+  return env;
+};
 const COMMIT_CLIENT = path.join(__dirname, 'commit-req.js');
 const HEAVY_CLIENT = path.join(__dirname, 'heavy-req.js');
 const WAIT_STEP = path.join(__dirname, 'wait-step.js');
@@ -270,7 +282,7 @@ function readKey(file) {
 // The environment of a codex child: the run home, no inherited coordinator session. chatgpt mode drops inherited key
 // variables (Codex would take them silently); apiKeyFile mode sets CODEX_API_KEY for this child only.
 function codexEnv(base, home, auth, key) {
-  const env = Object.assign({}, base);
+  const env = roleEnv(base);
   delete env.CODEX_API_KEY; delete env.OPENAI_API_KEY;
   delete env.CODEX_THREAD_ID; delete env.CODEX_SESSION_ID;
   // the commit channel is given per call (prog and test with cfg.commit); an inherited one never reaches a role
@@ -473,9 +485,20 @@ function spawnRole(plan, o) {
         o.onLaunch({ label: plan.label, key: plan.key, stepId: plan.stepId, callDir: plan.callDir, host: plan.host, pid: child.pid, pgid: p.pgid, lstart: p.lstart });
       } catch (e) { notRegistered = e.message; }
     }
-    // The gate reads the line before the CLI exists; without it stdin ends and the gate exits.
-    if (notRegistered) child.stdin.end();
-    else child.stdin.end(`go\n${plan.stdin}`);
+    // The parent admits the waiting gate and sends go in the same synchronous step.
+    const go = () => {
+      if (notRegistered || !child.pid || (plan.standStart && (why || exited))) child.stdin.end();
+      else {
+        plan.standStart?.();
+        child.stdin.end(`go\n${plan.stdin}`);
+      }
+    };
+    if (!notRegistered && child.pid && plan.beforeStandGo) {
+      Promise.resolve().then(plan.beforeStandGo).then(go, () => {
+        notRegistered = 'stand handoff failed';
+        child.stdin.end();
+      });
+    } else go();
     const dec = new StringDecoder('utf8');
     let buf = '';
     child.stdout.on('data', (d) => {
@@ -499,7 +522,7 @@ function createAgent(cfg) {
   if (c.host !== 'codex' && c.host !== 'claude') no(`unknown host ${JSON.stringify(c.host)} (codex or claude)`);
   if (typeof c.callsDir !== 'string' || !c.callsDir) no('callsDir is required (the record of a call whose task is unknown)');
   if (c.launch !== undefined && typeof c.launch !== 'function') no('launch must be a function (without it the adapter runs the host CLI)');
-  for (const k of ['beforeLaunch', 'onRecord', 'onLaunch']) if (c[k] !== undefined && typeof c[k] !== 'function') no(`${k} must be a function`);
+  for (const k of ['beforeLaunch', 'onRecord', 'onLaunch', 'standTransition']) if (c[k] !== undefined && typeof c[k] !== 'function') no(`${k} must be a function`);
   if (c.preconditionsByConductor !== undefined && typeof c.preconditionsByConductor !== 'boolean') no('preconditionsByConductor must be a boolean');
   const posMs = (v, d, name) => (v === undefined ? d : Number.isFinite(v) && v > 0 ? v : no(`${name} must be a positive number of ms`));
   const ceilingMs = posMs(c.ceilingMs, CEILING_MS, 'ceilingMs'), graceMs = posMs(c.killGraceMs, KILL_GRACE_MS, 'killGraceMs');
@@ -527,6 +550,7 @@ function createAgent(cfg) {
   // TMPDIR a role gets). The claude host gets the channel in part A2c.
   const roleTmp = (c.env || process.env).TMPDIR;
   const rootsOf = (t) => roleRoots({ wt: t.wt, tdir: t.dir, tmpdir: roleTmp });
+  const allRoots = [...new Set(Object.values(tasks).flatMap(t => rootsOf(t).reach))];
   const cm = c.commit === undefined || c.commit === null ? null : c.commit;
   // git of the compare of an answer: commit.git, else the PATH (commit-service refuses a commit.git that is not absolute)
   const gitBin = cm && typeof cm.git === 'string' && path.isAbsolute(cm.git) ? cm.git : 'git';
@@ -538,8 +562,7 @@ function createAgent(cfg) {
     // the run of the conductor, written into every event of the journal (letters, digits, . _ -)
     if (cm.runId !== undefined && (typeof cm.runId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(cm.runId))) no(`commit.runId must be a plain name, got ${JSON.stringify(cm.runId)}`);
     const sd = realish(cm.stateDir);
-    const roots = [...new Set([].concat(...Object.values(tasks).map((t) => rootsOf(t).reach)))];
-    for (const r of roots) {
+    for (const r of allRoots) {
       if (overlap(sd, r)) no(`commit.stateDir ${cm.stateDir} overlaps ${r}, a folder a role writes: the adapter's answers and journal must be out of the role's reach`);
     }
   }
@@ -595,13 +618,21 @@ function createAgent(cfg) {
     if (c.host === 'codex') {
       // prog/test: the worktree is the workspace root and the cwd, the task folder the one extra writable root, the
       // network only for test; every other kind keeps -C <task folder> with no extra root and no network key
-      let sandbox = ['-s', 'workspace-write', '-C', t.dir];
-      if (channel) {
-        const r = rootsOf(t);
-        plan.cwd = r.cwd;
-        sandbox = ['-s', 'workspace-write', '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(r.extra)}`,
-          '-c', `sandbox_workspace_write.network_access=${lb.kind === 'test'}`, '-C', r.cwd];
-      }
+      const roots = channel ? rootsOf(t) : null;
+      if (roots) plan.cwd = roots.cwd;
+      const sandbox = requestBox => {
+        if (requestBox) {
+          const profile = 'codis-stand-tester';
+          const writes = roots.extra.concat(requestBox).map(root => `${JSON.stringify(root)}="write"`);
+          return ['-c', `default_permissions="${profile}"`, '-c',
+            `permissions.${profile}={extends=":workspace",filesystem={${writes.join(',')}},network={enabled=true}}`, '-C', roots.cwd];
+        }
+        return roots
+          ? ['-s', 'workspace-write', '-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(roots.extra)}`,
+            '-c', `sandbox_workspace_write.network_access=${lb.kind === 'test'}`, '-C', roots.cwd]
+          : ['-s', 'workspace-write', '-C', t.dir];
+      };
+      plan.sharedStand = lb.kind === 'test' && !t.light && t.standAcceptance?.mode === 'shared';
       const alias = o.model === undefined ? 'default' : o.model;
       const selection = cx.roleModels?.[lb.role];
       const slug = selection?.model || (cx.models && own(cx.models, alias) ? cx.models[alias] : null);
@@ -614,21 +645,25 @@ function createAgent(cfg) {
       if (!levelsOf(entry).includes(effort)) return refuse(`effort ${effort} is not supported by ${slug} (${levelsOf(entry).join(', ')})`);
       let key = null;
       if (cx.auth === 'apiKeyFile') { const k = readKey(cx.keyFile); if (k.error) return refuse(k.error); key = k.key; }
-      const body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
+      let body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
+      if (plan.sharedStand && body) body = body.replace(/<!-- legacy-stand -->[\s\S]*?<!-- \/legacy-stand -->\n/, '');
       return Object.assign(plan, {
         model: slug, effort, bin: cx.bin, strictSchema: strict(o.schema), home: cx.home, auth: cx.auth, keyFile: cx.keyFile,
         stdin: (body === null ? prompt : body.trim() + '\n\n' + prompt) + '\n\n' + hostSection(lb.kind, t, { heavy: !!hv && channel, fullByWorkflow: !!hv && hv.fullByWorkflow === true }),
         env: codexEnv(c.env || process.env, cx.home, cx.auth, key),
+        ...(plan.sharedStand ? { standInstructions: `
+
+Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [requestId] [generation]. Start with status, then take and wait for an issued generation. Use that generation for deploy, reset and release. A pending reply keeps its request ID for retry. Record operation outcomes and verified SHA. Never bring the stand up or down. Keep channel addresses and private replies out of evidence.` } : {}),
         // project_doc_max_bytes=0: Codex reads no project AGENTS.md at any -C, and the flag beats a trusted
         // .codex/config.toml of the project (measured on codex 0.166.0 and 0.167.0), so a role gets the project rules only from its
         // prompt. The instructions of the run home are not covered by it: check keeps them out of the home.
-        argv: (callDir) => ['exec', '--json', '--ephemeral', '--output-schema', path.join(callDir, 'schema.json'), '-o', path.join(callDir, 'last.json'),
-          '-m', slug, '-c', `model_reasoning_effort=${effort}`, '-c', 'project_doc_max_bytes=0'].concat(sandbox, ['--skip-git-repo-check', '-']),
+        argv: (callDir, requestBox) => ['exec', '--json', '--ephemeral', '--output-schema', path.join(callDir, 'schema.json'), '-o', path.join(callDir, 'last.json'),
+          '-m', slug, '-c', `model_reasoning_effort=${effort}`, '-c', 'project_doc_max_bytes=0'].concat(sandbox(requestBox), ['--skip-git-repo-check', '-']),
       });
     }
     return Object.assign(plan, {
       model: o.model === undefined ? null : o.model, effort: o.effort === undefined ? null : o.effort, bin: cl.bin, stdin: prompt,
-      env: Object.assign({}, c.env || process.env), disallowed: cl.disallowedTools,
+      env: roleEnv(c.env || process.env), disallowed: cl.disallowedTools,
       argv: () => ['-p', '--output-format', 'stream-json', '--verbose'].concat(bodyRole ? ['--agent', at] : [], ['--json-schema', JSON.stringify(o.schema)],
         o.model === undefined ? [] : ['--model', o.model], o.effort === undefined ? [] : ['--effort', o.effort],
         ['--plugin-dir', c.pluginRoot, '--permission-mode', cl.permissionMode, '--no-session-persistence', '--strict-mcp-config'],
@@ -654,6 +689,7 @@ function createAgent(cfg) {
     const started = new Date();
     const t0 = process.hrtime.bigint();
     let plan, fin, res = null, svc = null, commitSum = null, svcStop = null, heavy = null, heavySum = null, heavyStop = null;
+    let stand, standSnapshot, standStop, launches, standInterrupted, standSummary, standFailureCode;
     const callNotes = []; // the adapter's own notes of the call (the compare of the answer)
     try { plan = prepare(prompt, opts); } catch (e) { plan = { label: opts && opts.label, refused: `internal error: ${e.message}` }; }
     if (plan.refused) fin = { outcome: 'refused', error: plan.refused };
@@ -665,9 +701,12 @@ function createAgent(cfg) {
         const parent = path.join(plan.t.dir, 'calls');
         fs.mkdirSync(parent, { recursive: true });
         plan.callDir = fs.mkdtempSync(path.join(parent, `${String(plan.label).replace(/[^A-Za-z0-9._-]/g, '_')}-${stamp}-`));
+        if (plan.standInstructions) plan.stdin += plan.standInstructions;
         fs.writeFileSync(path.join(plan.callDir, 'prompt.txt'), plan.stdin);
         if (plan.strictSchema) fs.writeFileSync(path.join(plan.callDir, 'schema.json'), JSON.stringify(plan.strictSchema, null, 1) + '\n');
-        plan.argv = plan.argv(plan.callDir);
+        const buildArgv = plan.argv;
+        plan.argv = buildArgv(plan.callDir);
+        if (plan.sharedStand) plan.addStandBox = box => { plan.argv = buildArgv(plan.callDir, box); };
         // the npm cache of the call, the folder the checks of its commits use too; an inherited one (any case of the
         // name) never reaches the role
         if (plan.channel) {
@@ -682,9 +721,52 @@ function createAgent(cfg) {
           if (g) fin = { outcome: String(g.outcome || 'crashed'), error: g.error || null };
         } catch (e) { fin = { outcome: 'crashed', error: `beforeLaunch threw: ${e.message}` }; }
       }
-      // A signal that came while beforeLaunch ran: no await stands between here and the launch, so this one check keeps
-      // the role from starting.
+      // A stop while the trusted launch checks ran revokes admission before any channel setup.
       if (!fin && stopping) fin = { outcome: 'signalled', error: `the adapter got ${stopping}: the role was not started` };
+      if (!fin && plan.sharedStand) {
+        const input = {
+          ...c.stand, engine: c.host, role: plan.role, taskId: plan.key.replaceAll('.', '_').slice(0, 64), callId: randomUUID(),
+          worktree: plan.cwd, writableRoots: allRoots, env: c.env || process.env,
+          baseSha: plan.t.standBaseSha, headSha: opts.standHead, stackDeclared: Boolean(plan.t.stack),
+          taskPath: plan.t.STAND_TASK, taskDir: plan.t.dir, taskKey: plan.key,
+        };
+        const pinned = value => typeof value === 'string' && /^[a-f0-9]{40}$/i.test(value) ? value.toLowerCase() : null;
+        standSummary = { callId: input.callId, requested: { baseSha: pinned(input.baseSha), headSha: pinned(input.headSha) }, started: false };
+        plan.standStart = () => { standSummary.started = true; };
+        const transition = c.standTransition && (at => c.standTransition(at, standSummary.selection));
+        if (transition) plan.beforeStandGo = () => transition('before-go');
+        launches = createLaunches();
+        standStop = () => {
+          if (!standInterrupted) standInterrupted = stand?.rc === 0 ? stand.close({ stop: true }) : launches.stop();
+        };
+        enter(standStop);
+        if (!standInterrupted) {
+          standSnapshot = prepareStandSnapshot(input);
+          const selection = await selectForRole(input, standSnapshot, launches);
+          if (!standInterrupted) {
+            standSummary.selection = selection;
+            if (transition) {
+              try { await transition('before-open'); } catch { fin = { outcome: 'refused', error: 'stand handoff failed' }; }
+            }
+          }
+        }
+        if (standInterrupted) {
+          fin = { outcome: 'signalled', error: 'shared stand selection interrupted' };
+        }
+        if (!fin && standSummary.selection.decision !== 'shared-stand') {
+          fin = { outcome: 'environment', error: `shared stand: ${standSummary.selection.reason}` };
+        } else if (!fin) {
+          const selection = standSummary.selection;
+          stand = openStandService({ ...input, selection, baseSha: selection.baseSha, headSha: selection.headSha }, { launches, prepared: standSnapshot });
+          if (stand.rc !== 0) fin = { outcome: 'environment', error: `shared stand: ${stand.reason}` };
+          else {
+            plan.addStandBox(stand.box);
+            Object.assign(plan.env, {
+              CODIS_STAND_CALL: input.callId, CODIS_STAND_BOX: stand.box, CODIS_STAND_ANSWERS: stand.answers,
+            });
+          }
+        }
+      }
       if (!fin && plan.channel) {
         // the box in the call folder (a new one per call: a request of an earlier call is never read), the answers in
         // the adapter's state folder; the service lives exactly as long as the role's process
@@ -708,6 +790,9 @@ function createAgent(cfg) {
           }
         } catch (e) { fin = { outcome: 'crashed', error: `the commit channel: ${e.message}` }; }
       }
+      if (!fin && stand?.rc === 0 && plan.startTip !== standSummary.selection.headSha) {
+        fin = { outcome: 'environment', error: 'shared stand: head-changed-before-launch' };
+      }
       if (!fin && plan.channel && hv) {
         // the heavy channel lives as long as the role's process; a signal of the adapter stops its runs (TERM, the pause,
         // KILL) and the call waits for them in close()
@@ -729,8 +814,16 @@ function createAgent(cfg) {
       if (!fin && opts && opts.verifyHandoff) {
         try { opts.verifyHandoff(); } catch (e) { fin = { outcome: 'refused', error: e.message }; }
       }
+      if (!fin && c.launch && plan.beforeStandGo) {
+        try { await plan.beforeStandGo(); } catch { fin = { outcome: 'refused', error: 'stand handoff failed' }; }
+      }
+      if (!fin && standInterrupted) fin = { outcome: 'signalled', error: 'shared stand call interrupted before launch' };
       if (!fin) {
-        try { res = await launch(plan); fin = settle(plan, res); } catch (e) { fin = { outcome: 'crashed', error: `the launcher threw: ${e.message}` }; }
+        try {
+          if (c.launch) plan.standStart?.();
+          res = await launch(plan);
+          fin = settle(plan, res);
+        } catch (e) { fin = { outcome: 'crashed', error: `the launcher threw: ${e.message}` }; }
       }
       // the heavy runs of the call end with it (a run still going is stopped: "the call ended")
       if (heavy) { try { heavySum = await heavy.close(); } catch (e) { heavySum = { error: e.message }; } }
@@ -752,6 +845,30 @@ function createAgent(cfg) {
           }
         }
       }
+      if (standSummary) {
+        if (cyberRefusal(res)) standFailureCode = 'cybersecurity-risk';
+        const primary = { outcome: fin.outcome, rc: res?.rc ?? null, verdict: fin.value?.verdict ?? null };
+        let reason = null;
+        try {
+          if (stand?.rc === 0) {
+            const result = await (standInterrupted || stand.close());
+            standSummary.release = { rc: result.rc, cleanup: result.cleanup ?? null, operationRc: result.operationRc ?? null };
+            if (result.rc !== 0 || (result.cleanup !== undefined && result.cleanup !== 0)) reason = 'ticket-cleanup-unconfirmed';
+          } else if (standInterrupted && !await standInterrupted) reason = 'groups-unconfirmed';
+          else if (standSnapshot?.closeTask && !await standSnapshot.closeTask() && standSummary.selection?.decision === 'shared-stand')
+            reason = 'channel-removal-failed';
+        } catch {
+          reason = 'close-failed';
+          await launches.stop();
+        }
+        if (!launches.reap()) reason = 'groups-unconfirmed';
+        else if (standSnapshot?.dispose && !standSnapshot.dispose()) reason = 'channel-removal-failed';
+        standSummary.cleanup = { confirmed: reason === null, reason };
+        standSummary.primary = primary;
+        if (standInterrupted) standSummary.signal = stopping;
+        if (reason) fin = { outcome: 'environment', error: `shared stand: ${reason}` };
+      }
+
     }
     const ended = new Date();
     const r = res && typeof res === 'object' ? res : {};
@@ -767,6 +884,13 @@ function createAgent(cfg) {
       callDir: plan.callDir || null,
     };
     if (opts && opts.stepId) rec.stepId = opts.stepId;
+    if (plan.sharedStand) {
+      if (standSummary) rec.stand = standSummary;
+      // The private CLI streams retain diagnostics. The public record uses trusted outcomes and selection codes.
+      if (standFailureCode) rec.failureCode = standFailureCode;
+      if (fin.outcome !== 'ok' && fin.outcome !== 'environment') rec.error = `tester ${fin.outcome}`;
+      rec.notes = callNotes;
+    }
     if (commitSum) rec.commit = Object.assign({ box: svc.box, answers: svc.answers }, commitSum);
     if (heavySum) rec.heavy = Object.assign({ box: heavy.box, answers: heavy.answers }, heavySum);
     if (c.onRecord) { try { c.onRecord(rec); } catch (e) { log(`role-exec: ${rec.label}: onRecord threw: ${e.message}`); } }
@@ -778,6 +902,10 @@ function createAgent(cfg) {
     if (fin.outcome !== 'ok') log(`role-exec: ${rec.label} ${fin.outcome}: ${rec.error || ''}`);
     if (svcStop) leave(svcStop); // after the record: a signal that came meanwhile ends the adapter only now
     if (heavyStop) leave(heavyStop);
+    if (standStop) leave(standStop);
+    if (typeof opts?.onSettled === 'function') {
+      try { opts.onSettled(rec); } catch { log(`role-exec: ${rec.label}: onSettled failed`); }
+    }
     return fin.outcome === 'ok' ? fin.value : null;
   };
 }

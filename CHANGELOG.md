@@ -4,6 +4,10 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.81 - 2026-12-10
+
+- Connect the Codex tester to the stand request channel. Deploy the committed task revision, verify its project receipt, and support pinned STAND_TASK settings and cleanup through the CoDis adapter.
+
 ## 0.4.80 - 2026-12-10
 
 - Preserve exact Codex restart counters on stops before any role. Verify legacy host stops that omitted zero counts against the originally approved analysis digest.

@@ -5,9 +5,10 @@ const { realpathSync } = require('node:fs');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { constants: { signals } } = require('node:os');
+const { startDeploy } = require('./stand-deploy');
 
-const operations = new Set(['take', 'status', 'wait', 'cancel', 'reset', 'release']);
-const changes = new Set(['cancel', 'reset', 'release']);
+const operations = new Set(['take', 'status', 'wait', 'cancel', 'reset', 'release', 'deploy']);
+const changes = new Set(['cancel', 'reset', 'release', 'deploy']);
 const isId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const isGeneration = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 
@@ -36,13 +37,14 @@ async function slice(promise, ms, fallback) {
   }
 }
 
-function runCli({ operation, onReady, owner, worktree, config, env }) {
+function runCli({ operation, onReady, owner, worktree, config, env, execution, taskContext }) {
   const internal = { ...env, CODIS_AGENTS_CONFIG: config };
-  for (const key of ['CODIS_STAND_PARENT', 'CODIS_STAND_PID', 'CODIS_STAND_ACQUIRED', 'CODIS_STAND_STATUS']) {
+  for (const key of ['CODIS_STAND_PARENT', 'CODIS_STAND_PID', 'CODIS_STAND_ACQUIRED', 'CODIS_STAND_STATUS', 'CODIS_STAND_TASK_CONTEXT', 'STAND_TASK']) {
     delete internal[key];
   }
   if (operation === 'status') internal.CODIS_STAND_STATUS = '1';
   if (onReady) internal.CODIS_STAND_PARENT = String(process.pid);
+  if (taskContext) internal.CODIS_STAND_TASK_CONTEXT = taskContext;
   if (owner) {
     internal.CODIS_STAND_PID = String(owner.pid);
     internal.CODIS_STAND_ACQUIRED = owner.acquired;
@@ -50,9 +52,9 @@ function runCli({ operation, onReady, owner, worktree, config, env }) {
   const capture = operation === 'status' || operation === 'release';
   const stdio = ['ignore', capture ? 'pipe' : 'ignore', 'ignore'];
   if (onReady) stdio.push('pipe');
-  const child = spawn('/bin/zsh', ['-f', path.join(__dirname, 'stand.sh'), operation, '--wt', worktree], {
-    cwd: worktree, env: internal, stdio,
-  });
+  const args = ['-f', path.join(__dirname, 'stand.sh'), operation, '--wt', worktree];
+  const options = { cwd: worktree, env: internal, stdio };
+  const child = execution ? execution.spawn('/bin/zsh', args, options, operation) : spawn('/bin/zsh', args, options);
   let output = '';
   child.stdout?.setEncoding('utf8').on('data', chunk => { output += chunk; });
   if (onReady) {
@@ -73,23 +75,31 @@ function runCli({ operation, onReady, owner, worktree, config, env }) {
       confirmed: operation === 'release' && /^stand(?: [^\n]+: released |: reset failed at release )/m.test(output),
     }));
   });
-  return { pid: child.pid, done, stop: () => child.kill('SIGTERM') };
+  return {
+    pid: child.pid, done,
+    stop: () => child.kill('SIGTERM'),
+    interrupt: execution && (() => execution.interrupt(child)),
+  };
 }
 
 function openCall(options, startCli = runCli) {
-  const { callId, selection, killGraceMs = 30_000 } = options;
+  const { callId, selection, execution, killGraceMs = 30_000 } = options;
   if (!isId(callId)) throw new TypeError('Invalid stand call id');
   const admitted = selection === 'shared-stand';
   const launch = admitted && startCli === runCli ? {
     config: realpathSync(options.config),
     worktree: realpathSync(options.worktree),
     env: { ...(options.env ?? process.env) },
+    execution,
+    taskContext: options.taskContext,
   } : {};
   const requests = new Map();
   const generations = new Map();
   let active;
   let closed = false;
   let closing;
+  let stopping;
+  let interrupted = false;
 
   function snapshot(ticket = active) {
     if (!ticket) return { phase: 'idle', rc: 0 };
@@ -98,6 +108,7 @@ function openCall(options, startCli = runCli) {
   }
 
   function invoke(operation, extra = {}) {
+    if (interrupted) return { done: Promise.resolve({ rc: 77 }), stop() {} };
     try {
       return startCli({ ...launch, operation, ...extra });
     } catch {
@@ -136,7 +147,7 @@ function openCall(options, startCli = runCli) {
     active = ticket;
     generations.set(ticket.generation, ticket);
     ticket.child = invoke('take', { onReady(acquired) {
-      if (ticket.cancelled || ticket.takeExit !== undefined) return;
+      if (interrupted || ticket.cancelled || ticket.takeExit !== undefined) return;
       ticket.owner = { pid: ticket.child.pid, acquired };
       Object.assign(ticket, { phase: 'holding', clean: true, position: undefined, number: undefined });
       ticket.issued.resolve(snapshot(ticket));
@@ -146,6 +157,9 @@ function openCall(options, startCli = runCli) {
       ticket.takeExit = rc;
       ticket.exited.resolve();
       if (ticket.pending?.operation === 'release') ticket.clean = false;
+      if (execution && !interrupted && ['reset', 'deploy'].includes(ticket.pending?.operation)) {
+        ticket.pending.child.interrupt?.();
+      }
       finish(ticket);
     });
     return snapshot();
@@ -162,29 +176,44 @@ function openCall(options, startCli = runCli) {
   function change(ticket, operation) {
     ticket.clean = false;
     if (operation === 'release') ticket.phase = 'releasing';
-    const child = invoke(operation, { owner: ticket.owner });
+    const child = operation === 'deploy' ? startDeploy(ticket.owner, launch, { ...options.deploy, generation: ticket.generation }) :
+      invoke(operation, { owner: ticket.owner });
     const result = child.done.then(async outcome => {
+      if (execution && !interrupted) {
+        if (operation === 'deploy' && outcome.operationRc !== undefined) ticket.operationRc = outcome.operationRc;
+        if (operation === 'reset' || (operation === 'release' && ticket.operationRc === undefined)) ticket.operationRc = outcome.rc;
+      }
+      // Deploy reports its own command code. Release also carries the last command code of the ticket.
+      const operationRc = operation === 'deploy' ? outcome.operationRc : ticket.operationRc;
+      const primary = execution && operation !== 'reset' && operationRc !== undefined ? { operationRc } : {};
       if (operation === 'release') {
         ticket.release = outcome;
         if (outcome.confirmed) await ticket.exited.promise;
       }
       ticket.pending = undefined;
+      if (interrupted) return { ...snapshot(ticket), rc: 77, clean: false, cleanup: 'unconfirmed' };
       if (ticket.takeExit !== undefined) {
         finish(ticket);
-        if (operation === 'reset' || !outcome.confirmed) {
-          if (ticket.phase === 'revoked') return { ...snapshot(ticket), rc: 77 };
-          if (ticket.phase === 'lost') return snapshot(ticket);
+        if (!outcome.confirmed) {
+          if (ticket.phase === 'revoked' || operation === 'deploy') {
+            return { ...snapshot(ticket), ...primary, rc: 77 };
+          }
+          if (ticket.phase === 'lost') return { ...snapshot(ticket), ...primary };
         }
       } else {
         ticket.phase = 'holding';
         ticket.clean = operation === 'reset' && outcome.rc === 0;
       }
       if (operation === 'release' && ticket.phase !== 'released') {
-        return { ...snapshot(ticket), rc: outcome.rc || 75, cleanup: 'unconfirmed' };
+        return { ...snapshot(ticket), ...primary, rc: outcome.rc || 75, cleanup: 'unconfirmed' };
       }
-      return { ...snapshot(ticket), rc: outcome.rc };
+      const proof = operation === 'deploy' ? {
+        ...(outcome.cleanup === undefined ? {} : { cleanup: outcome.cleanup }),
+        ...(outcome.rc === 0 ? { commit: outcome.commit, address: outcome.address } : {}),
+      } : {};
+      return { ...snapshot(ticket), ...primary, ...proof, rc: outcome.rc };
     });
-    ticket.pending = { operation, result };
+    ticket.pending = { operation, result, child };
     return result;
   }
 
@@ -210,8 +239,20 @@ function openCall(options, startCli = runCli) {
     return snapshot();
   }
 
+  function isCurrentTicket(ticket) {
+    return Boolean(ticket) && ticket === active && ticket.takeExit === undefined;
+  }
+
+  function completedRelease(generation) {
+    const ticket = generations.get(generation);
+    // A holder can exit before its release command reports the cleanup result.
+    if (ticket?.takeExit === undefined || ticket.pending?.operation === 'release') return undefined;
+    return { ...snapshot(ticket), rc: 0 };
+  }
+
   function dispatch({ operation, generation }) {
     if (!admitted) return { rc: 77, phase: 'denied' };
+    if (execution && closed) return { rc: 77, phase: 'closed' };
     if (operation === 'status') return status();
     const ticket = generations.get(generation);
     if (operation === 'wait') {
@@ -222,8 +263,8 @@ function openCall(options, startCli = runCli) {
     if (closed) return { rc: 77, phase: 'closed' };
     if (operation === 'take') return take();
     if (ticket?.pending?.operation === 'release' && operation === 'release') return ticket.pending.result;
-    if (!ticket || ticket !== active || ticket.takeExit !== undefined) {
-      if (operation === 'release') return ticket ? { ...snapshot(ticket), rc: 0 } : { rc: 0 };
+    if (!isCurrentTicket(ticket)) {
+      if (operation === 'release') return completedRelease(generation) ?? { rc: 0 };
       return { rc: 77 };
     }
     if (operation === 'cancel') {
@@ -231,6 +272,7 @@ function openCall(options, startCli = runCli) {
     }
     if (!ticket.owner) return { rc: 77 };
     if (ticket.pending) return { rc: 75 };
+    if (operation === 'deploy' && (!execution || !options.deploy)) return { rc: 77, phase: 'denied' };
     return change(ticket, operation);
   }
 
@@ -238,14 +280,22 @@ function openCall(options, startCli = runCli) {
     const ticket = active;
     if (!ticket) return snapshot();
     if (ticket.pending?.operation === 'release') return ticket.pending.result;
-    if (ticket.takeExit !== undefined) return ticket.finished.promise;
-    if (!ticket.owner) return cancel(ticket);
-    if (ticket.pending) await ticket.pending.result;
-    if (ticket.takeExit !== undefined) return ticket.finished.promise;
-    return change(ticket, 'release');
+    if (ticket.takeExit === undefined && !ticket.owner) return cancel(ticket);
+    // The Codex holder can exit before the interrupted command reports its result.
+    if (ticket.pending && (execution || ticket.takeExit === undefined)) await ticket.pending.result;
+    if (interrupted) return stopping;
+    if (ticket.takeExit === undefined) return change(ticket, 'release');
+    const result = await ticket.finished.promise;
+    return execution && ticket.operationRc !== undefined ? { ...result, operationRc: ticket.operationRc } : result;
   }
 
   return {
+    completedRelease,
+    needsTake: () => !active || active.phase === 'released',
+    hasIssuedGeneration(generation) {
+      const ticket = generations.get(generation);
+      return isCurrentTicket(ticket) && Boolean(ticket.owner);
+    },
     async request(input) {
       if (!validRequest(input, callId)) return { rc: 64 };
       const signature = JSON.stringify([input.operation, input.generation]);
@@ -256,6 +306,21 @@ function openCall(options, startCli = runCli) {
       return result;
     },
     async close({ stop = false } = {}) {
+      if (execution && stop) {
+        if (stopping) return stopping;
+        closed = interrupted = true;
+        const ticket = active;
+        const proved = snapshot(ticket);
+        const operationRc = ticket?.operationRc ?? (proved.rc || undefined);
+        const unconfirmed = { ...proved, rc: 77, clean: false, cleanup: 'unconfirmed', operationRc };
+        ticket?.issued.resolve(unconfirmed);
+        stopping = execution.stop().then(drained => {
+          if (!drained) return { ...unconfirmed, rc: 75 };
+          if (!ticket || proved.phase === 'released') return { ...proved, operationRc };
+          return unconfirmed;
+        });
+        return stopping;
+      }
       if (!closed) {
         closed = true;
         closing = close();
@@ -267,4 +332,4 @@ function openCall(options, startCli = runCli) {
   };
 }
 
-module.exports = { openCall };
+module.exports = { openCall, isId, validRequest };

@@ -177,8 +177,8 @@ const readJson = CJ.readJsonSafe;
 const writeJsonAtomic = CJ.writeAtomic;
 
 // ---- the stop of a run (UC-6): one per process, set by the first of SIGTERM, SIGINT, SIGHUP the conductor gets and
-// never lifted. From then on no role, service step, hook check or wait client starts (the gates throw StopError before
-// the intent of a step), a running role gets SIGTERM through the adapter, a running service step without a wait ends with
+// never lifted. Only the required post-checks of a launched shared-stand tester may start after stop; other steps
+// throw StopError before recording an intent. After stop, a running role gets SIGTERM through the adapter, a running service step without a wait ends with
 // its result, and a running wait step is left open (its detached run lives on, its client is not awaited).
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 class StopError extends Error {
@@ -291,6 +291,10 @@ function taskTable(args) {
   for (const t of args.tasks || []) {
     out[t.key] = { dir: t.dir || `${c.sharedDir}/${t.key}`, wt: typeof t.wt === 'string' ? abs(t.wt) : t.wt };
     if (typeof t.branch === 'string') out[t.key].branch = t.branch;
+    if (t.standAcceptance !== undefined) Object.assign(out[t.key], {
+      standAcceptance: t.standAcceptance, standBaseSha: t.standBaseSha, stack: t.stack, light: t.mode === 'light',
+    });
+    if (t.STAND_TASK !== undefined) out[t.key].STAND_TASK = t.STAND_TASK;
   }
   return out;
 }
@@ -316,6 +320,14 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
+    if (t.standAcceptance !== undefined && (!isPlain(t.standAcceptance) ||
+        Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared'))
+      return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}` };
+    if (Object.hasOwn(t, 'STAND_TASK') && (t.standAcceptance?.mode !== 'shared' || t.mode === 'light' ||
+        typeof t.STAND_TASK !== 'string' || !t.STAND_TASK.trim() || t.STAND_TASK.includes('\0')))
+      return { error: `task ${t.key}: STAND_TASK requires a path and full shared stand acceptance` };
+    if (t.standBaseSha !== undefined && (typeof t.standBaseSha !== 'string' || !/^[a-f0-9]{40}$/i.test(t.standBaseSha)))
+      return { error: `task ${t.key}: standBaseSha must be a full commit SHA` };
     for (const [k, x] of Object.entries(t)) {
       if (k === 'ownerRefusalLimit') {
         if (x !== 2) return { error: 'ownerRefusalLimit must be the number 2' };
@@ -424,6 +436,7 @@ function adapterCfg(host, args, ad, callsDir, log, runId) {
     const config = args.config || {};
     cfg.commit = { stateDir: commitStateDir(config) };
     if (runId !== undefined) cfg.commit.runId = runId;
+    cfg.stand = { configPath: config.configPath, channelRoot: path.join(config.sharedDir, 'runs'), runId };
     if (config.commitAuthor) cfg.commit.author = { name: config.commitAuthor.name, email: config.commitAuthor.email };
     // the heavy channel of prog and test (scripts/heavy-service.js): the class of a kind from slots.kinds of the config,
     // and the config's own path (configPath of config.js json), whose slot directory the holder queues in; a config
@@ -621,7 +634,8 @@ function makeSteps(o) {
 // exec(step) with its journal lines around it; without steps, the step alone (a fake runtime of a test). A stop throws
 // StopError before the intent; a wait step it leaves gets no result.
 async function stepExec(steps, step, o) {
-  gate();
+  // A launched shared-stand tester still owes its bounded post-check after an interrupt.
+  if (!step.afterStandTester || !['post', 'left'].includes(step.kind)) gate();
   if (!steps) return execStep(step, o);
   const key = labelKey(step.label);
   if (!steps.has(key)) throw new Error(`the step ${step.label} names no task of this run: a step does not run without its intent`);
@@ -698,6 +712,10 @@ function hookGate(o) {
 const CAUSE_KNOWN = new Set(['rate-limited', 'auth', 'schema-refused', 'refused', 'ceiling', 'signalled', 'hook-untrusted', 'home-version', 'not-registered']);
 function adapterEntry(rec, host) {
   const e = { label: rec.label, outcome: rec.outcome, cause: CAUSE_KNOWN.has(rec.outcome) ? rec.outcome : 'unknown', error: rec.error, callDir: rec.callDir, rc: rec.rc, signal: rec.signal };
+  if (rec.stand) {
+    e.stand = rec.stand;
+    if (rec.outcome === 'environment') e.cause = 'environment';
+  }
   if (host === 'codex' && require('./codex-recovery').cyberRefusal(rec)) e.cause = 'cybersecurity-risk';
   if (e.cause === 'unknown' && rec.callDir) e.stderr = path.join(rec.callDir, 'stderr.log');
   return e;
@@ -908,12 +926,15 @@ const stopped = (key, why) => ({ task: key, status: 'stopped', why });
 const signalledResult = (key, sig, fields) => Object.assign(stopped(key, `signalled: ${sig} (chain-run.js stop or kill)`), { signal: sig }, fields || { open: [], untaken: [] });
 
 // pipeline(items, fn) of the script: every chain at once; a chain that throws gets its own stopped result with the text
-// of the exception, a chain stopped by a signal (StopError) the result of signalled(key, sig); onTaskEnd(key, result)
-// runs when a chain is over, whatever its end.
+// of the exception. signalled(key, sig, result?) collects stop fields before onTaskEnd clears the journal.
+// A stopped workflow may supply its own result after checking a launched tester.
 function makePipeline(note, onTaskEnd, signalled) {
   return (items, fn) => Promise.all(items.map(async (it) => {
     let r;
-    try { r = await fn(it); } catch (e) {
+    try {
+      r = await fn(it);
+      if (r?.status === 'stopped' && r.signal && signalled) r = signalled(it.key, r.signal, r);
+    } catch (e) {
       if (e instanceof StopError) {
         note(`[${it.key}] stopped by ${e.signal}`);
         r = signalled ? signalled(it.key, e.signal) : stopped(it.key, `signalled: ${e.signal}`);
@@ -925,6 +946,21 @@ function makePipeline(note, onTaskEnd, signalled) {
     try { if (onTaskEnd) onTaskEnd(it.key, r); } catch (e) { note(`[${it.key}] the end of the task: ${e.message}`); }
     return r;
   }));
+}
+
+// Host case IDs travel on the internal handoff. Public records use only the verdict and trusted text.
+function standTesterResult(value) {
+  if (!value) return { value: null, hostCases: [] };
+  const { verdict, head } = value;
+  const request = verdict === 'environment' && /^HOST_MUTATIONS:[ \t]*([^\r\n]*)/.exec(value.environment || '');
+  const ids = request ? request[1].split(',').map(x => x.trim()) : [];
+  const hostCases = ids.length <= 64 && ids.every(x => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x)) ? ids : [];
+  return {
+    value: { verdict, head: /^[a-f0-9]{7,64}$/i.test(head) ? head : '',
+      summary: 'See the tester report.',
+      ...(verdict === 'environment' ? { environment: 'tester-reported-environment' } : {}) },
+    hostCases,
+  };
 }
 
 // Runs workflows/role-chain.js with args over the adapter: {results, threw}. o: {host, args, pluginRoot?, launch?
@@ -950,9 +986,7 @@ async function runScript(o) {
     const cfg = adapterCfg(o.host, args, o.adapter || {}, o.callsDir || path.join(sharedDir, 'calls'), note, o.runId);
     if (o.launch) cfg.launch = o.launch;
     const steps = o.steps || null;
-    const recs = {};
     cfg.onRecord = (rec) => {
-      if (rec.stepId) recs[rec.stepId] = rec;
       if (rec.outcome !== 'ok' && rec.task) (failed[rec.task] = failed[rec.task] || []).push(adapterEntry(rec, o.host));
     };
     if (steps) cfg.onLaunch = (i) => steps.launch(i.key, i.stepId, { gated: !i.substitute, pid: i.pid, pgid: i.pgid, lstart: i.lstart, callDir: i.callDir, substitute: i.substitute });
@@ -1002,15 +1036,23 @@ async function runScript(o) {
       try {
         note(`agent ${label} started`);
         const t0 = Date.now();
-        const v = await run(prompt, key ? Object.assign({}, opts, { stepId }) : opts);
+        let r = {};
+        const v = await run(prompt, { ...opts, stepId, onSettled: rec => { r = rec; } });
         const seconds = (Date.now() - t0) / 1000;
         note(`agent ${label} ${v === null ? 'null' : 'ok'} ${seconds.toFixed(1)} s`);
+        const standResult = r.stand && standTesterResult(v);
         if (key) {
-          const r = recs[stepId] || {};
-          steps.end(key, stepId, { outcome: r.outcome || null, value: v, rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds });
+          steps.end(key, stepId, { outcome: r.outcome || null, value: standResult ? standResult.value : v,
+            rc: r.rc, signal: r.signal, error: r.error, callDir: r.callDir, seconds,
+            ...(r.stand ? { stand: r.stand } : {}), ...(r.failureCode ? { cause: r.failureCode } : {}) });
           leave();
           if (r.outcome === 'not-registered') throw new Error(`journal/run-state not written: ${r.error}`);
         }
+        const signal = STOP.sig || r.stand?.signal;
+        if (r.stand && (!signal || r.stand.started)) return { standResult: {
+          ...standResult, started: r.stand.started, signal,
+          environment: r.outcome === 'environment' ? r.error : null,
+        } };
         // A role that gives no answer while the conductor stops was interrupted by the stop: the chain gets StopError,
         // not null, so no path of role-chain.js turns the interrupt into a product outcome ("... returned no result")
         // before its next gate. The step is already closed in the journal with its outcome.
@@ -1022,8 +1064,12 @@ async function runScript(o) {
     const parallel = (fns) => Promise.all(fns.map((f) => f()));
     const log = (m) => (o.log || note)(m);
     const phase = (title) => note(`phase ${title}`);
+    const withStopFields = (key, sig, result) => {
+      const fields = steps?.has(key) ? steps.stopFields(key) : { open: [], untaken: [] };
+      return result ? Object.assign(result, fields) : signalledResult(key, sig, fields);
+    };
     const raw = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'exec', 'checkpoint', 'codexReview', 'verifyContinuation', 'codexQuickChecks', 'codexHostChecks', 'codexCoordinator', 'codexProductRefusal', src)(
-      agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), (k, sig) => signalledResult(k, sig, steps && steps.has(k) ? steps.stopFields(k) : null)),
+      agent, makePipeline(note, (k, r) => onTaskEnd(k, withAdapter(k, r)), withStopFields),
       parallel, log, phase, args, exec, checkpoint, o.codexReview, o.verifyContinuation, quick, hostChecks, o.host === 'codex', o.codexProductRefusal);
     const results = raw.map((r, i) => withAdapter(keys[i], r));
     keys.forEach((k, i) => onTaskEnd(k, results[i]));
@@ -1062,6 +1108,8 @@ function start(argv, required = false) {
   try { text = fs.readFileSync(a.tasks, 'utf8'); } catch (e) { usage(`the tasks file ${a.tasks}: ${e.code || e.message}`); }
   const pt = parseTasks(text);
   if (pt.error) usage(pt.error);
+  if (a.host !== 'codex' && pt.tasks.some(t => t.STAND_TASK !== undefined))
+    usage('STAND_TASK requires --host codex');
   let owner = '';
   if (a.owner !== undefined) { try { owner = fs.readFileSync(a.owner, 'utf8'); } catch (e) { usage(`the owner file ${a.owner}: ${e.code || e.message}`); } }
   const lc = loadConfig(a.config);
