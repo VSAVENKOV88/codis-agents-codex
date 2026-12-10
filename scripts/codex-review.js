@@ -116,7 +116,17 @@ function open(expected, cfg, run, owner) {
     if (!r || r.run !== run || r.state !== 'active') fail('no active reservation');
     return fn(r);
   });
+  function recordProductRefusal(row, stage) {
+    const window = row.refusalWindows?.at(-1);
+    if (!window) return false;
+    window.events.push({ run, stage, at: new Date().toISOString() });
+    return window.events.length >= 2;
+  }
   return {
+    productRefusal(key, stage) {
+      if (!['tester', 'train'].includes(stage)) fail('invalid product refusal stage');
+      return active(key, row => recordProductRefusal(row, stage));
+    },
     begin(t, ctx, head) {
       const wt = fs.realpathSync(ctx.wt);
       const { key, branch } = t;
@@ -148,6 +158,9 @@ function open(expected, cfg, run, owner) {
         }
         if (r.wt !== wt || r.branch !== branch) fail('task identity changed');
         if (r.state === 'active') fail('unsettled run ' + r.run);
+        const window = r.refusalWindows?.at(-1);
+        if (window?.events.length >= 2 && !r.ownerAnswers?.some(a => a.run === r.run && a.head === head))
+          fail('two product refusals require an owner answer for ' + r.run);
         const decisionIndex = ['idle', 'blocked'].includes(r.state) ? (r.stopDecisions || []).findIndex(d => d.run === r.run) : -1;
         const stopDecision = r.stopDecisions?.[decisionIndex];
         let stoppedRow;
@@ -236,6 +249,8 @@ function open(expected, cfg, run, owner) {
         }
         if ((testerOnly || (r.count >= 2 && !fresh)) && !testerVerified)
           fail('verified tester checkpoint required');
+        if ((t.ownerRefusalLimit === 2 && !window) || window?.events.length >= 2)
+          (r.refusalWindows ||= []).push({ run, events: [] });
         delete r.analysisHandoff;
         delete r.testerApproval;
         delete r.continuation;
@@ -272,7 +287,10 @@ function open(expected, cfg, run, owner) {
     reject(key) {
       // A workflow failure can still call finish. Never release a reservation after a lost verdict.
       uncertain.add(key);
-      const stop = active(key, r => ++r.count >= 3);
+      const stop = active(key, r => {
+        r.count++;
+        return recordProductRefusal(r, 'review') ? 'owner' : r.count >= 3;
+      });
       uncertain.delete(key);
       return stop;
     },
@@ -351,7 +369,7 @@ function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity
   const CB = require('./chain-brief');
   const CO = require('./chain-coordinator');
   const { key, run, wt, branch, count } = r;
-  const eligible = count >= 3 ? kind === 'cybersecurity-risk' && r.state === 'blocked' : r.state === 'idle';
+  const eligible = count >= 3 ? (kind === 'cybersecurity-risk' || (kind === 'ordinary' && r.refusalWindows?.at(-1)?.events.length >= 2)) && r.state === 'blocked' : r.state === 'idle';
   if (!eligible || !CB.validId(run) || !CB.validId(key) || !head || r.head !== head)
     fail('no matching owner stop');
   if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||

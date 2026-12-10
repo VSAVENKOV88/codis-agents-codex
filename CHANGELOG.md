@@ -10,6 +10,8 @@ key and script, and this file says when and why each one changed. Versions befor
 
 - Return a selected host profile’s evidence to the tester once in the same round after a role sandbox refusal.
 
+- Honor an owner-selected two-verdict limit across tester, review and train, including successor runs.
+
 ## 0.4.77 - 2026-12-09
 
 - After the owner answers a question for an ordinary idle stop, its coordinator can continue the task. The ledger binds the answer to the original report, run and commit.

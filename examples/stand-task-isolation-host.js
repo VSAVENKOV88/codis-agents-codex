@@ -22,13 +22,15 @@ try {
   const bin = fs.mkdtempSync(path.join(tmp, '.stubs-'));
   for (const name of ['docker', 'docker-compose', 'podman', 'ssh', 'nc', 'curl', 'wget'])
     fs.writeFileSync(path.join(bin, name), '#!/bin/sh\nexit 77\n', { mode: 0o700 });
-  const codex = path.join(path.dirname(process.execPath), 'codex');
+  const codex = fs.readFileSync('stand-task-codex.bin', 'utf8').trim();
+  if (!path.isAbsolute(codex)) throw Error('Expected absolute host Codex path');
   fs.accessSync(codex, fs.constants.X_OK);
-  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\n[ "$1" = sandbox ] || exit 77\nexec "$STAND_HOST_CODEX" "$@"\n', { mode: 0o700 });
+  const quotedCodex = "'" + codex.replaceAll("'", "'\\''") + "'";
+  fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\n[ "$1" = sandbox ] || exit 77\nexec ' + quotedCodex + ' "$@"\n', { mode: 0o700 });
   const result = spawnSync(process.execPath, ['--test', 'tests/stand-role-sandbox.test.js'], {
     cwd: tmp, encoding: 'utf8', timeout: 90000, maxBuffer: 1024 * 1024,
     env: { HOME: tmp, TMPDIR: tmp, PATH: [bin, path.dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
-      LANG: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', STAND_HOST_CODEX: codex },
+      LANG: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
   log = [result.stdout, result.stderr, result.error?.message].filter(Boolean).join('\n');
   if (result.status === 0 && /^# tests 1$/m.test(log) && /^# pass 1$/m.test(log) && /^# skipped 0$/m.test(log)) verdict = 'green';

@@ -241,6 +241,27 @@ function testEvidence(tmp) {
   console.log('A2, A5: report text binds the digest and failed attempts preserve approval');
 }
 
+function testOwnerRefusalLimit(tmp) {
+  const f = fixture(tmp, { count: 5 });
+  accepted(f.approve(inspect(f)), 'owner decision');
+  f.begin({ analystFirst: true, noAnalysis: undefined, ownerRefusalLimit: 2 });
+  const actor = f.gate(successor);
+  assert.deepEqual(f.state().refusalWindows[0].events, []);
+  assert.equal(actor.productRefusal(f.task.key, 'tester'), false);
+  assert.equal(actor.reject(f.task.key), 'owner');
+  const result = { ...f.stopped, why: 'two product refusals: owner decision required',
+    counts: { ...f.counts, testerReds: 1, rejections: 6 }, adapter: [], ownerRefusalLimit: true };
+  actor.finish(f.task.key, result, f.head);
+  const event = f.publish(successor, result);
+  const before = f.state();
+  assert.deepEqual(before.refusalWindows[0].events.map(e => e.stage), ['tester', 'review']);
+  noChange(f, () => assert.throws(() => f.begin({ restartOf: successor }, retry), /owner answer/));
+  accepted(spawnSync(process.execPath, [script('codex-review'), 'answer-owner', f.file, f.task.key, successor,
+    f.head, 'Continue after inspecting both findings', event.token], { encoding: 'utf8' }), 'limit answer');
+  assert.deepEqual(f.state().refusalWindows, before.refusalWindows);
+  assert.equal(f.state().count, 6);
+}
+
 function testOtherStops(tmp) {
   for (const [options, label] of [
     [{ cyber: false }, 'ordinary owner stop'],
@@ -425,6 +446,7 @@ try {
   testOneRestart(tmp);
   testEvidence(tmp);
   testOtherStops(tmp);
+  testOwnerRefusalLimit(tmp);
   testCurrentSource(tmp);
   testRegistration(tmp);
 } finally {

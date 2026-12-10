@@ -98,6 +98,11 @@ until a concrete owner decision is identified. For a review limit inspect each f
 specify a discriminating test and a proposed correction, and record any uncertainty. For an ordinary blocker
 identify the first failing step and carry out the permitted recovery. Do not stop at a status summary.
 
+When the owner sets a two-verdict limit, set ownerRefusalLimit to 2 on the first authorized launch.
+The enrolled Codex ledger counts new substantive tester, review and train refusals together across
+successors. At the second, route the diagnosis to the owner, show both findings, and await their
+decision. Infrastructure stops and host checks do not spend this allowance.
+
 For every stop, keep responsibility until the verified successor is running, the task is complete,
 a concrete owner decision is pending, or an external blocker prevents further action. When the current
 authorization covers the remedy, apply it, attach evidence for the exact HEAD, claim and confirm the

@@ -961,6 +961,8 @@ async function reviewChecked(t, st, n, scope) {
   const f = !rv ? 'the reviewer returned no result' : t.security && !sv ? 'the security reviewer returned no result'
     : diffFail(t.security ? 'reviewer or the security reviewer' : 'reviewer', await diffCheck(t, 'reviewer', st.head))
   if (rejected && (limit || f)) st.rejections = (st.rejections || 0) + 1
+  if (limit === 'owner') return { fail: 'two product refusals: owner decision required', decisionRequired: true, ownerRefusalLimit: true,
+    review: [rv, sv].filter(v => v?.verdict === 'rejected').map(v => v.summary).join('\n') }
   if (limit) return { fail: 'review limit: coordinator decision required', decisionRequired: true,
     review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).concat(f || []).join('\n') }
   if (f && !rejected && t.codexFacts && (!rv || (t.security && !sv)) && !t.light && !scope && n === '1') {
@@ -1067,6 +1069,8 @@ async function progMech(t, st, task, n, fix) {
 // rounds in a row, each red opening a new cell of a matrix nobody had written; the count stood only on rejections.
 function testerRed(t, st, round, tr) {
   st.reds = (st.reds || 0) + 1
+  if (typeof codexProductRefusal === 'function' && codexProductRefusal(t.key, 'tester'))
+    return { fail: 'two product refusals: owner decision required', decisionRequired: true, ownerRefusalLimit: true, test: tr.summary }
   if (st.analyst === 'tester-red') return { fail: `tester red after analyst (round ${round})`, stopWhy: 'tester red after analyst', test: tr.summary }
   if (!st.analyst && st.reds >= 2) { log(`${t.title}: tester ${round} - the second red tester round for the product - analyst`); return { redAnalyst: true, test: tr.summary } }
   return null
@@ -1482,6 +1486,10 @@ async function ride(t, st, review) {
       return stop(t, `train ${n}: train.js ride exit ${r.rc} (log ${r.log}) - the coordinator decides; ${keep}`, { review, train: info })
     }
     results.push(res)
+    if (v === 'red' && typeof codexProductRefusal === 'function' && codexProductRefusal(t.key, 'train')) {
+      st.trainReds = (st.trainReds || 0) + 1
+      return stop(t, 'two product refusals: owner decision required', { decisionRequired: true, ownerRefusalLimit: true, review, train: info })
+    }
     if (n === MAX_RIDES) return stop(t, `train ${n}: still ${v} after ${MAX_RIDES} rides - the coordinator decides`, { review, train: info })
     let task = '', fix = res
     if (v === 'red') {
