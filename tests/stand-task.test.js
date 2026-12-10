@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { project, options, requester, run } = require('./fixtures/stand-role');
+const { q } = require('../scripts/stand');
 
 test('T3/T4/T7 deploy uses pinned resources, a readable full project state, and a fresh copy after reset', { timeout: 24000 }, async t => {
   const f = project(t);
@@ -416,17 +417,19 @@ function ordinaryResetCLI(f) {
 }
 
 for (const operation of ['take', 'reset', 'release']) {
-  test(`T7.c ordinary CLI ${operation} collects only sources freed by successful reset`, { timeout: 24000 }, async t => {
+  test(`T7.c ordinary CLI ${operation} collects sources after an equivalent literal reset`, { timeout: 24000 }, async t => {
     const f = project(t);
     const { cli, take, stopHolder, close, deployed } = ordinaryResetCLI(f);
     try {
       assert.equal(await take(), 0);
-      const input = seedInput(f);
+      const input = seedResetFake(f);
       const old = 'b'.repeat(64);
       const adjacent = 'c'.repeat(64);
       let mounted;
       await withTaskLease(f, old, input, async expose => { mounted = await expose(); });
       fs.writeFileSync(f.mount, mounted);
+      const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
+      fs.writeFileSync(overlay, '{}');
       await withTaskLease(f, adjacent, input, async () => {
         const sets = path.join(f.resourceStore, 'sets');
         const neighbor = fs.readdirSync(sets).map(name => path.join(sets, name))
@@ -438,6 +441,7 @@ for (const operation of ['take', 'reset', 'release']) {
         fs.writeFileSync(f.file('fail-reset-up'), '');
         await assert.rejects(cli('reset'), { code: 32 });
         assert.equal(fs.existsSync(f.mount), false, 'late failure comes after detaching the source');
+        assert.equal(fs.existsSync(overlay), false, 'late failure comes after removing the overlay');
         assert.ok(fs.existsSync(mounted), 'failed reset must retain source');
         const record = path.join(path.dirname(mounted), 'record');
         assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
@@ -445,6 +449,9 @@ for (const operation of ['take', 'reset', 'release']) {
         assert.equal(fs.existsSync(deployed), false);
         fs.unlinkSync(f.file('fail-reset-up'));
 
+        const script = path.basename(f.config.stand.codis.script);
+        f.config.stand.reset = `node  \t.././${script} reset --project {project}`;
+        f.save();
         const resets = fs.readFileSync(f.resets, 'utf8');
         if (operation === 'take') {
           await stopHolder();
@@ -456,6 +463,7 @@ for (const operation of ['take', 'reset', 'release']) {
         assert.equal(fs.existsSync(mounted), false, 'confirmed reset must retire source');
         assert.equal(fs.existsSync(record), false, 'confirmed reset must retire the charged set');
         assert.ok(fs.existsSync(neighbor), 'live neighboring issue must survive');
+        assert.deepEqual(fs.readdirSync(sets), [path.basename(neighbor)], 'only the freed set leaves the budget');
         assert.ok(fs.existsSync(path.join(f.resourceStore, 'bindings', old)), 'pinned version must survive');
         if (operation === 'release') assert.equal(await take(), 0);
         await cli('deploy');
@@ -545,6 +553,145 @@ for (const operation of ['take', 'reset', 'release']) {
       }
     });
   }
+}
+
+function observeReset(f, script) {
+  const journal = f.file('reset-journal');
+  const source = fs.readFileSync(script, 'utf8');
+  fs.writeFileSync(script, `
+    if (process.argv[2] === 'reset') {
+      const fs = require('node:fs');
+      fs.appendFileSync(${JSON.stringify(journal)}, JSON.stringify({
+        argv: process.argv.slice(2), cwd: process.cwd(), script: __filename,
+        marker: fs.existsSync('cwd-marker') ? fs.readFileSync('cwd-marker', 'utf8') : null,
+        dockerHost: process.env.DOCKER_HOST ?? null, ambient: process.env.STAND_TASK ?? null,
+      }) + '\\n');
+    }
+  ` + source);
+  return () => fs.existsSync(journal)
+    ? fs.readFileSync(journal, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+    : [];
+}
+
+for (const [label, command, expected = 'direct', rc = 0] of [
+  ['absolute script and Node', ({ script }) => `${q(process.execPath)} ${q(script)} reset --project {project}`],
+  ['repoDir fallback', ({ script }) => `node ${q(script)} reset --project {project}`],
+  ['relative path with ./ and ASCII padding', () => ' \tnode  tools/./stand.js\treset --project {project}\t '],
+  ['leading dot path', () => 'node ./tools/stand.js reset --project {project}'],
+  ['double-quoted path with space and operator', () => 'node "quoted ; tools/stand.js" reset --project {project}'],
+  ['single-quoted path with an apostrophe', () => `node ${q("owner's tools/stand.js")} "reset" --project {project}`],
+  ['trailing NBSP', ({ project }) => `node tools/stand.js reset --project ${project}\u00a0`, 'shell', 63],
+  ['leading LF', () => '\nnode tools/stand.js reset --project {project}', 'shell'],
+  ['trailing LF', () => 'node tools/stand.js reset --project {project}\n', 'shell'],
+  ['extra argument', () => 'node tools/stand.js reset --project {project} extra', 'shell'],
+  ['empty argument', () => 'node tools/stand.js reset --project {project} ""', 'shell'],
+  ['other project', () => 'node tools/stand.js reset --project other', 'shell', 63],
+  ['variable and redirection', () => 'cli=tools/stand.js; node "$cli" reset --project {project} > cwd-redirect', 'shell'],
+  ['same basename in another directory', () => 'node other/stand.js reset --project {project}', 'shell'],
+  ['symlink then parent', () => 'node linked/../tools/stand.js reset --project {project}', 'shell'],
+  ['missing component', () => 'node missing/stand.js reset --project {project}', 'missing', 1],
+  ['non-directory component', () => 'node cwd-marker/../tools/stand.js reset --project {project}', 'shell'],
+  ['other Node path', ({ otherNode }) => `${q(otherNode)} tools/stand.js reset --project {project}`, 'shell'],
+]) {
+  test(`T7.c reset form: ${label}`, { timeout: 24000 }, async t => {
+    const f = project(t);
+    const { cli, take, close, origin, deployed } = ordinaryResetCLI(f);
+    const cwd = label === 'repoDir fallback' ? f.config.repoDir : f.file('project cwd');
+    fs.mkdirSync(cwd, { recursive: true });
+    if (label === 'repoDir fallback') delete f.config.stand.cwd;
+    else f.config.stand.cwd = cwd;
+    fs.writeFileSync(path.join(cwd, 'cwd-marker'), 'configured directory');
+    const directory = label.startsWith('double-quoted') ? 'quoted ; tools'
+      : label.startsWith('single-quoted') ? "owner's tools" : 'tools';
+    const script = path.join(cwd, directory, 'stand.js');
+    fs.mkdirSync(path.dirname(script));
+    fs.renameSync(f.config.stand.codis.script, script);
+    f.config.stand.codis.script = script;
+    const observed = observeReset(f, script);
+    configureOrdinaryReset(f);
+    const otherScript = path.join(cwd, 'other', 'stand.js');
+    if (label === 'same basename in another directory') {
+      fs.mkdirSync(path.dirname(otherScript));
+      fs.copyFileSync(script, otherScript);
+    }
+    if (label === 'symlink then parent') fs.symlinkSync(f.file('bin'), path.join(cwd, 'linked'));
+    const otherNode = f.file('bin/other-node');
+    if (label === 'other Node path') fs.symlinkSync(process.execPath, otherNode);
+    f.save();
+    try {
+      assert.equal(await take(), 0);
+      let task;
+      await withTaskLease(f, 'c'.repeat(64), seedResetFake(f), async expose => { task = await expose(); });
+      const record = path.join(path.dirname(task), 'record');
+      const sets = path.join(f.resourceStore, 'sets');
+      const before = fs.readdirSync(sets).sort();
+      const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
+      fs.writeFileSync(overlay, '{}');
+      fs.writeFileSync(f.mount, task);
+      fs.writeFileSync(f.file('fail-reset-up'), '');
+      await assert.rejects(cli('reset'), { code: 32 });
+      fs.unlinkSync(f.file('fail-reset-up'));
+      assert.equal(fs.existsSync(f.mount), false);
+      assert.equal(fs.existsSync(overlay), false);
+      assert.equal(observed().length, 2, 'take and late failure each call the project once');
+
+      const project = f.config.stand.project;
+      f.config.stand.reset = command({ script, project, otherNode });
+      f.save();
+      if (rc) await assert.rejects(cli('reset'), { code: rc });
+      else await cli('reset');
+      const calls = observed();
+      assert.equal(calls.length, expected === 'missing' ? 2 : 3);
+      if (expected !== 'missing') {
+        const call = calls[2];
+        assert.equal(call.cwd, fs.realpathSync.native(cwd), 'cwd of the spawned project');
+        assert.equal(call.marker, 'configured directory', 'relative file read by project');
+        assert.equal(call.script, label === 'same basename in another directory' ? otherScript : script);
+        const projectArg = label === 'trailing NBSP' ? project + '\u00a0' : label === 'other project' ? 'other' : project;
+        const extras = label === 'extra argument' ? ['extra'] : label === 'empty argument' ? [''] : [];
+        assert.deepEqual(call.argv, ['reset', '--project', projectArg, ...extras]);
+        assert.equal(call.dockerHost, expected === 'direct' ? 'unix://' + origin.endpoint : null);
+        assert.equal(call.ambient, expected === 'direct' ? null : f.env.STAND_TASK);
+      }
+      if (label === 'variable and redirection') assert.ok(fs.existsSync(path.join(cwd, 'cwd-redirect')));
+      if (expected === 'direct') {
+        assert.equal(fs.existsSync(record), false);
+        assert.equal(fs.existsSync(task), false);
+        assert.equal(fs.readdirSync(sets).length, before.length - 1);
+        await cli('deploy');
+        assert.equal(fs.readFileSync(deployed, 'utf8').trim(), f.head);
+      } else {
+        const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
+        assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
+        assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
+        assert.deepEqual(fs.readdirSync(sets).sort(), before);
+        await assert.rejects(cli('deploy'), { code: 77 });
+        assert.equal(fs.existsSync(deployed), false);
+      }
+    } finally {
+      await close();
+    }
+  });
+}
+
+for (const codis of [true, false]) {
+  test(`T7.c reset form: legacy shell ${codis ? 'without a store' : 'without CoDis'}`, async t => {
+    const f = project(t);
+    const { take, close } = ordinaryResetCLI(f);
+    const script = f.config.stand.codis.script;
+    const observed = observeReset(f, script);
+    if (!codis) delete f.config.stand.codis;
+    f.save();
+    try {
+      assert.equal(await take(), 0);
+      assert.equal(fs.existsSync(f.resourceStore), false);
+      assert.equal(observed().length, 1);
+      assert.equal(observed()[0].cwd, f.config.stand.cwd);
+      assert.equal(observed()[0].ambient, f.env.STAND_TASK);
+    } finally {
+      await close();
+    }
+  });
 }
 
 for (const explicit of [true, false]) {
