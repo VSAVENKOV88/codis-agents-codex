@@ -576,7 +576,9 @@ function observeReset(f, script) {
     : [];
 }
 
-for (const [label, command, expected = 'direct', rc = 0] of [
+const throughFile = () => 'node cwd-marker/../tools/stand.js reset --project {project}';
+
+for (const [label, command, expected = 'direct', rc = 0, operation = 'reset'] of [
   ['absolute script and Node', ({ script }) => `${q(process.execPath)} ${q(script)} reset --project {project}`],
   ['repoDir fallback', ({ script }) => `node ${q(script)} reset --project {project}`],
   ['relative path with ./ and ASCII padding', () => ' \tnode  tools/./stand.js\treset --project {project}\t '],
@@ -593,14 +595,15 @@ for (const [label, command, expected = 'direct', rc = 0] of [
   ['same basename in another directory', () => 'node other/stand.js reset --project {project}', 'shell'],
   ['symlink then parent', () => 'node linked/../tools/stand.js reset --project {project}', 'shell'],
   ['missing component', () => 'node missing/stand.js reset --project {project}', 'missing', 1],
-  ['non-directory component', () => 'node cwd-marker/../tools/stand.js reset --project {project}', 'shell'],
-  ['non-directory component with project failure',
-    () => 'node cwd-marker/../tools/stand.js reset --project {project}', 'shell', 32],
+  ['non-directory component', throughFile, 'shell'],
+  ['non-directory component with project failure', throughFile, 'shell', 32],
+  ['non-directory component on next take', throughFile, 'shell', 0, 'take'],
+  ['non-directory component on release', throughFile, 'shell', 0, 'release'],
   ['other Node path', ({ otherNode }) => `${q(otherNode)} tools/stand.js reset --project {project}`, 'shell'],
 ]) {
   test(`T7.c reset form: ${label}`, { timeout: 24000 }, async t => {
     const f = project(t);
-    const { cli, take, close, origin, deployed } = ordinaryResetCLI(f);
+    const { cli, take, stopHolder, close, origin, deployed } = ordinaryResetCLI(f);
     const cwd = label === 'repoDir fallback' ? f.config.repoDir : f.file('project cwd');
     fs.mkdirSync(cwd, { recursive: true });
     if (label === 'repoDir fallback') delete f.config.stand.cwd;
@@ -647,17 +650,27 @@ for (const [label, command, expected = 'direct', rc = 0] of [
         assert.throws(() => fs.statSync(cwd + '/cwd-marker/../tools/stand.js'), { code: 'ENOTDIR' });
         if (rc) fs.writeFileSync(f.file('fail-reset-up'), '');
       }
-      if (rc) await assert.rejects(cli('reset'), { code: rc });
-      else await cli('reset');
+      if (operation === 'take') {
+        await stopHolder();
+        assert.equal(await take(), 0);
+      } else if (rc) {
+        await assert.rejects(cli(operation), { code: rc });
+      } else {
+        await cli(operation);
+      }
+      const calls = observed();
       if (expected !== 'direct') {
         assert.deepEqual(fs.readdirSync(sets).sort(), before, 'unconfirmed reset must preserve every charged set');
+        if (operation === 'release') {
+          assert.equal(await take(), 0);
+          assert.deepEqual(fs.readdirSync(sets).sort(), before, 'the next holder still accounts for every set');
+        }
         const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
         assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
         assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
         await assert.rejects(cli('deploy'), { code: 77 });
         assert.equal(fs.existsSync(deployed), false);
       }
-      const calls = observed();
       assert.equal(calls.length, expected === 'missing' ? 2 : 3);
       if (expected !== 'missing') {
         const call = calls[2];
