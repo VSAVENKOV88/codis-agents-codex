@@ -374,39 +374,53 @@ async function withTaskLease(f, task, input, use, { legacy = false } = {}) {
   }
 }
 
-for (const operation of ['take', 'reset', 'release']) {
-  test(`T7.c ordinary CLI ${operation} collects only sources freed by successful reset`, { timeout: 17000 }, async t => {
-    const f = project(t);
-    const { spawn } = require('node:child_process');
-    const { once } = require('node:events');
-    const readline = require('node:readline');
-    const script = path.resolve(__dirname, '../scripts/stand.sh');
-    const env = { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') };
-    configureOrdinaryReset(f);
-    installEngineFixture(f, fixtureOrigin(f).endpoint);
-    f.save();
-    const opts = { env, cwd: f.file('worktree') };
-    const cli = async action => {
-      const result = await run('zsh', [script, action], opts).catch(error => error);
-      return result.code ?? 0;
-    };
-    const holders = [];
-    async function take() {
-      const child = spawn('zsh', [script, 'take'], opts);
-      const closed = once(child, 'close');
-      holders.push({ child, closed });
-      const lines = readline.createInterface({ input: child.stdout });
-      try {
-        for await (const line of lines)
-          if (line.includes('ticket taken by')) return 0;
-        return (await closed)[0];
-      } finally {
-        lines.close();
-      }
-    }
+function ordinaryResetCLI(f) {
+  const { spawn } = require('node:child_process');
+  const { once } = require('node:events');
+  const readline = require('node:readline');
+  const script = path.resolve(__dirname, '../scripts/stand.sh');
+  const opts = { env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree') };
+  const origin = fixtureOrigin(f);
+  configureOrdinaryReset(f);
+  installEngineFixture(f, origin.endpoint);
+  const deployed = f.file('ordinary-deploys');
+  f.config.stand.deploy = 'git -C {wt} rev-parse HEAD > ' + JSON.stringify(deployed);
+  f.save();
 
+  const holders = [];
+  async function take() {
+    const child = spawn('zsh', [script, 'take'], opts);
+    const closed = once(child, 'close');
+    holders.push({ child, closed });
+    const lines = readline.createInterface({ input: child.stdout });
     try {
-      if (operation !== 'take') assert.equal(await take(), 0);
+      for await (const line of lines)
+        if (line.includes('ticket taken by')) return 0;
+      return (await closed)[0];
+    } finally {
+      lines.close();
+    }
+  }
+
+  async function stopHolder() {
+    const { child, closed } = holders.pop();
+    child.kill('SIGTERM');
+    await closed;
+  }
+
+  async function close() {
+    while (holders.length) await stopHolder();
+  }
+
+  return { cli: action => run('zsh', [script, action], opts), take, stopHolder, close, origin, deployed };
+}
+
+for (const operation of ['take', 'reset', 'release']) {
+  test(`T7.c ordinary CLI ${operation} collects only sources freed by successful reset`, { timeout: 24000 }, async t => {
+    const f = project(t);
+    const { cli, take, stopHolder, close, deployed } = ordinaryResetCLI(f);
+    try {
+      assert.equal(await take(), 0);
       const input = seedInput(f);
       const old = 'b'.repeat(64);
       const adjacent = 'c'.repeat(64);
@@ -421,86 +435,89 @@ for (const operation of ['take', 'reset', 'release']) {
             return record.kind === 'pending' && record.call === 'fixture-' + adjacent;
           });
         assert.ok(neighbor, 'live neighboring issue');
-        const reset = operation === 'take' ? take : () => cli(operation);
         fs.writeFileSync(f.file('fail-reset-up'), '');
-        assert.equal(await (operation === 'take' ? take() : cli('reset')), 32);
+        await assert.rejects(cli('reset'), { code: 32 });
         assert.equal(fs.existsSync(f.mount), false, 'late failure comes after detaching the source');
         assert.ok(fs.existsSync(mounted), 'failed reset must retain source');
-        assert.ok(fs.existsSync(neighbor));
         const record = path.join(path.dirname(mounted), 'record');
         assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
+        await assert.rejects(cli('deploy'), { code: 77 });
+        assert.equal(fs.existsSync(deployed), false);
         fs.unlinkSync(f.file('fail-reset-up'));
-        assert.equal(await reset(), 0);
-        assert.equal(fs.existsSync(f.mount), false);
+
+        const resets = fs.readFileSync(f.resets, 'utf8');
+        if (operation === 'take') {
+          await stopHolder();
+          assert.equal(await take(), 0);
+        } else {
+          await cli(operation);
+        }
+        assert.equal(fs.readFileSync(f.resets, 'utf8'), resets + 'reset\n');
         assert.equal(fs.existsSync(mounted), false, 'confirmed reset must retire source');
+        assert.equal(fs.existsSync(record), false, 'confirmed reset must retire the charged set');
         assert.ok(fs.existsSync(neighbor), 'live neighboring issue must survive');
         assert.ok(fs.existsSync(path.join(f.resourceStore, 'bindings', old)), 'pinned version must survive');
+        if (operation === 'release') assert.equal(await take(), 0);
+        await cli('deploy');
+        assert.equal(fs.readFileSync(deployed, 'utf8').trim(), f.head);
       });
     } finally {
-      for (const { child, closed } of holders) {
-        child.kill('SIGTERM');
-        await closed;
-      }
+      await close();
     }
   });
-}
 
-for (const scenario of ['masked failure on A', 'successful B concurrent with independent A']) {
-  test(`T7.c ordinary CLI retains the reset source after ${scenario}`, { timeout: 17000 }, async t => {
-    const f = project(t);
-    const { spawn } = require('node:child_process');
-    const { once } = require('node:events');
-    const readline = require('node:readline');
-    const script = path.resolve(__dirname, '../scripts/stand.sh');
-    const opts = { env: { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree') };
-    const cli = action => run('zsh', [script, action], opts);
-    configureOrdinaryReset(f);
-    const origin = fixtureOrigin(f);
-    installEngineFixture(f, origin.endpoint);
-    f.save();
-    const holder = spawn('zsh', [script, 'take'], opts);
-    const closed = once(holder, 'close');
-    const lines = readline.createInterface({ input: holder.stdout });
-    try {
-      for await (const line of lines) if (line.includes('ticket taken by')) break;
-      assert.equal(holder.exitCode, null, 'the independent process holds a ticket');
-
-      const input = seedResetFake(f);
-      let task;
-      await withTaskLease(f, 'c'.repeat(64), input, async expose => { task = await expose(); });
-      const record = path.join(path.dirname(task), 'record');
-      const sets = path.join(f.resourceStore, 'sets');
-      const before = fs.readdirSync(sets).sort();
-      const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
-      fs.writeFileSync(f.mount, task);
-      const pinnedReset = f.config.stand.reset;
-      const projectReset = endpoint => 'DOCKER_HOST=' + JSON.stringify('unix://' + endpoint) + ' ' + pinnedReset;
-      const failure = f.file('fail-reset-up');
-      if (scenario === 'masked failure on A') {
-        fs.writeFileSync(failure, '');
-        f.config.stand.reset = projectReset(origin.endpoint) + '; test "$?" -eq 32';
-      } else {
-        f.config.stand.reset = projectReset(f.file('engine-b.sock')) + ' & other=$!; ' +
-          projectReset(origin.endpoint) + ' && wait "$other"';
+  for (const scenario of ['masked failure on A', 'successful B concurrent with independent A']) {
+    test(`T7.c ordinary CLI ${operation} retains the reset source after ${scenario}`, { timeout: 24000 }, async t => {
+      const f = project(t);
+      const { cli, take, stopHolder, close, origin, deployed } = ordinaryResetCLI(f);
+      try {
+        assert.equal(await take(), 0);
+        const input = seedResetFake(f);
+        let task;
+        await withTaskLease(f, 'c'.repeat(64), input, async expose => { task = await expose(); });
+        const record = path.join(path.dirname(task), 'record');
+        const sets = path.join(f.resourceStore, 'sets');
+        const before = fs.readdirSync(sets).sort();
+        const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
+        fs.writeFileSync(f.mount, task);
+        const pinnedReset = f.config.stand.reset;
+        const projectReset = endpoint => 'DOCKER_HOST=' + JSON.stringify('unix://' + endpoint) + ' ' + pinnedReset;
+        const failure = f.file('fail-reset-up');
+        const masked = scenario === 'masked failure on A';
+        if (masked) {
+          fs.writeFileSync(failure, '');
+          f.config.stand.reset = projectReset(origin.endpoint) + '; test "$?" -eq 32';
+        } else {
+          f.config.stand.reset = projectReset(f.file('engine-b.sock')) + ' & other=$!; ' +
+            projectReset(origin.endpoint) + ' && wait "$other"';
+        }
+        f.save();
+        const resets = fs.readFileSync(f.resets, 'utf8');
+        if (operation === 'take') {
+          await stopHolder();
+          assert.equal(await take(), 0);
+        } else {
+          await cli(operation);
+        }
+        assert.equal(fs.readFileSync(f.resets, 'utf8'), resets + 'reset\n'.repeat(masked ? 1 : 2));
+        const retained = () => {
+          assert.equal(fs.existsSync(f.mount), false);
+          assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
+          assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
+          assert.deepEqual(fs.readdirSync(sets).sort(), before, 'all charged sets still exist');
+        };
+        retained();
+        if (operation === 'release') {
+          assert.equal(await take(), 0);
+          retained();
+        }
+        await assert.rejects(cli('deploy'), { code: 77 });
+        assert.equal(fs.existsSync(deployed), false);
+      } finally {
+        await close();
       }
-      const deployCalls = f.file('ordinary-deploys');
-      f.config.stand.deploy = "printf '%s\\n' {wt} > " + JSON.stringify(deployCalls);
-      f.save();
-      const resets = fs.readFileSync(f.resets, 'utf8');
-      await cli('reset');
-      assert.equal(fs.readFileSync(f.resets, 'utf8'), resets + 'reset\n'.repeat(scenario.startsWith('masked') ? 1 : 2));
-      assert.equal(fs.existsSync(f.mount), false);
-      assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
-      assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
-      assert.deepEqual(fs.readdirSync(sets).sort(), before, 'all charged sets still exist');
-      await assert.rejects(cli('deploy'), { code: 77 });
-      assert.equal(fs.existsSync(deployCalls), false);
-    } finally {
-      lines.close();
-      holder.kill('SIGTERM');
-      await closed;
-    }
-  });
+    });
+  }
 }
 
 for (const explicit of [true, false]) {
