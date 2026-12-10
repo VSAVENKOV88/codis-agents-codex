@@ -466,7 +466,8 @@ for (const operation of ['take', 'reset', 'release']) {
     }
   });
 
-  for (const scenario of ['masked failure on A', 'successful B concurrent with independent A']) {
+  for (const scenario of ['masked failure on A', 'successful B concurrent with independent A',
+    'successful B after a late failure on A']) {
     test(`T7.c ordinary CLI ${operation} retains the reset source after ${scenario}`, { timeout: 24000 }, async t => {
       const f = project(t);
       const { cli, take, stopHolder, close, origin, deployed } = ordinaryResetCLI(f);
@@ -482,11 +483,24 @@ for (const operation of ['take', 'reset', 'release']) {
         fs.writeFileSync(f.mount, task);
         const pinnedReset = f.config.stand.reset;
         const projectReset = endpoint => 'DOCKER_HOST=' + JSON.stringify('unix://' + endpoint) + ' ' + pinnedReset;
+        const foreignCalls = f.file('foreign-resets');
         const failure = f.file('fail-reset-up');
         const masked = scenario === 'masked failure on A';
+        const alreadyDetached = scenario === 'successful B after a late failure on A';
         if (masked) {
           fs.writeFileSync(failure, '');
           f.config.stand.reset = projectReset(origin.endpoint) + '; test "$?" -eq 32';
+        } else if (alreadyDetached) {
+          const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
+          fs.writeFileSync(overlay, '{}');
+          fs.writeFileSync(failure, '');
+          await assert.rejects(cli('reset'), { code: 32 });
+          fs.unlinkSync(failure);
+          assert.equal(fs.existsSync(f.mount), false, 'late failure detached the source on A');
+          assert.equal(fs.existsSync(overlay), false, 'late failure removed the overlay on A');
+          await assert.rejects(cli('deploy'), { code: 77 });
+          assert.equal(fs.existsSync(deployed), false);
+          f.config.stand.reset = 'DOCKER_HOST=' + JSON.stringify('unix://' + f.file('engine-b.sock')) + ' docker test-reset';
         } else {
           f.config.stand.reset = projectReset(f.file('engine-b.sock')) + ' & other=$!; ' +
             projectReset(origin.endpoint) + ' && wait "$other"';
@@ -499,7 +513,12 @@ for (const operation of ['take', 'reset', 'release']) {
         } else {
           await cli(operation);
         }
-        assert.equal(fs.readFileSync(f.resets, 'utf8'), resets + 'reset\n'.repeat(masked ? 1 : 2));
+        if (alreadyDetached) {
+          assert.equal(fs.readFileSync(f.resets, 'utf8'), resets, 'B must not run a project reset on A');
+          assert.equal(fs.readFileSync(foreignCalls, 'utf8'), 'engine-b 0\n');
+        } else {
+          assert.equal(fs.readFileSync(f.resets, 'utf8'), resets + 'reset\n'.repeat(masked ? 1 : 2));
+        }
         const retained = () => {
           assert.equal(fs.existsSync(f.mount), false);
           assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
@@ -513,6 +532,14 @@ for (const operation of ['take', 'reset', 'release']) {
         }
         await assert.rejects(cli('deploy'), { code: 77 });
         assert.equal(fs.existsSync(deployed), false);
+        if (alreadyDetached) {
+          f.config.stand.reset = pinnedReset;
+          f.save();
+          await cli('reset');
+          assert.equal(fs.existsSync(record), false, 'confirmed recovery on A must retire the retained set');
+          await cli('deploy');
+          assert.equal(fs.readFileSync(deployed, 'utf8').trim(), f.head);
+        }
       } finally {
         await close();
       }
