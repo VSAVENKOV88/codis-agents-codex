@@ -1953,3 +1953,7 @@ the diagnosis. Early or mixed events and incomplete publications go straight to 
 The sender checks the publication and recipient again before deciding. Missing evidence falls back to the
 queue. Results, task lock release and the inbox are available independently of delivery. Already queued
 messages cannot be recalled. Wake timestamps describe queue activity and suppression decisions.
+
+### Codex tester sandbox handoff
+
+Select the owner's approved host profile at launch and carry the selection into each authorized successor. When the tester reports `HOST_SANDBOX` on the first line of its environment verdict, the conductor runs the selected profile on the current reviewed commit and sends its evidence back to the tester in the same round. A second refusal returns to the coordinator. Verify the branch, HEAD, log digest and the tester's final verdict before review. A host profile executes only its installed checks.

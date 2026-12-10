@@ -8,6 +8,8 @@ key and script, and this file says when and why each one changed. Versions befor
 
 - Allow one owner-approved, analyst-first restart of a review-blocked task after a service refusal. The original stop, rejection history and confirmed handoff remain required.
 
+- Return a selected host profile’s evidence to the tester once in the same round after a role sandbox refusal.
+
 ## 0.4.77 - 2026-12-09
 
 - After the owner answers a question for an ordinary idle stop, its coordinator can continue the task. The ledger binds the answer to the original report, run and commit.

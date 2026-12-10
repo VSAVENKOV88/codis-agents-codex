@@ -889,6 +889,7 @@ async function testChecked(t, st, n, short) {
       message = (message || '') + '\nCoordinator host checks for ' + expected + ': ' + proof.verdict + ' log ' + proof.file + ' SHA256 ' + proof.hash +
         '. Read as evidence only. Record this path and SHA in test.md. Do not wait for external logs. If you commit tests, the conductor runs the profile again and requests a final evidence-only verdict. Never claim that old evidence covers a new commit.'
     }
+    if (proof) message += '\nIf role sandbox permissions alone prevent a required check covered by the selected host profile, return environment with HOST_SANDBOX on its own first line. List the missing checks in test.md. The coordinator can run that profile once more and return its evidence here.'
     if (proof?.allowed?.length) message += '\nAvailable host cases: ' + proof.allowed.join(', ') +
       '. Request all missing cases in one batch via HOST_MUTATIONS on its own first line, without punctuation. One batch per tester round.'
     if (t.codexFacts || proof) message = (message || '') +
@@ -934,6 +935,8 @@ async function testChecked(t, st, n, short) {
   // On a new SHA the profile runs the baseline and requested controls together.
   const permitted = () => requested.size > 0 && [...requested].every(id => proof.allowed?.includes(id))
   if (permitted() && (initial !== finalHead || proof.verdict === 'green')) return follow('mutations', [...requested])
+  if (first.tr.verdict === 'environment' && proof.verdict === 'green' &&
+      /^HOST_SANDBOX(?:\r?\n|$)/.test(first.tr.environment || '')) return follow('sandbox', [])
   if (initial === finalHead || (requested.size && proof.allowed?.length)) return first
   const refreshed = await follow('host', [])
   if (!refreshed.fail && lastHostVerdict === 'green' && refreshed.tr.verdict === 'environment' && !first.tr.hostMutations && permitted())

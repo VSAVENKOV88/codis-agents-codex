@@ -98,6 +98,17 @@ until a concrete owner decision is identified. For a review limit inspect each f
 specify a discriminating test and a proposed correction, and record any uncertainty. For an ordinary blocker
 identify the first failing step and carry out the permitted recovery. Do not stop at a status summary.
 
+For every stop, keep responsibility until the verified successor is running, the task is complete,
+a concrete owner decision is pending, or an external blocker prevents further action. When the current
+authorization covers the remedy, apply it, attach evidence for the exact HEAD, claim and confirm the
+normal handoff, launch the eligible stage and publish its start receipt in the same turn. Verify the
+task was held and the actual stage in the log. When the owner must decide, ask once with the evidence;
+on their answer record the decision and continue directly. Preserve pause, cancellation, service
+refusal review, counters and one-use admission. A duplicate notice uses the existing successor.
+For a sandbox refusal use the selected fixed host profile first. If the run already stopped, perform
+the authorized host check on the stopped SHA and pass the result to the tester through the normal
+confirmed continuation. A successful host check is evidence for the tester, never the tester verdict.
+
 For each current item prepare a JSON file with the exact opaque `token` returned by status or inbox,
 nonempty text fields `diagnosis`, `evidence`, `next` and a `route` of `coordinator`, `owner` or `closed`.
 Keep secrets out. Save it with

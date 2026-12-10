@@ -163,6 +163,8 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
         }
       }
       testerHeads.push(head);
+      if (hostCase?.startsWith('sandbox') && (testers === 1 || hostCase === 'sandboxAgain'))
+        return { verdict: 'environment', head, summary: 'see test.md', environment: 'HOST_SANDBOX\nRole sandbox refused the covered check' };
       if (hostCase?.startsWith('batch') && (testers === (hostCase === 'batchLate' ? 2 : 1) || hostCase === 'batchAgain'))
         return { verdict: 'environment', head, summary: 'see test.md', environment: 'HOST_MUTATIONS: ' +
           (hostCase === 'batchUnknown' ? 'A.1,unknown' : 'A.1,B-2,A.1') };
@@ -305,6 +307,15 @@ const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ 
     refuses(() => options.profiles(state, {t:'valid'}, [{key:'t', mode:'light'}])) &&
     refuses(() => options.profiles(null, {t:'valid'}, [{key:'t'}])));
 
+  for (const hostCase of ['sandbox','sandboxAgain']) cases.push(async () => {
+    const x = await scenario({ hostCase, enabled: false });
+    const pass = hostCase === 'sandbox';
+    ok('one host sandbox recovery on the same SHA: ' + hostCase,
+      x.trace.join(' ') === 'pre prog host test host test' + (pass ? ' review train' : '') &&
+      x.testerHeads.length === 2 && x.testerHeads[0] === x.testerHeads[1] &&
+      x.prompts.at(-1).includes('Evidence-only') &&
+      (pass ? x.result.status === 'done' : x.result.infrastructureStage === 'tester'), diagnostic(x));
+  });
   for (const hostCase of ['batch','batchCommit','batchLate','batchUnknown','batchAgain','batchPartial']) cases.push(async () => {
     const x = await scenario({ hostCase, enabled: false });
     const pass = ['batch','batchCommit','batchLate'].includes(hostCase);

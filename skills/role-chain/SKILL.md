@@ -329,3 +329,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   the role adapter's `calls.jsonl` is its source). Put the lines into the report to the owner.
 - The conductor has no resume of a run: a task is relaunched with `start` and `prior`, or with the `resumeAt`, `head`
   and `prior` of a decision of `chain-run.js resolve`.
+
+### Codex tester sandbox handoff
+
+Select the owner's approved host profile at launch and carry the selection into each authorized successor. When the tester reports `HOST_SANDBOX` on the first line of its environment verdict, the conductor runs the selected profile on the current reviewed commit and sends its evidence back to the tester in the same round. A second refusal returns to the coordinator. Verify the branch, HEAD, log digest and the tester's final verdict before review. A host profile executes only its installed checks.
