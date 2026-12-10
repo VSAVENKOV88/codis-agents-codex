@@ -3,6 +3,7 @@
 import contextlib
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -511,40 +512,123 @@ class Store:
             return False
         return False
 
+    def overlay_model(self):
+        overlay = self.context.get("overlay")
+        if not overlay:
+            return {}, None
+        try:
+            with source(overlay, FILE, [str(Path(overlay).parent)]) as fd:
+                raw = limited(fd, MIB)
+            model = json.loads(raw)
+            task = model["x-stand-task"]["file"]
+            if isinstance(task, str):
+                return model, hashlib.sha256(raw).hexdigest()
+        except (KeyError, TypeError, ValueError, OSError, Refused):
+            pass
+        return {}, None
+
+    @staticmethod
+    def overlay_owner(entry, model):
+        return bool(model) and model["x-stand-task"]["file"] == str(entry / "task.json").replace("$", "$$")
+
+    def active_overlay(self, entry, model, digest):
+        # CoDis publishes JSON Compose with the declaration path and escaped bind sources.
+        if not self.overlay_owner(entry, model):
+            return None
+        try:
+            with source(str(entry / "task.json"), FILE, [str(entry)]) as fd:
+                settings = declaration(limited(fd, MIB))
+            for name, fake in settings.get("fakes", {}).items():
+                directory = str(entry / "fake" / name)
+                if fake["dir"] != directory or not any(
+                        mount["type"] == "bind" and mount["source"] == directory.replace("$", "$$")
+                        for mount in model["services"][name]["volumes"]):
+                    return None
+                with source(directory, DIR, [str(entry)]):
+                    pass
+            if "ca" in settings:
+                with source(str(entry / "ca"), FILE, [str(entry)]):
+                    pass
+            return digest
+        except (KeyError, TypeError, ValueError, OSError, Refused):
+            return None
+
     def plain_deploy(self):
         self.sweep()
-        if self.overlay_absent():
-            return
         origin = self.context.get("origin")
+        absent = self.overlay_absent()
+        model, digest = self.overlay_model()
         for entry in self.entries():
             state = self.state(entry)
-            if state["kind"] in {"mounted", "resetting"} and known_origin(state.get("origin")):
-                require(state["origin"] == origin, "stand-task-store-unconfirmed")
+            if not retained_source(state):
+                continue
+            matches = known_origin(origin) and state.get("origin") == origin
+            if state["kind"] == "resetting" and known_origin(state.get("origin")):
+                allowed = state.get("directOverlay")
+                require(self.context.get("direct") and matches and allowed and
+                        allowed == self.active_overlay(entry, model, digest), "stand-task-store-unconfirmed")
+            elif not absent:
+                require(matches or (not known_origin(state.get("origin")) and not self.overlay_owner(entry, model)),
+                        "stand-task-store-unconfirmed")
 
-    def reset(self, confirmed, proof=None):
+    def begin_reset(self, proof):
         self.sweep()
-        origin = proof["origin"] if proof and self.overlay_absent() else None
+        before = {}
+        model, digest = self.overlay_model() if proof else ({}, None)
+        for entry in self.entries():
+            state = self.state(entry)
+            if not self.recoverable(state, state.get("origin")):
+                continue
+            if proof and proof["origin"] == state["origin"]:
+                overlay = self.active_overlay(entry, model, digest)
+                had_permission = state["kind"] == "mounted" or state.get("directOverlay") == overlay
+                before[entry.name] = {
+                    "origin": state["origin"],
+                    "mounted": state["kind"] == "mounted",
+                    "reuse": overlay if had_permission else None,
+                    "bound": any(overlaps(str(entry), path) for path in proof["sources"]),
+                }
+            # Retire the existing deploy permission before the project command can run.
+            if state["kind"] == "mounted" or "directOverlay" in state:
+                state.pop("directOverlay", None)
+                publish(entry / "record", {**state, "kind": "resetting"})
+        return before
+
+    def finish_reset(self, proof, before):
+        self.sweep()
+        origin = proof["origin"] if proof else None
+        absent = self.overlay_absent()
+        pinned = known_origin(origin) and self.context.get("origin") == origin
+        model, digest = self.overlay_model() if proof and not absent else ({}, None)
         remaining = uncertain = 0
         for entry in self.entries():
             state = self.state(entry)
             if not retained_source(state):
                 continue
-            if not confirmed:
-                if state["kind"] == "mounted" and known_origin(state.get("origin")):
-                    publish(entry / "record", {**state, "kind": "resetting"})
-            elif self.recoverable(state, origin) and not any(overlaps(str(entry), path) for path in proof["sources"]):
-                publish(entry / "record", {**state, "kind": "released"})
-            else:
-                remaining += 1
-                uncertain += self.recoverable(state, self.context.get("origin"))
-        if confirmed:
-            self.sweep()
+            if self.recoverable(state, origin):
+                previous = before.get(entry.name, {})
+                observed = previous.get("origin") == origin
+                # A successful arbitrary template cannot clear a prior failure just because
+                # the source was already detached. Require a pinned reset or observed removal.
+                recovered = pinned or (observed and (previous["mounted"] or previous["bound"]))
+                bound = any(overlaps(str(entry), path) for path in proof["sources"])
+                if absent and recovered and not bound:
+                    publish(entry / "record", {**state, "kind": "released"})
+                    continue
+                overlay = previous.get("reuse")
+                if observed and overlay and overlay == self.active_overlay(entry, model, digest):
+                    # Only this invocation can restore its incoming direct permission.
+                    # The channel still sees resetting and cannot reuse this issue.
+                    publish(entry / "record", {**state, "directOverlay": overlay})
+            remaining += 1
+            uncertain += self.recoverable(state, self.context.get("origin"))
+        self.sweep()
         return {"remaining": remaining, "uncertain": uncertain}
 
 
 def operation_details():
     # The helper receives mount inspection data on stdin so it is not limited by argv size.
-    raw = sys.argv[3] if len(sys.argv) > 3 else sys.stdin.read()
+    raw = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else sys.stdin.read()
     return json.loads(raw) if raw else None
 
 
@@ -578,9 +662,12 @@ def main():
     with store.locked(create=operation not in {"resetting", "reset", "plain-deploy"}) as available:
         if not available:
             return None
-        if operation in {"resetting", "reset"}:
-            proof = operation_details() if operation == "reset" else None
-            return store.reset(operation == "reset", proof)
+        if operation == "resetting":
+            return store.begin_reset(operation_details() if len(sys.argv) > 3 else None)
+        elif operation == "reset":
+            proof = operation_details()
+            before = proof.pop("before", {}) if proof else {}
+            return store.finish_reset(proof, before)
         elif operation == "plain-deploy":
             store.plain_deploy()
         elif operation == "deploy-ready":

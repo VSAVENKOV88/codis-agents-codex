@@ -383,6 +383,7 @@ for (const operation of ['take', 'reset', 'release']) {
     const script = path.resolve(__dirname, '../scripts/stand.sh');
     const env = { ...f.env, CODIS_AGENTS_CONFIG: f.file('project.json') };
     configureOrdinaryReset(f);
+    installEngineFixture(f, fixtureOrigin(f).endpoint);
     f.save();
     const opts = { env, cwd: f.file('worktree') };
     const cli = async action => {
@@ -507,7 +508,7 @@ function configureResetControls(f) {
   const cli = action => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), action], {
     env: { ...f.env, DOCKER_CONTEXT: 'foreign', CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
   });
-  const calls = () => fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(JSON.parse);
+  const calls = () => fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
   const foreignReset = async () => {
     const original = f.config.stand.reset;
@@ -733,6 +734,10 @@ function installEngineFixture(f, endpoint, foreign = f.base, primary = f.base) {
           node -e 'const rows = JSON.parse(require("node:fs").readFileSync(process.argv[1]));
             console.log(JSON.stringify(rows.filter(row => process.argv.slice(2).includes(row.Id))));' \
             '${f.file('inspect-override')}' "$@"
+        elif [ -f '${f.mount}' ]; then
+          node -e 'const fs = require("node:fs"); const rows = JSON.parse(process.argv[1]);
+            rows[0].Mounts = [{ Type: "bind", Source: fs.readFileSync(process.argv[2], "utf8") }];
+            console.log(JSON.stringify(rows));' '${JSON.stringify(labels)}' '${f.mount}'
         elif [ "$DOCKER_HOST" = 'unix://${endpoint}' ] && [ -z "$DOCKER_CONTEXT" ]; then
           printf '%s\\n' '${JSON.stringify(labels).replaceAll(f.base, primary)}'
         else

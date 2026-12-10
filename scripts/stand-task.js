@@ -56,7 +56,9 @@ function prepareTask(launches, context, env) {
 
 function runTask(operation, context, details) {
   if (!context.python) return { reason: 'stand-task-storage' };
-  const result = spawnSync(context.python, args(operation, context), {
+  const parameters = args(operation, context);
+  if (operation === 'resetting' && details) parameters.push('-');
+  const result = spawnSync(context.python, parameters, {
     encoding: 'utf8', input: details ? JSON.stringify(details) : undefined,
   });
   try {
@@ -86,9 +88,9 @@ function ordinaryAdapter() {
     python: findPython(process.env) };
 }
 
-function checkPlainDeploy(codis) {
+function checkPlainDeploy(codis, { direct = false } = {}) {
   if (!existingStore(codis.root)) return true;
-  return !runTask('plain-deploy', storeContext(codis)).reason;
+  return !runTask('plain-deploy', { ...storeContext(codis), direct }).reason;
 }
 
 function ordinaryEffect(codis, command, argv) {
@@ -118,7 +120,7 @@ if (require.main === module) {
         if (codis) {
           codis.dockerSocket = codisProject.socketPath(codis);
           codis.origin = codisProject.engineOrigin(codis);
-          if (!checkPlainDeploy(codis)) process.exit(77);
+          if (!checkPlainDeploy(codis, { direct: true })) process.exit(77);
         }
         process.exit(operation === 'ordinary-effect' ? ordinaryEffect(codis, input, process.argv.slice(4)) : 0);
       }
@@ -129,9 +131,16 @@ if (require.main === module) {
         if (require('./stand').selectStand(admission).decision !== 'shared-stand') process.exit(77);
       }
       if (!task && (!codis || !existingStore(codis.root))) process.exit(0);
-      const proof = operation === 'reset' ? codisProject.releaseProof(codis) : null;
+      let proof;
+      if (operation === 'resetting' && !input) proof = codisProject.releaseProof(codis);
+      if (operation === 'reset') {
+        proof = codisProject.releaseProof(codis);
+        if (input && !codisProject.sameOrigin(codis.origin, proof?.origin)) proof = null;
+        if (!input && proof) proof.before = JSON.parse(process.argv[4] || '{}');
+      }
       const reply = runTask(operation, task || storeContext(codis), proof);
       if (reply.reason) process.exit(77);
+      if (operation === 'resetting' && !input) console.log(JSON.stringify(reply.result));
       if (operation === 'reset' && reply.result?.remaining) {
         console.error('stand: cleanup unconfirmed for ' + reply.result.remaining + ' retained task set(s)');
         // The ordinary reset template keeps its own exit status. The channel must
