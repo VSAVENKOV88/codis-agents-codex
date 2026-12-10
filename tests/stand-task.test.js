@@ -594,6 +594,8 @@ for (const [label, command, expected = 'direct', rc = 0] of [
   ['symlink then parent', () => 'node linked/../tools/stand.js reset --project {project}', 'shell'],
   ['missing component', () => 'node missing/stand.js reset --project {project}', 'missing', 1],
   ['non-directory component', () => 'node cwd-marker/../tools/stand.js reset --project {project}', 'shell'],
+  ['non-directory component with project failure',
+    () => 'node cwd-marker/../tools/stand.js reset --project {project}', 'shell', 32],
   ['other Node path', ({ otherNode }) => `${q(otherNode)} tools/stand.js reset --project {project}`, 'shell'],
 ]) {
   test(`T7.c reset form: ${label}`, { timeout: 24000 }, async t => {
@@ -641,8 +643,20 @@ for (const [label, command, expected = 'direct', rc = 0] of [
       const project = f.config.stand.project;
       f.config.stand.reset = command({ script, project, otherNode });
       f.save();
+      if (label.startsWith('non-directory component')) {
+        assert.throws(() => fs.statSync(cwd + '/cwd-marker/../tools/stand.js'), { code: 'ENOTDIR' });
+        if (rc) fs.writeFileSync(f.file('fail-reset-up'), '');
+      }
       if (rc) await assert.rejects(cli('reset'), { code: rc });
       else await cli('reset');
+      if (expected !== 'direct') {
+        assert.deepEqual(fs.readdirSync(sets).sort(), before, 'unconfirmed reset must preserve every charged set');
+        const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
+        assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
+        assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
+        await assert.rejects(cli('deploy'), { code: 77 });
+        assert.equal(fs.existsSync(deployed), false);
+      }
       const calls = observed();
       assert.equal(calls.length, expected === 'missing' ? 2 : 3);
       if (expected !== 'missing') {
@@ -663,13 +677,6 @@ for (const [label, command, expected = 'direct', rc = 0] of [
         assert.equal(fs.readdirSync(sets).length, before.length - 1);
         await cli('deploy');
         assert.equal(fs.readFileSync(deployed, 'utf8').trim(), f.head);
-      } else {
-        const { fakes } = JSON.parse(fs.readFileSync(task, 'utf8'));
-        assert.equal(fs.readFileSync(path.join(fakes.example.dir, 'fake.js'), 'utf8'), 'retained fake');
-        assert.equal(JSON.parse(fs.readFileSync(record, 'utf8')).kind, 'resetting');
-        assert.deepEqual(fs.readdirSync(sets).sort(), before);
-        await assert.rejects(cli('deploy'), { code: 77 });
-        assert.equal(fs.existsSync(deployed), false);
       }
     } finally {
       await close();
