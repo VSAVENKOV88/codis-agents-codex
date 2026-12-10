@@ -634,6 +634,12 @@ test('T6/T7 direct CoDis deploy can read a retained overlay after successful for
       fs.unlinkSync(f.file('engine-id'));
       assert.equal((await request('deploy', 'same-generation', generation)).rc, 77);
       assert.equal(calls().length, 1);
+      const changedOverlay = JSON.parse(originalOverlay);
+      changedOverlay.services.example.command = ['different-fake.js'];
+      fs.writeFileSync(overlay, JSON.stringify(changedOverlay));
+      await assert.rejects(cli('deploy'), { code: 77 }, 'changed overlay must not inherit direct permission');
+      assert.equal(calls().length, 1);
+      fs.writeFileSync(overlay, originalOverlay);
       await cli('deploy');
       assert.equal(calls().length, 2);
       assert.equal(calls()[1].holder, 'ordinary');
@@ -641,6 +647,23 @@ test('T6/T7 direct CoDis deploy can read a retained overlay after successful for
       assert.equal(calls()[1].dockerHost, 'unix://' + endpoint);
       assert.equal(calls()[1].task, undefined);
       const reset = () => cli('reset');
+
+      const originalReset = f.config.stand.reset;
+      f.config.stand.reset = `touch ${JSON.stringify(f.file('interrupted-reset'))}; kill -KILL $$`;
+      f.save();
+      try {
+        await assert.rejects(reset(), { code: 137 });
+      } finally {
+        f.config.stand.reset = originalReset;
+        f.save();
+      }
+      assert.ok(fs.existsSync(f.file('interrupted-reset')));
+      assert.equal(fs.readFileSync(overlay, 'utf8'), originalOverlay);
+      assert.ok(fs.existsSync(task));
+      await assert.rejects(cli('deploy'), { code: 77 }, 'interrupted reset must withdraw direct permission');
+      await foreignReset();
+      await assert.rejects(cli('deploy'), { code: 77 }, 'later foreign success must not restore withdrawn permission');
+      assert.equal(calls().length, 2);
 
       fs.unlinkSync(overlay);
       fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
