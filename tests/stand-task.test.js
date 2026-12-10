@@ -495,37 +495,114 @@ for (const explicit of [true, false]) {
     });
 }
 
-test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset and no bind',
+function configureResetControls(f) {
+  configureOrdinaryReset(f);
+  f.config.stand.deploy = [
+    'env -u STAND_TASK -u SECRET_CANARY', JSON.stringify(process.execPath),
+    JSON.stringify(f.config.stand.codis.script), 'deploy {wt} --project {project} --holder ordinary',
+  ].join(' ');
+  f.config.stand.up = f.config.stand.deploy.replace('{wt}', JSON.stringify(f.file('worktree')));
+  const endpoint = fixtureOrigin(f).endpoint;
+  const rows = installEngineFixture(f, endpoint);
+  const cli = action => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), action], {
+    env: { ...f.env, DOCKER_CONTEXT: 'foreign', CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
+  });
+  const calls = () => fs.readFileSync(f.calls, 'utf8').trim().split('\n').map(JSON.parse);
+  const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
+  const foreignReset = async () => {
+    const original = f.config.stand.reset;
+    f.config.stand.reset = 'DOCKER_HOST=unix://' + JSON.stringify(f.file('engine-b.sock')) + ' docker test-reset';
+    f.save();
+    try {
+      await cli('reset');
+    } finally {
+      f.config.stand.reset = original;
+      f.save();
+    }
+  };
+  return { calls, cli, endpoint, foreignReset, overlay, rows };
+}
+
+function seedResetFake(f) {
+  const input = seedInput(f);
+  const fake = f.file('task/fake');
+  fs.mkdirSync(fake);
+  fs.writeFileSync(path.join(fake, 'fake.js'), 'retained fake');
+  fs.writeFileSync(input, JSON.stringify({ fakes: { example: { dir: fake, run: ['fake.js'] } } }));
+  return input;
+}
+
+for (const stage of ['down', 'up']) {
+  test(`T6/T7 failed reset A during ${stage} blocks direct deploy through an intervening successful reset B`,
+    { timeout: 35000 }, async t => {
+      const f = project(t);
+      const input = seedResetFake(f);
+      const { calls, cli, endpoint, foreignReset, overlay, rows } = configureResetControls(f);
+      f.save();
+      const agent = reviewAgent(f, t, { task: { ...f.task, STAND_TASK: path.basename(input) }, async launch(plan) {
+        const request = requester(plan);
+        const { generation } = await request('take', 'take');
+        assert.equal((await request('wait', 'wait', generation)).phase, 'holding');
+        assert.equal((await request('deploy', 'first', generation)).commit, f.head);
+        const [{ task, settings, body }] = calls();
+        assert.equal(body, 'retained fake');
+        const record = path.join(path.dirname(task), 'record');
+        const originalOverlay = fs.readFileSync(overlay, 'utf8');
+        const failure = f.file(stage === 'down' ? 'fail-reset' : 'fail-reset-up');
+        const resetsBefore = fs.readFileSync(f.resets, 'utf8');
+        fs.writeFileSync(failure, '');
+        assert.equal((await request('reset', 'failed', generation)).rc, stage === 'down' ? 31 : 32);
+        assert.equal(fs.readFileSync(f.resets, 'utf8'), resetsBefore + 'reset\n');
+        assert.equal((await request('wait', 'still-held', generation)).phase, 'holding');
+        const retained = () => {
+          assert.ok(fs.existsSync(record));
+          assert.ok(fs.existsSync(settings.fakes.example.dir));
+          if (stage === 'down') {
+            assert.equal(fs.readFileSync(overlay, 'utf8'), originalOverlay);
+            assert.equal(fs.readFileSync(f.mount, 'utf8'), task);
+          } else {
+            assert.equal(fs.existsSync(overlay), false);
+            assert.equal(fs.existsSync(f.mount), false);
+          }
+        };
+        retained();
+        if (stage === 'down') {
+          fs.writeFileSync(f.file('inspect-override'), JSON.stringify([
+            { ...rows[0], Mounts: [{ Type: 'bind', Source: settings.fakes.example.dir }] }, rows[1],
+          ]));
+        }
+        assert.equal((await request('deploy', 'channel-blocked', generation)).rc, 77);
+        await assert.rejects(cli('deploy'), { code: 77 }, 'direct deploy after failed reset A');
+        assert.equal(calls().length, 1);
+        await foreignReset();
+        assert.equal(fs.readFileSync(f.file('foreign-resets'), 'utf8'), 'engine-b 0\n');
+        assert.equal(fs.readFileSync(f.resets, 'utf8'), resetsBefore + 'reset\n');
+        retained();
+        await assert.rejects(cli('deploy'), { code: 77 }, 'direct deploy after successful reset B');
+        assert.equal(calls().length, 1);
+        fs.rmSync(f.file('inspect-override'), { force: true });
+        fs.unlinkSync(failure);
+        assert.equal((await request('reset', 'recovered', generation)).rc, 0);
+        assert.equal(fs.existsSync(record), false);
+        assert.equal(fs.existsSync(settings.fakes.example.dir), false);
+        await cli('deploy');
+        assert.equal(calls().length, 2);
+        assert.equal(calls()[1].holder, 'ordinary');
+        assert.equal(calls()[1].dockerHost, 'unix://' + endpoint);
+        assert.equal(calls()[1].task, undefined);
+        assert.equal((await request('release', 'release', generation)).rc, 0);
+        return { output: '{"ok":true}' };
+      } });
+      assert.deepEqual(await agent('Test.', options('test:example#1')), { ok: true }, f.records.at(-1)?.error);
+    });
+}
+
+test('T6/T7 direct CoDis deploy can read a retained overlay after successful foreign reset',
   { timeout: 35000 }, async t => {
     const f = project(t);
-    const input = seedInput(f);
-    const fake = f.file('task/fake');
-    fs.mkdirSync(fake);
-    fs.writeFileSync(path.join(fake, 'fake.js'), 'retained fake');
-    fs.writeFileSync(input, JSON.stringify({ fakes: { example: { dir: fake, run: ['fake.js'] } } }));
-    const overlay = path.join(f.stateHome, f.config.stand.project, 'task-compose.yml');
-    const witness = f.file('retained');
-    const replay = f.file('replay.js');
-    fs.writeFileSync(replay, `
-      const fs = require('node:fs');
-      const path = require('node:path');
-      const task = fs.readFileSync(${JSON.stringify(overlay)}, 'utf8');
-      const settings = JSON.parse(fs.readFileSync(task, 'utf8'));
-      fs.writeFileSync(${JSON.stringify(witness)}, JSON.stringify({
-        body: fs.readFileSync(path.join(settings.fakes.example.dir, 'fake.js'), 'utf8'),
-        host: process.env.DOCKER_HOST, context: process.env.DOCKER_CONTEXT,
-      }));
-    `);
-    f.config.stand.status = 'true';
-    f.config.stand.up = `node '${replay}'`;
-    f.config.stand.deploy = `node '${replay}' {wt}`;
-    f.config.stand.reset = "printf 'foreign\\n' >> " + JSON.stringify(f.file('foreign-resets'));
-    const endpoint = fixtureOrigin(f).endpoint;
-    const rows = installEngineFixture(f, endpoint);
+    const input = seedResetFake(f);
+    const { calls, cli, endpoint, foreignReset, overlay, rows } = configureResetControls(f);
     f.save();
-    const cli = action => run('zsh', [path.resolve(__dirname, '../scripts/stand.sh'), action], {
-      env: { ...f.env, DOCKER_CONTEXT: 'foreign', CODIS_AGENTS_CONFIG: f.file('project.json') }, cwd: f.file('worktree'),
-    });
     let legacy;
     await withTaskLease(f, 'c'.repeat(64), input, async expose => { legacy = await expose(); }, { legacy: true });
     const legacyRecord = fs.readFileSync(path.join(path.dirname(legacy), 'record'));
@@ -542,21 +619,27 @@ test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset
       assert.equal((await request('deploy', 'different-engine', generation)).rc, 77);
       assert.equal(fs.readFileSync(f.calls, 'utf8').trim().split('\n').length, 1);
       fs.unlinkSync(f.file('engine-id'));
-      const reset = () => cli('reset');
-      await reset();
-      assert.equal(fs.readFileSync(f.file('foreign-resets'), 'utf8'), 'foreign\n');
-      assert.equal(fs.readFileSync(overlay, 'utf8'), task);
+      const originalOverlay = fs.readFileSync(overlay, 'utf8');
+      await foreignReset();
+      assert.equal(fs.readFileSync(f.file('foreign-resets'), 'utf8'), 'engine-b 0\n');
+      assert.equal(fs.readFileSync(overlay, 'utf8'), originalOverlay);
       assert.ok(fs.existsSync(task), 'successful foreign reset cannot retire a source referenced by the overlay');
       assert.ok(fs.existsSync(record));
       fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
-      await reset();
       await assert.rejects(cli('up'), { code: 77 });
       await assert.rejects(cli('deploy'), { code: 77 });
-      assert.equal(fs.existsSync(witness), false);
+      assert.equal(calls().length, 1);
       assert.ok(fs.existsSync(task));
       fs.unlinkSync(f.file('engine-id'));
+      assert.equal((await request('deploy', 'same-generation', generation)).rc, 77);
+      assert.equal(calls().length, 1);
       await cli('deploy');
-      assert.deepEqual(JSON.parse(fs.readFileSync(witness, 'utf8')), { body: 'retained fake', host: 'unix://' + endpoint });
+      assert.equal(calls().length, 2);
+      assert.equal(calls()[1].holder, 'ordinary');
+      assert.equal(calls()[1].body, 'retained fake');
+      assert.equal(calls()[1].dockerHost, 'unix://' + endpoint);
+      assert.equal(calls()[1].task, undefined);
+      const reset = () => cli('reset');
 
       fs.unlinkSync(overlay);
       fs.writeFileSync(f.file('engine-id'), 'engine-b\n');
@@ -583,7 +666,7 @@ test('Closure G1 keeps a retained CoDis overlay after a successful foreign reset
       assert.ok(fs.existsSync(task), 'partial inspect cannot prove release');
       fs.unlinkSync(override);
       fs.unlinkSync(f.file('stopped-container'));
-      await reset();
+      assert.equal((await request('reset', 'cleanup-on-a', generation)).rc, 0);
       assert.equal(fs.existsSync(task), false, 'no overlay or bind on the original engine');
       assert.ok(fs.existsSync(legacy));
       assert.deepEqual(fs.readFileSync(path.join(path.dirname(legacy), 'record')), legacyRecord);
@@ -635,6 +718,9 @@ function installEngineFixture(f, endpoint, foreign = f.base, primary = f.base) {
   f.stub('docker', `
     printf '%s\\n' "${'$'}{DOCKER_HOST:-default}" >> '${f.file('docker-targets')}'
     case "$1" in
+      test-reset)
+        test "$DOCKER_HOST" = 'unix://${f.file('engine-b.sock')}' || exit 62
+        printf 'engine-b 0\n' >> '${f.file('foreign-resets')}' ;;
       info) if [ -f '${f.file('engine-id')}' ]; then cat '${f.file('engine-id')}'; else echo engine-a; fi ;;
       ps)
         printf '%s\\n' ${labels.map(row => row.Id).join(' ')}

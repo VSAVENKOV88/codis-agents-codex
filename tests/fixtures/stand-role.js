@@ -95,6 +95,7 @@ function project(t, options) {
       if (fs.existsSync(${JSON.stringify(f.file('fail-reset'))})) process.exit(31);
       fs.rmSync(${JSON.stringify(mount)}, { force: true });
       fs.rmSync(${JSON.stringify(taskOverlay)}, { force: true });
+      if (fs.existsSync(${JSON.stringify(f.file('fail-reset-up'))})) process.exit(32);
       process.exit(0);
     }
     const [op, wt, projectFlag, project, holderFlag, holder, taskFlag, task] = process.argv.slice(2);
@@ -103,12 +104,19 @@ function project(t, options) {
     const commit = cp.execFileSync('/usr/bin/git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8' }).trim();
     const settings = task && JSON.parse(fs.readFileSync(task, 'utf8'));
     const ca = settings?.ca && fs.readFileSync(settings.ca, 'utf8');
-    const fake = settings?.fakes?.example;
+    const overlayFile = ${JSON.stringify(taskOverlay)};
+    const active = !task && fs.existsSync(overlayFile) && JSON.parse(fs.readFileSync(overlayFile, 'utf8'));
+    const source = settings?.fakes?.example?.dir || active?.services?.example?.volumes?.[0]?.source;
+    const fake = source && { dir: source };
     const body = fake && fs.readFileSync(path.join(fake.dir, 'fake.js'), 'utf8');
     fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ wt, holder, task, settings, ca, body, dockerHost: process.env.DOCKER_HOST }) + '\\n');
-    if (task && fs.existsSync(${JSON.stringify(f.file('fail-up'))})) {
-      fs.writeFileSync(${JSON.stringify(taskOverlay)}, task);
-      process.exit(32);
+    if (task) {
+      if (fake) fs.writeFileSync(overlayFile, JSON.stringify({
+        'x-stand-task': { file: task },
+        services: { example: { volumes: [{ type: 'bind', source, target: '/fake' }] } },
+      }));
+      else fs.rmSync(overlayFile, { force: true });
+      if (fs.existsSync(${JSON.stringify(f.file('fail-up'))})) process.exit(32);
     }
     if (task) fs.writeFileSync(${JSON.stringify(mount)}, task);
     const overlay = ${JSON.stringify(f.file('active-overlay'))};
