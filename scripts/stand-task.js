@@ -106,9 +106,10 @@ function isDirectReset(command, codis) {
       action !== 'reset' || flag !== '--project' || project !== codis.project) return false;
 
   try {
-    // Both the filesystem traversal and Node's normalized entry path must
-    // reach the configured file. Normalization alone can hide a missing component or a symlink.
+    // stat checks the original traversal: realpath can collapse file/.. even
+    // when the filesystem rejects it. Both paths must identify the configured script.
     const input = path.isAbsolute(file) ? file : codis.cwd + '/' + file;
+    fs.statSync(input);
     return fs.realpathSync.native(input) === codis.script &&
       fs.realpathSync.native(path.resolve(codis.cwd, file)) === codis.script;
   } catch {
