@@ -432,6 +432,7 @@ for (const operation of ['take', 'reset', 'release']) {
       fs.writeFileSync(overlay, '{}');
       await withTaskLease(f, adjacent, input, async () => {
         const sets = path.join(f.resourceStore, 'sets');
+        const charged = fs.readdirSync(sets).sort();
         const neighbor = fs.readdirSync(sets).map(name => path.join(sets, name))
           .find(dir => {
             const record = JSON.parse(fs.readFileSync(path.join(dir, 'record'), 'utf8'));
@@ -463,7 +464,9 @@ for (const operation of ['take', 'reset', 'release']) {
         assert.equal(fs.existsSync(mounted), false, 'confirmed reset must retire source');
         assert.equal(fs.existsSync(record), false, 'confirmed reset must retire the charged set');
         assert.ok(fs.existsSync(neighbor), 'live neighboring issue must survive');
-        assert.deepEqual(fs.readdirSync(sets), [path.basename(neighbor)], 'only the freed set leaves the budget');
+        const released = path.basename(path.dirname(mounted));
+        assert.deepEqual(fs.readdirSync(sets).sort(), charged.filter(name => name !== released),
+          'only the freed set leaves the budget');
         assert.ok(fs.existsSync(path.join(f.resourceStore, 'bindings', old)), 'pinned version must survive');
         if (operation === 'release') assert.equal(await take(), 0);
         await cli('deploy');
