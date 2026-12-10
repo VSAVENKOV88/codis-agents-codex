@@ -6,6 +6,8 @@ key and script, and this file says when and why each one changed. Versions befor
 
 ## 0.4.79 - 2026-12-10
 
+- Reassess the complete acceptance matrix when scope grows and record the split decision before the next programmer handoff.
+
 - Accept the numeric owner refusal limit of two through the Codex conductor CLI. Reject unsupported values before starting a chain.
 
 ## 0.4.78 - 2026-12-10

@@ -134,6 +134,8 @@ one. For whatever the owner judges by the screen, show a mockup of all states be
 
 ## Loop
 
+Before a programmer handoff following any expansion of acceptance, apply the split rule again. Recount the full task matrix across the original and added cases, list the affected subsystems, and record the result in BRIEF.md. A small correction can have its own count once its acceptance is independently scoped. If the combined task exceeds ~30 cells or spans more than two subsystems, assign the cases to separate tasks before handing off.
+
 1. **Scope.** Do only what the owner asked in this conversation; say so in every brief ("the owner asked only for X").
 2. **Split.** Estimate the matrix: more than ~30 cells, more than two subsystems, an unanswered question, or a lifted
    "inactive while ..." restriction - split before any programmer, or send the analyst first. Defects get a diagnosis

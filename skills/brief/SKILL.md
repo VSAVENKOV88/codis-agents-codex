@@ -91,6 +91,7 @@ contradictions before coding. Keep decisions in the brief and implementation det
   task carries exactly one of `analystFirst`, `analysis` (the path of an analysis of this task it reuses) or `noAnalysis`
   (a written reason; for a defect, why the diagnosis is skipped). The arc specification is not the task's analysis: it
   goes into `spec`.
+- When acceptance expands, update the matrix in BRIEF.md before the next programmer handoff. Record the full count, affected subsystems, and the decision to continue or split. On a split, identify which task accepts each case and their shared integration check.
 - Mark security work (accounts, login, connectors, OAuth, access passes, host rollout) so the chain adds the security
   reviewer (`security: true`).
 - When several branches run in parallel, hand out ranges of any shared numbering (issue ids, version notes) in their
