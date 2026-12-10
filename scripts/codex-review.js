@@ -533,8 +533,18 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
   const point = { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
     evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
-  if (reuse && approvalDigest({ ...r, run: sourceRun }, point) !== previous.analysisDigest)
-    fail('prior analysis evidence changed');
+  if (reuse) {
+    const source = { ...r, run: sourceRun };
+    if (approvalDigest(source, point) !== previous.analysisDigest) {
+      // Historical host stops omitted zero counters. Authenticate the admitted shape against the original digest.
+      if (row.infrastructureStage !== 'host' || !task.prior ||
+          !same(row.counts, Object.fromEntries(Object.entries(task.prior).filter(([key, value]) =>
+            value !== 0 || !['testerReds', 'trainReds', 'rejections'].includes(key)))))
+        fail('prior analysis evidence changed');
+      point.counts = task.prior;
+      if (approvalDigest(source, point) !== previous.analysisDigest) fail('prior analysis evidence changed');
+    }
+  }
   return reuse ? { ...point, sourceRun } : point;
 }
 

@@ -1303,7 +1303,7 @@ async function conduct(runDirArg) {
   // A stop before the script: every held task ends stopped with its prior as counts, nothing of it ran.
   const stopBeforeRoles = () => {
     for (const t of runnable) {
-      byKey[t.key] = Object.assign(stopped(t.key, `signalled before any role: ${STOP.sig}`), { signal: STOP.sig, counts: RS.normCounts(t.prior), open: [], untaken: [] });
+      byKey[t.key] = Object.assign(stopped(t.key, `signalled before any role: ${STOP.sig}`), { signal: STOP.sig, counts: req.host === 'codex' ? (t.prior ?? {}) : RS.normCounts(t.prior), open: [], untaken: [] });
       endTask(t.key, byKey[t.key]);
     }
   };
@@ -1365,8 +1365,8 @@ async function conduct(runDirArg) {
       note(why);
       for (const t of runnable) {
         const row = Object.assign(stopped(t.key, why), { infrastructureStage: 'host' });
-        // No roles ran, so the exact prior for a Codex restart is the normalized admitted prior.
-        if (req.host === 'codex') row.counts = RS.normCounts(t.prior);
+        // No roles ran, so the exact prior for a Codex restart is the admitted prior, including explicit zeros.
+        if (req.host === 'codex') row.counts = t.prior ?? {};
         endTask(t.key, row);
       }
     } else {

@@ -93,7 +93,7 @@ try {
   if (init.status !== 0) throw Error(init.stderr);
 
   const fresh = task('fresh');
-  const counts = { testerReds: 1, trainReds: 2, rejections: 1, analyst: 'train-red', mechanism: true };
+  const counts = { testerReds: 1, trainReds: 0, rejections: 1, analyst: 'train-red', mechanism: true };
   const seeded = task('seeded', { prior: counts, ownerRefusalLimit: 2 });
   const refused = task('refused', { branch: 'wrong-branch', prior: { testerReds: 9 } });
   const wrongRevision = home('wrong-revision', { revision: '0'.repeat(40) });

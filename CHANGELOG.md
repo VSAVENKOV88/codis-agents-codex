@@ -4,6 +4,10 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.80 - 2026-12-10
+
+- Preserve exact Codex restart counters on stops before any role. Verify legacy host stops that omitted zero counts against the originally approved analysis digest.
+
 ## 0.4.79 - 2026-12-10
 
 - Reassess the complete acceptance matrix when scope grows and record the split decision before the next programmer handoff.
