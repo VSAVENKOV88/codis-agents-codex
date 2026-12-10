@@ -6,7 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { constants: { signals } } = require('node:os');
 const codisProject = require('./stand-codis');
-const { fill, loadStand, q } = require('./stand');
+const { fill, loadStand } = require('./stand');
 
 const helper = path.join(__dirname, 'stand-task.py');
 const args = (operation, context) => ['-I', helper, operation, JSON.stringify(context)];
@@ -88,23 +88,32 @@ function ordinaryAdapter({ config, stand, error } = loadStand()) {
     python: findPython(process.env) };
 }
 
-function literalWords(word) {
-  const forms = [q(word)];
-  if (/^[A-Za-z0-9_./-]+$/.test(word)) forms.push(word);
-  if (!/["$\\`!\x00-\x1f]/.test(word)) forms.push('"' + word + '"');
-  return forms;
-}
-
 function isDirectReset(command, codis) {
-  const script = codis.script;
-  const relative = path.relative(codis.cwd, script);
-  const scripts = [script, relative, './' + relative].flatMap(literalWords);
-  const nodes = ['node', ...literalWords(process.execPath)];
-  const projects = literalWords(codis.project);
-  // Match a literal invocation before bypassing the shell. A compound template
-  // can change the target or mask the project's exit code.
-  return nodes.some(node => scripts.some(file => projects.some(project =>
-    command === `${node} ${file} reset --project ${project}`)));
+  // Only ASCII spaces and tabs separate words. A compound template can change
+  // the target or mask the exit code. Accept the apostrophe escape emitted by fill.
+  const literal = /[ \t]*([A-Za-z0-9_./-]+|'[^'\0]*'(?:\\''[^'\0]*')*|"[^"$\\`!\x00-\x1f]*")(?![^ \t])/y;
+  const words = [];
+  for (let i = 0; i < 5; i++) {
+    const match = literal.exec(command);
+    if (!match) return false;
+    const word = match[1];
+    if (word.startsWith("'")) words.push(word.slice(1, -1).replace(/'\\''/g, "'"));
+    else words.push(word.startsWith('"') ? word.slice(1, -1) : word);
+  }
+  const [node, file, action, flag, project] = words;
+  if (/[^ \t]/.test(command.slice(literal.lastIndex)) ||
+      (node !== 'node' && node !== process.execPath) || !file || file.startsWith('-') ||
+      action !== 'reset' || flag !== '--project' || project !== codis.project) return false;
+
+  try {
+    // Both the filesystem traversal and Node's normalized entry path must
+    // reach the configured file. Normalization alone can hide a missing component or a symlink.
+    const input = path.isAbsolute(file) ? file : codis.cwd + '/' + file;
+    return fs.realpathSync.native(input) === codis.script &&
+      fs.realpathSync.native(path.resolve(codis.cwd, file)) === codis.script;
+  } catch {
+    return false;
+  }
 }
 
 function ordinaryReset() {
@@ -121,11 +130,12 @@ function ordinaryReset() {
   if (before.reason) return 77;
 
   let result;
-  if (isDirectReset(command.trim(), codis)) {
+  if (isDirectReset(command, codis)) {
     // The configuration is trusted by the ordinary CLI. The channel separately
     // checks the adapter paths against the role's writable roots.
-    const adapter = codisProject.bindCodis(config, () => true);
-    if (!adapter) return 77;
+    const bound = codisProject.bindCodis(config, () => true);
+    if (!bound) return 77;
+    const adapter = { ...bound, cwd };
     const origin = codisProject.engineOrigin(adapter);
     if (!origin) return 77;
     result = codisProject.cli(adapter, ['reset'], [], process.env, 'inherit');
