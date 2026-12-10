@@ -94,9 +94,15 @@ try {
 
   const fresh = task('fresh');
   const counts = { testerReds: 1, trainReds: 2, rejections: 1, analyst: 'train-red', mechanism: true };
-  const seeded = task('seeded', { prior: counts });
+  const seeded = task('seeded', { prior: counts, ownerRefusalLimit: 2 });
   const refused = task('refused', { branch: 'wrong-branch', prior: { testerReds: 9 } });
   const wrongRevision = home('wrong-revision', { revision: '0'.repeat(40) });
+  for (const value of ['2', 0, 3, true, null, {}, [2]]) {
+    put(tasksFile, [{ ...seeded, ownerRefusalLimit: value }]);
+    const invalid = run(cli, 'codex-start', '--host', 'codex', '--tasks', tasksFile, '--codex-home', wrongRevision);
+    ok(`codex-start отклоняет лимит ${JSON.stringify(value)} до запуска`,
+      invalid.status === 64 && invalid.stderr.includes('ownerRefusalLimit') && !invalid.stdout.trim(), invalid.stderr);
+  }
   const batch = start('codex', [fresh, seeded, refused], '--codex-home', wrongRevision);
   const stopped = result(batch);
   const [empty, carried, denied] = stopped.results;

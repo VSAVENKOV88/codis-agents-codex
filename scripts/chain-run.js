@@ -317,6 +317,10 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
     for (const [k, x] of Object.entries(t)) {
+      if (k === 'ownerRefusalLimit') {
+        if (x !== 2) return { error: 'ownerRefusalLimit must be the number 2' };
+        continue;
+      }
       const fine = typeof x === 'string' || typeof x === 'boolean' || (Array.isArray(x) && x.every((y) => typeof y === 'string'))
         || (isPlain(x) && Object.values(x).every((y) => ['string', 'number', 'boolean'].includes(typeof y)));
       if (!fine) return { error: `task ${t.key}: field ${k} is not a string, a boolean, a list of strings or a plain object` };

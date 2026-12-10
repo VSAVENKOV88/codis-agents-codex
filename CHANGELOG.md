@@ -4,6 +4,10 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.79 - 2026-12-10
+
+- Accept the numeric owner refusal limit of two through the Codex conductor CLI. Reject unsupported values before starting a chain.
+
 ## 0.4.78 - 2026-12-10
 
 - Allow one owner-approved, analyst-first restart of a review-blocked task after a service refusal. The original stop, rejection history and confirmed handoff remain required.
