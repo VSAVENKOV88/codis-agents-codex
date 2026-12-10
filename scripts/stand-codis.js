@@ -163,12 +163,12 @@ function bindCodis(config, trustedPath) {
   }
 }
 
-function cli(adapter, args, flags = [], env = process.env) {
+function cli(adapter, args, flags = [], env = process.env, stdio = 'ignore') {
   const [node, script] = adapter.command;
   const clean = { ...dockerEnvironment(adapter, env), STAND_HOME: adapter.stateHome, STAND_DOCKER: adapter.docker };
   for (const variable of ['STAND_TASK', 'NODE_OPTIONS', 'NODE_PATH', 'CODIS_STAND_TASK_CONTEXT']) delete clean[variable];
   return spawnSync(node, [script, ...args, '--project', adapter.project, ...flags], {
-    cwd: adapter.cwd, env: clean, stdio: 'ignore',
+    cwd: adapter.cwd, env: clean, stdio,
   });
 }
 

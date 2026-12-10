@@ -109,18 +109,19 @@ _st_cmd() {
 }
 # Hold the operation lock through reset and the independent proof that its task sources can be retired.
 _st_reset() {
-  if [[ -z $ST_TASK_CONTEXT && $ST_ADAPTER != codis ]]; then
-    _st_cmd reset
+  if [[ -n $ST_TASK_CONTEXT ]]; then
+    node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&- || return $?
+    node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+    node "$H/stand-task.js" reset "$ST_TASK_CONTEXT" 3>&-
     return $?
   fi
-  local before
-  before=$(node "$H/stand-task.js" resetting "$ST_TASK_CONTEXT" 3>&-) || return $?
-  if [[ -z $ST_TASK_CONTEXT ]]; then
-    _st_cmd reset || return $?
+  if [[ $ST_ADAPTER != codis ]]; then
+    _st_cmd reset
+  elif [[ -n $ST_PID && $cmd == release ]]; then
+    node "$H/stand-task.js" ordinary-reset 3>&- >&2
   else
-    node "$H/stand-codis.js" "$ST_TASK_CONTEXT" 3>&- || return $?
+    node "$H/stand-task.js" ordinary-reset 3>&-
   fi
-  node "$H/stand-task.js" reset "$ST_TASK_CONTEXT" "$before" 3>&-
 }
 # Is the ticket free right now (a lock attempt in a subshell: its fd closes with it, the holder's lock is untouched).
 _st_lockfree() { ( zsystem flock -t 0 -f _f $LOCK ) 2>/dev/null }

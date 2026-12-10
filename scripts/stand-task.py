@@ -584,9 +584,7 @@ class Store:
                 had_permission = state["kind"] == "mounted" or state.get("directOverlay") == overlay
                 before[entry.name] = {
                     "origin": state["origin"],
-                    "mounted": state["kind"] == "mounted",
                     "reuse": overlay if had_permission else None,
-                    "bound": any(overlaps(str(entry), path) for path in proof["sources"]),
                 }
             # Retire the existing deploy permission before the project command can run.
             if state["kind"] == "mounted" or "directOverlay" in state:
@@ -608,11 +606,10 @@ class Store:
             if self.recoverable(state, origin):
                 previous = before.get(entry.name, {})
                 observed = previous.get("origin") == origin
-                # A successful arbitrary template cannot clear a prior failure just because
-                # the source was already detached. Require a pinned reset or observed removal.
-                recovered = pinned or (observed and (previous["mounted"] or previous["bound"]))
+                # Only a successful reset executed on this origin authorizes retirement.
+                # The inspection proves release of the source independently of that exit code.
                 bound = any(overlaps(str(entry), path) for path in proof["sources"])
-                if absent and recovered and not bound:
+                if absent and pinned and not bound:
                     publish(entry / "record", {**state, "kind": "released"})
                     continue
                 overlay = previous.get("reuse")

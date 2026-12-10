@@ -187,7 +187,7 @@ function freshnessText(r) {
   return `stand ${r.state}: ${r.project}${r.reason ? ': ' + r.reason : ''}${r.imageBase ? '; base ' + r.imageBase : ''}${target}${r.files.length ? '; files ' + r.files.map(f => JSON.stringify(f)).join(', ') : ''}`;
 }
 
-module.exports = { loadStand, fill, globRe, matches, CMDS, freshness, freshnessText, selectStand };
+module.exports = { loadStand, fill, q, globRe, matches, CMDS, freshness, freshnessText, selectStand };
 
 if (require.main === module) {
   const a = process.argv.slice(2);

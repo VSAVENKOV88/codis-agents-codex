@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { constants: { signals } } = require('node:os');
 const codisProject = require('./stand-codis');
+const { fill, loadStand, q } = require('./stand');
 
 const helper = path.join(__dirname, 'stand-task.py');
 const args = (operation, context) => ['-I', helper, operation, JSON.stringify(context)];
@@ -78,14 +79,72 @@ function existingStore(root) {
   }
 }
 
-function ordinaryAdapter() {
-  const { config, stand, error } = require('./stand').loadStand();
+function ordinaryAdapter({ config, stand, error } = loadStand()) {
   if (error) throw new Error(error);
   if (!stand.codis) return null;
   const root = codisProject.resourceRoot(stand);
   if (!existingStore(root)) return null;
   return { ...stand.codis, root, project: stand.project, cwd: stand.cwd || config.repoDir,
     python: findPython(process.env) };
+}
+
+function literalWords(word) {
+  const forms = [q(word)];
+  if (/^[A-Za-z0-9_./-]+$/.test(word)) forms.push(word);
+  if (!/["$\\`!\x00-\x1f]/.test(word)) forms.push('"' + word + '"');
+  return forms;
+}
+
+function isDirectReset(command, codis) {
+  const script = codis.script;
+  const relative = path.relative(codis.cwd, script);
+  const scripts = [script, relative, './' + relative].flatMap(literalWords);
+  const nodes = ['node', ...literalWords(process.execPath)];
+  const projects = literalWords(codis.project);
+  // Match a literal invocation before bypassing the shell. A compound template
+  // can change the target or mask the project's exit code.
+  return nodes.some(node => scripts.some(file => projects.some(project =>
+    command === `${node} ${file} reset --project ${project}`)));
+}
+
+function ordinaryReset() {
+  const loaded = loadStand();
+  const codis = ordinaryAdapter(loaded);
+  const { config, stand } = loaded;
+  const cwd = stand.cwd || config.repoDir;
+  const command = fill(stand.reset, config);
+  const shellReset = () => spawnSync('/bin/zsh', ['-c', command], { cwd, stdio: 'inherit' });
+  if (!codis) return exitStatus(shellReset());
+
+  const context = storeContext(codis);
+  const before = runTask('resetting', context, codisProject.releaseProof(codis));
+  if (before.reason) return 77;
+
+  let result;
+  if (isDirectReset(command.trim(), codis)) {
+    // The configuration is trusted by the ordinary CLI. The channel separately
+    // checks the adapter paths against the role's writable roots.
+    const adapter = codisProject.bindCodis(config, () => true);
+    if (!adapter) return 77;
+    const origin = codisProject.engineOrigin(adapter);
+    if (!origin) return 77;
+    result = codisProject.cli(adapter, ['reset'], [], process.env, 'inherit');
+    if (result.status === 0) context.origin = origin;
+  } else {
+    result = shellReset();
+  }
+  const rc = exitStatus(result);
+  if (rc) return rc;
+
+  const proof = codisProject.releaseProof(codis);
+  const reply = runTask('reset', context, proof && { ...proof, before: before.result ?? {} });
+  if (reply.result?.remaining)
+    console.error('stand: cleanup unconfirmed for ' + reply.result.remaining + ' retained task set(s)');
+  return reply.reason ? 77 : 0;
+}
+
+function exitStatus(result) {
+  return result.status ?? (result.signal ? 128 + signals[result.signal] : 78);
 }
 
 function checkPlainDeploy(codis, { direct = false } = {}) {
@@ -99,8 +158,7 @@ function ordinaryEffect(codis, command, argv) {
   } : process.env;
   const params = ['zsh', '-c', command, ...argv];
   if (typeof process.execve === 'function') process.execve('/bin/zsh', params, env);
-  const result = spawnSync('/bin/zsh', params.slice(1), { env, stdio: 'inherit' });
-  return result.status ?? (result.signal ? 128 + signals[result.signal] : 78);
+  return exitStatus(spawnSync('/bin/zsh', params.slice(1), { env, stdio: 'inherit' }));
 }
 
 if (require.main === module) {
@@ -115,6 +173,7 @@ if (require.main === module) {
     process.exitCode = result.status ?? 78;
   } else {
     try {
+      if (operation === 'ordinary-reset') process.exit(ordinaryReset());
       if (operation === 'ordinary-check' || operation === 'ordinary-effect') {
         const codis = ordinaryAdapter();
         if (codis) {
@@ -125,27 +184,23 @@ if (require.main === module) {
         process.exit(operation === 'ordinary-effect' ? ordinaryEffect(codis, input, process.argv.slice(4)) : 0);
       }
 
-      const { task, codis, admission } = input ? JSON.parse(fs.readFileSync(input, 'utf8')) : { codis: ordinaryAdapter() };
+      const { task, codis, admission } = JSON.parse(fs.readFileSync(input, 'utf8'));
       if (operation === 'issue') {
         if (!task) process.exit(0);
         if (require('./stand').selectStand(admission).decision !== 'shared-stand') process.exit(77);
       }
       if (!task && (!codis || !existingStore(codis.root))) process.exit(0);
       let proof;
-      if (operation === 'resetting' && !input) proof = codisProject.releaseProof(codis);
       if (operation === 'reset') {
         proof = codisProject.releaseProof(codis);
-        if (input && !codisProject.sameOrigin(codis.origin, proof?.origin)) proof = null;
-        if (!input && proof) proof.before = JSON.parse(process.argv[4] || '{}');
+        if (!codisProject.sameOrigin(codis.origin, proof?.origin)) proof = null;
       }
       const reply = runTask(operation, task || storeContext(codis), proof);
       if (reply.reason) process.exit(77);
-      if (operation === 'resetting' && !input) console.log(JSON.stringify(reply.result));
       if (operation === 'reset' && reply.result?.remaining) {
         console.error('stand: cleanup unconfirmed for ' + reply.result.remaining + ' retained task set(s)');
-        // The ordinary reset template keeps its own exit status. The channel must
-        // signal uncertainty for sources bound to the engine it is resetting.
-        if (input && reply.result.uncertain) process.exit(75);
+        // The channel reports uncertainty for sources on the engine it reset.
+        if (reply.result.uncertain) process.exit(75);
       }
     } catch { process.exitCode = 77; }
   }
