@@ -99,9 +99,13 @@ specify a discriminating test and a proposed correction, and record any uncertai
 identify the first failing step and carry out the permitted recovery. Do not stop at a status summary.
 
 When the owner sets a two-verdict limit, set ownerRefusalLimit to 2 on the first authorized launch.
-The enrolled Codex ledger counts new substantive tester, review and train refusals together across
-successors. At the second, route the diagnosis to the owner, show both findings, and await their
-decision. Infrastructure stops and host checks do not spend this allowance.
+The enrolled Codex ledger counts new substantive tester, review and train refusals together across successors.
+At the second, route the diagnosis to the owner, show both findings, and await their decision. The full Codex review
+loop has one exception. Two ordinary review rejections in the same run, confirmed by both post-checks, can trigger
+the task's first corrective analysis. Both events stay in the window. A ready analysis with empty questions and
+split allows one programmer, tester and review pass. A substantive analysis needing a decision uses the usual
+coordinator return. A missing result stops the task. Any successor still needs the applicable owner answer and
+checked admission. Infrastructure stops and host checks do not spend the allowance.
 
 For every stop, keep responsibility until the verified successor is running, the task is complete,
 a concrete owner decision is pending, or an external blocker prevents further action. When the current
@@ -181,7 +185,7 @@ Before a programmer handoff following any expansion of acceptance, apply the spl
    the full guard run. Each task already had its one full guard run, so after any other merge run a full guard run only at a seam - when the merged branch and another branch merged since the last full run touched the same files; otherwise the CI of the branch decides. A full run of a task's worktree that you start by hand (a seam, a check after a stop) pins the task's config, `CODIS_AGENTS_CONFIG=<the task's config> ${CLAUDE_PLUGIN_ROOT}/scripts/guards-all.sh <wt>`, in a heavy slot outside any sandbox: its log is then the one the workflow's full run step of that task reuses on the same HEAD ("reused"); a run with another config writes another log. Under the conductor no role runs the full suite (the workflow's step does), so a role of Codex never needs one by hand. Before removing a worktree or a data directory, show the owner the output of
    `node "${CLAUDE_PLUGIN_ROOT}/scripts/wt-remove-check.js" <path>` (ignored data with sizes, the path in code,
    symbolic links that lead into it) and remove only after a "yes" to that list. `stopped` -> read the reason: questions go to the owner (and their answers into the brief), a proposed
-   split becomes new briefs, a second rejection goes to the analyst.
+   split becomes new briefs, and review stops follow the Codex refusal rules above.
 7. **Questions.** Decide by three layers (rules, "Coordinator"): a question that follows from an accepted principle -
    decide it, write "decided by principle N" into the brief, tell the owner in one line; no principle, but the answer is
    reversible and local (one task; not a storage format, an address, sharing, data deletion or security; not a

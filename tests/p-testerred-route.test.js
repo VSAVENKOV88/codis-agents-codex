@@ -76,7 +76,7 @@ async function run(script, task = T, cfg = CFG, codexReview, controls = {}) {
   try {
     res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'checkpoint', 'codexReview',
       'codexProductRefusal', 'codexCoordinator', 'exec', SRC)(
-      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] }, undefined,
+      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] }, controls.checkpoint,
       codexReview, controls.productRefusal, controls.codex, controls.exec);
   } catch (e) { res = [{ status: 'crashed', why: e.message }]; }
   return { r: res[0] || {}, trace: trace.join('>'), full: full.join('>'), prompts, logs };
@@ -112,9 +112,11 @@ async function reviewRoutes(facts) {
       fs.mkdirSync(profile, { recursive: true });
       fs.mkdirSync(path.join(sharedDir, 'runs'), { recursive: true });
       const ledger = path.join(profile, digest + '.json');
-      const config = { ...CFG, configPath: path.join(base, 'config.json'), repoDir: repo, sharedDir, worktreeRoot: tmp,
-        guardCommand: 'true {wt}' };
-      fs.writeFileSync(config.configPath, JSON.stringify(config));
+      const { scriptsDir, ...settings } = CFG;
+      const configPath = path.join(base, 'config.json');
+      const rawConfig = { ...settings, repoDir: repo, sharedDir, worktreeRoot: tmp, guardCommand: 'true {wt}' };
+      fs.writeFileSync(configPath, JSON.stringify(rawConfig));
+      const config = { ...rawConfig, scriptsDir, configPath };
       fs.writeFileSync(ledger, JSON.stringify({ version: 1, repo, shared: sharedDir, tasks: [] }));
       const task = { ...facts, key: id, dir: path.join(sharedDir, id), wt: repo, branch,
         ...(options.noWindow ? {} : { ownerRefusalLimit: 2 }), ...options.task };
@@ -149,6 +151,7 @@ async function reviewRoutes(facts) {
       }
       gate.begin(task, ctx, head);
       const observations = [];
+      let checkpoint;
       const observeRejection = (...args) => {
         const verdict = gate.reject(...args);
         observations.push(row());
@@ -156,7 +159,7 @@ async function reviewRoutes(facts) {
       };
       const script = { ...standard(), ...patch };
       const result = await run(script, task, options.train ? { ...config, ...ONLY, sharedDir } : config, observeRejection, {
-        productRefusal: gate.productRefusal, codex: true,
+        productRefusal: gate.productRefusal, codex: true, checkpoint: (_key, get) => { checkpoint = get; },
         exec: options.full ? step => {
           if (step.kind === 'run') return ride(step.label.endsWith(':full-tester-A1') ? 1 : 0);
           if (['copy', 'diff', 'env'].includes(step.kind)) return { ok: true, offending: [], problems: [] };
@@ -181,7 +184,8 @@ async function reviewRoutes(facts) {
         const candidate = path.join(task.dir, 'analysis-current.md');
         fs.mkdirSync(path.join(runDir, 'tasks'), { recursive: true });
         fs.writeFileSync(path.join(task.dir, 'BRIEF.md'), brief);
-        fs.writeFileSync(candidate, `Codex-return: ${id} current ${head} ${sha(brief)}\nFixtures\n`);
+        const analysis = `Codex-return: ${id} current ${head} ${sha(brief)}\nFixtures\n`;
+        fs.writeFileSync(candidate, analysis);
         const stopped = { ...result.r, stopHead: head, decision: { key: id, runId: 'current', head } };
         const req = { runId: 'current', host: 'codex', profile, coordinatorVersion: 1, args: { config, tasks: [task] } };
         const doneState = { runId: 'current', state: 'finished', results: [stopped], exitCode: 3, admission: { version: 1, tasks: { [id]: 'held' } } };
@@ -195,20 +199,36 @@ async function reviewRoutes(facts) {
           execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'codex-review.js'), 'answer-owner',
             config.configPath, id, 'current', head, 'Fixture owner answer', action.token]);
         }
-        fs.mkdirSync(path.join(sharedDir, 'analysis-checks'));
+        const check = require('../scripts/analysis-check');
+        const args = ['--shared', sharedDir, '--analysis', candidate];
+        const prepared = check.main(['prepare', ...args, '--worktree', repo, '--task', id, '--model', 'test']);
+        if (prepared.code !== 0) throw new Error(prepared.message);
+        const step = path.join(prepared.out.dir, 'runs', '1.');
+        fs.writeFileSync(step + 'running', JSON.stringify({ pid: process.pid }));
+        fs.writeFileSync(step + 'exit', '0');
+        fs.writeFileSync(step + 'json', JSON.stringify({ analysisSha256: sha(analysis), tasks: [id], verdict: 'ready',
+          significantGaps: 0, report: `# Analysis check\nTasks: ${id}\nVerdict: ready\nSignificant gaps: 0\n\n## Closure\n` }));
+        const collected = check.main(['collect', ...args, '--run', '1', '--append']);
+        if (collected.code !== 0) throw new Error(collected.message);
         const successor = { ...task, noAnalysis: undefined, analysis: candidate, restartOf: 'current',
-          restartToken: 'c'.repeat(32), prior: stopped.counts, start: 'Check the analysis' };
+          restartToken: 'c'.repeat(32), prior: stopped.counts, start: 'Check the analysis', codexFacts: { ...task.codexFacts } };
+        const claim = { runId: 'current', task: id, effect: 'restart', token: 'e'.repeat(32) };
+        fs.writeFileSync(path.join(runDir, 'handoff.restart-' + id + '.json'), JSON.stringify(claim));
+        fs.writeFileSync(path.join(runDir, 'handoff.restart.confirmed-' + id + '.json'),
+          JSON.stringify({ ...claim, digest: sha(successor.restartToken) }));
         const authorized = policy.open(profile, config, 'next', { pid: process.pid });
-        try { authorized.begin(successor, ctx, head); } catch (e) {
-          checked = e.message === 'analysis evidence: missing check history' &&
+        try {
+          authorized.begin(successor, { ...ctx }, head);
+          checked = authorized.verify(id) && row().count === 2 && !row().analysisHandoff &&
             (options.noWindow || row().ownerAnswers?.[0]?.run === 'current');
-        }
+          authorized.finish(id, { status: 'done' }, head);
+        } catch (e) { checked = e.message; }
       }
-      return { ...result, row: finished, observations, restartWhy, checked };
+      return { ...result, row: finished, observations, restartWhy, checked, checkpoint: checkpoint?.() };
     }
     const events = x => x.row.refusalWindows?.at(-1)?.events.map(({ run, stage }) => `${run}:${stage}`).join(',');
     const two = 'current:review,current:review';
-    const report = x => J(x) + ' ' + JSON.stringify(x.row);
+    const report = x => JSON.stringify({ checked: x.checked, restartWhy: x.restartWhy }) + ' ' + J(x) + ' ' + JSON.stringify(x.row);
     let x = await scenario('b1', { train: [ride(0)] }, { train: true, task: { base: 'arc' } });
     ok('B1/C9 Codex pair with owner window corrects on the same run and rides', x.r.status === 'done' && x.trace === corrected &&
       x.full.includes(':train-') && x.row.state === 'done' && events(x) === two && x.row.count === 2 &&
@@ -226,7 +246,7 @@ async function reviewRoutes(facts) {
         ok(id + ' unfinished corrective analysis retains the coordinator handoff, window=' + !noWindow,
           x.r.status === 'stopped' && x.trace === pair + '>analyst' && x.r.analysisHandoff && x.r.decisionRequired &&
           x.r.analyst === response.summary && x.r.ready === response.ready && JSON.stringify(x.r.questions) === JSON.stringify(response.questions) &&
-          JSON.stringify(x.r.split) === JSON.stringify(response.split) && x.row.analysisHandoff && x.checked &&
+          JSON.stringify(x.r.split) === JSON.stringify(response.split) && x.row.analysisHandoff && x.checked === true &&
           x.restartWhy && !x.row.ownerAnswers, report(x));
       }
     }
@@ -248,8 +268,19 @@ async function reviewRoutes(facts) {
     x = await scenario('b9', { review: [docs, docs], prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
     ok('B9 docs-only pair stops after focused review', x.trace === 'pre>prog>test>review>prog>review' && x.r.ownerRefusalLimit &&
       pOf(x, 'review', 1).includes('only the diff'), report(x));
+    for (const [id, reviews] of [['b9-first-docs', [docs, REJ]], ['b9-second-docs', [REJ, docs]]]) {
+      x = await scenario(id, { review: reviews, prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
+      ok(id + ' a single docs-only finding excludes corrective analysis', !x.trace.includes('analyst') &&
+        x.r.ownerRefusalLimit && events(x) === two, report(x));
+    }
     x = await scenario('b10', {}, { task: { mode: 'light' } });
     ok('B10 light review pair stops', x.trace === 'pre>prog>review>prog>review' && x.r.ownerRefusalLimit, report(x));
+    x = await scenario('a3', { review: [docs, D], prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
+    ok('A3 confirmed docs-only fix keeps the focused review', x.r.status === 'done' &&
+      x.trace === 'pre>prog>test>review>prog>review' && pOf(x, 'review', 1).includes('only the diff'), report(x));
+    x = await scenario('a4', { review: [{ ...REJ, testsOnly: true }, D], sec: [D, D] }, { task: { security: true } });
+    ok('A4 both reviewers participate after a test-only finding on security work',
+      x.r.status === 'done' && x.trace === pair.replaceAll('>review', '>review>sec'), report(x));
     for (const securityFirst of [false, true]) {
       const delayed = value => () => new Promise(resolve => setImmediate(() => resolve(value)));
       const responses = (regular, security) => securityFirst
@@ -269,7 +300,9 @@ async function reviewRoutes(facts) {
         }
       }
     }
-    x = await scenario('c1', { test: [GREEN, RED()] });
+    x = await scenario('c1', { test: [RED(), GREEN] });
+    ok('C1 tester then review refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:tester,current:review', report(x));
+    x = await scenario('c1-reverse', { test: [GREEN, RED()] });
     ok('C1 review then tester refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:review,current:tester', report(x));
     x = await scenario('c2', { review: [REJ, D], train: [ride(11)] }, { train: true, task: { base: 'arc' } });
     ok('C2 review then train refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:review,current:train', report(x));
@@ -288,12 +321,17 @@ async function reviewRoutes(facts) {
     x = await scenario('c5-restart', { review: [REJ] }, { setup: 'restart' });
     ok('C5 cross-run review pair retains history and cannot trigger the exception', x.r.ownerRefusalLimit &&
       x.trace === 'pre>prog>test>review' && events(x) === 'earlier:review,current:review', report(x));
+    const interrupted = () => new Promise((_resolve, reject) => setImmediate(() => reject(new Error('interrupted security review'))));
+    x = await scenario('c5-joint-interrupt', { sec: [interrupted] }, { task: { security: true } });
+    ok('C5 first joint verdict survives a second role interruption in both counters',
+      x.r.why === 'interrupted security review' && x.row.count === 1 && x.checkpoint?.counts.rejections === 1 &&
+      events(x) === 'current:review' && !x.trace.includes('analyst'), report(x));
     x = await scenario('c7', { test: [GREEN, RED(), RED()] }, { noWindow: true, task: { prior: { testerReds: 1 } } });
     ok('C7 other corrective analyses still return to the coordinator', x.r.analysisHandoff && x.r.counts.analyst === 'tester-red' &&
       x.trace.endsWith('>test>analyst'), report(x));
     x = await scenario('c8', { diff: [{ ok: true }, { ok: false, offending: ['changed'] }, { ok: false, offending: ['changed'] }] });
     ok('C8 failed second post-check preserves verdicts without granting analysis', x.trace === pair && x.r.ownerRefusalLimit &&
-      events(x) === two, report(x));
+      events(x) === two && x.r.review.includes('changed'), report(x));
     x = await scenario('c8-missing-security', { sec: [D, null] }, { task: { security: true } });
     ok('C8 missing joint reply preserves the recorded ordinary rejection without granting analysis',
       !x.trace.includes('analyst') && x.r.ownerRefusalLimit && events(x) === two, report(x));
@@ -329,7 +367,6 @@ async function reviewRoutes(facts) {
     ['approved restart', { ...matrixTask, prior: { rejections: 3, mechanism: true } }, {}, CFG],
     ['mechanism', facts, { prog: [MECH, PROG] }, CFG],
     ['tester', withP({ testerReds: 1 }, facts), { prog: [PROG, P2], test: [RED(), GREEN] }, CFG],
-    ['review', facts, { prog: [PROG, P2, P3], test: [GREEN, GREEN, GREEN], review: [REJ, REJ, D] }, CFG],
     ['train', withP({ trainReds: 1 }, { ...facts, base: 'arc' }), { prog: [PROG, P2], test: [GREEN, GREEN], review: [D, D], train: [ride(11), ride(0)] }, ONE]
   ]) {
     x = await run({ pre: [PRE], analyst: [AN], prog: [PROG], test: [GREEN], review: [D], ...script }, task, cfg);

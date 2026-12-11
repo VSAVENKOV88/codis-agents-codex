@@ -280,6 +280,10 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   owner; write the owner's answers into the brief yourself (verbatim, dated) before the next run.
 - A light task (`mode: "light"`) stopped after a second rejection goes to the coordinator with the proposal of the
   full mode: relaunch it without `mode` (tester, analyst after a second rejection), `start` pointing to its reports.
+- In full Codex review, send `testsOnly` findings to the programmer before the tester verifies the fix. Two checked
+  ordinary rejections in the same full review loop can trigger one corrective analysis. An active two-refusal window
+  must contain exactly those two review events. A ready result with empty questions and split allows one programmer,
+  tester and review pass. A substantive result requiring a decision returns through the coordinator handoff.
 - With `guardSubsetCommand` in the config there is no full guard run in the task: after every programmer round with a
   new HEAD the workflow runs the selection of its guards, `guards-all.sh --select <base>` (phase "Selection"); every
   task then needs `base`, the branch of the arc (not a protected branch). Its waiter keeps waiting while the run is
