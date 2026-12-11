@@ -134,7 +134,7 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
       const writableRole = ['prog', 'test', 'shared'].includes(kind);
       const eventCwd = writableRole || kind === 'review' ? worktree : taskDir;
       const record = await role(kind, kind === 'shared' ? 'test' : kind, {
-        shared: kind === 'shared', fields: { cwd: eventCwd },
+        shared: kind === 'shared', fields: { cwd: eventCwd, runStub: true },
         agentType: kind === 'usecases' ? 'codis-agents:analyst' : undefined,
       });
       assert.equal(record.cwdMatches, kind !== 'review');
@@ -144,6 +144,12 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
         heavy: writableRole ? heavyKeys : [],
         network: writableRole ? [kind !== 'prog'] : [],
       });
+      assert.deepEqual(record.decision, {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'codis-agents: Direct stand commands are blocked for Codex roles. Use stand-channel-req.js instead.',
+      });
+      assert.equal(stubCount(), 0, 'a direct command reached the stand stub');
     });
   }
 
