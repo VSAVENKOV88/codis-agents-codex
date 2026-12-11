@@ -127,7 +127,8 @@ async function standFixture(t, { regression = false } = {}) {
       const cwd = path.join(worktree, id);
       fs.mkdirSync(path.join(cwd, 'path with spaces'), { recursive: true });
       for (const dir of [cwd, path.join(cwd, 'path with spaces')]) {
-        fs.writeFileSync(path.join(dir, 'stand.sh'), stub, { mode: 0o700 });
+        // The script path is local to the fixture's command directory.
+        fs.writeFileSync(path.join(dir, './stand.sh'), stub, { mode: 0o700 });
       }
       fs.symlinkSync(path.join(root, 'scripts', 'stand-channel-req.js'), path.join(cwd, 'stand-channel-req.js'));
       const stubLog = path.join(cwd, 'stub-log');
