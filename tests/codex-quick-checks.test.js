@@ -72,7 +72,7 @@ ok('external project config accepts the quick checks profile', !loaded.error, lo
 if (loaded.error) done();
 
 let serial = 0;
-function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true, transport, changed, repeat, same, foreign, dirty, alwaysRed, train, reject, link, manifestLink, light, internal, prepare, afterQuick } = {}) {
+function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true, transport, changed, repeat, same, foreign, dirty, alwaysRed, train, reject, link, manifestLink, light, internal, prepare, afterQuick, analysisQuestions = [] } = {}) {
   const branch = `task-${++serial}`;
   const wt = path.join(temp, branch);
   git(repo, 'worktree', 'add', '-qb', branch, wt, base);
@@ -176,7 +176,8 @@ function fixture({ hostCase, defect, host = 'codex', resume, fix, enabled = true
       reviews++;
       return { verdict: reviews <= (reject === 'twice' ? 2 : Number(!!reject)) ? 'rejected' : 'done', docsOnly: false, summary: '' };
     }
-    if (role === 'analyst') return { ready: true, cells: 1, subsystems: 1, split: [], questions: [], mechanismOrCells: 'cells', summary: '' };
+    if (role === 'analyst') return { ready: analysisQuestions.length === 0, cells: 1, subsystems: 1, split: [],
+      questions: analysisQuestions, mechanismOrCells: 'cells', summary: '' };
     return null;
   }
   return {
@@ -402,13 +403,22 @@ const diagnostic = ({ trace, checks, first, head, result }) => JSON.stringify({ 
     const x = await scenario({ ...opts, defect: 'hygiene' });
     ok(`unchanged route on ${JSON.stringify(opts)}`, x.trace.includes('test') && !x.trace.includes('quick'), diagnostic(x));
   });
-  cases.push(async () => {
-    const x = await scenario({ reject: 'twice' });
-    ok('each revision gets its own quick checks before analysis returns to the coordinator',
-      x.trace.join(' ') === 'pre prog quick test review prog quick test review analyst'
-      && x.result.analysisHandoff && x.result.decisionRequired && x.result.status === 'stopped'
-      && x.checks.length === 2 && x.checks[0].head !== x.head && x.checks[1].head === x.head
-      && x.checks.every((check, i) => check.head === x.testerHeads[i]), diagnostic(x));
+  for (const analysisQuestions of [[], ['Which acceptance case should the fix cover?']]) cases.push(async () => {
+    const x = await scenario({ reject: 'twice', analysisQuestions });
+    const needsDecision = analysisQuestions.length > 0;
+    const beforeAnalysis = 'pre prog quick test review prog quick test review analyst';
+    const order = needsDecision ? beforeAnalysis : beforeAnalysis + ' prog quick test review train';
+    const expectedChecks = needsDecision ? 2 : 3;
+    const heads = x.checks.map((check) => check.head);
+    const resultMatches = needsDecision
+      ? x.result.status === 'stopped' && x.result.analysisHandoff && x.result.decisionRequired
+        && x.result.ready === false && x.result.questions?.length === 1 && x.result.questions[0] === analysisQuestions[0]
+      : x.result.status === 'done' && x.result.train?.verdict === 'green';
+    ok(`each revision gets its own quick checks when corrective analysis ${needsDecision ? 'needs a decision' : 'is ready'}`,
+      x.trace.join(' ') === order && resultMatches && x.result.counts?.analyst === 'rejection'
+      && heads.length === expectedChecks && new Set(heads).size === expectedChecks
+      && heads[0] === x.first && heads.at(-1) === x.head
+      && heads.every((head, i) => head === x.testerHeads[i]), diagnostic(x));
   });
   for (const internal of ['select', 'full']) cases.push(async () => {
     const x = await scenario({ internal });
