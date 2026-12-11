@@ -91,10 +91,11 @@ const KINDS = {
 // The kinds of label that get the commit channel (cfg.commit): the roles that commit code or guards.
 const COMMIT_KINDS = new Set(['prog', 'test']);
 const STAND_CLIENT = path.join(__dirname, 'stand-channel-req.js');
-// The installed adapter is the sole source of per-call addresses.
+const CODEX_ROLE_MARKER = 'CODIS_CODEX_ROLE';
+// The adapter supplies the role marker and stand addresses for each launch.
 const roleEnv = base => {
   const env = { ...base };
-  for (const key of ['CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK']) delete env[key];
+  for (const key of [CODEX_ROLE_MARKER, 'CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK']) delete env[key];
   return env;
 };
 const COMMIT_CLIENT = path.join(__dirname, 'commit-req.js');
@@ -648,10 +649,12 @@ function createAgent(cfg) {
       if (cx.auth === 'apiKeyFile') { const k = readKey(cx.keyFile); if (k.error) return refuse(k.error); key = k.key; }
       let body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
       if (plan.sharedStand && body) body = body.replace(/<!-- legacy-stand -->[\s\S]*?<!-- \/legacy-stand -->\n/, '');
+      const env = codexEnv(c.env || process.env, cx.home, cx.auth, key);
+      env[CODEX_ROLE_MARKER] = '1';
       return Object.assign(plan, {
         model: slug, effort, bin: cx.bin, strictSchema: strict(o.schema), home: cx.home, auth: cx.auth, keyFile: cx.keyFile,
         stdin: (body === null ? prompt : body.trim() + '\n\n' + prompt) + '\n\n' + hostSection(lb.kind, t, { heavy: !!hv && channel, fullByWorkflow: !!hv && hv.fullByWorkflow === true }),
-        env: codexEnv(c.env || process.env, cx.home, cx.auth, key),
+        env,
         ...(plan.sharedStand ? { standInstructions: `
 
 Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [requestId] [generation]. Start with status, then take and wait for an issued generation. Use that generation for deploy, reset and release. A pending reply keeps its request ID for retry. Record operation outcomes and verified SHA. Never bring the stand up or down. Keep channel addresses and private replies out of evidence.` } : {}),

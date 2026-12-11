@@ -149,6 +149,12 @@ async function call(f, ag, label, schema, sc) {
 }
 const after = (argv, flag) => { const i = argv.indexOf(flag); return i < 0 ? undefined : argv[i + 1]; };
 const cOf = (argv) => argv.filter((a, i) => argv[i - 1] === '-c');
+function checkCommitOnlyEnvironment(cell, env) {
+  ok(cell + ' receiver: both commit keys are set and heavy keys are absent',
+    Boolean(env.CODIS_COMMIT_BOX && env.CODIS_COMMIT_ANSWERS)
+    && !('CODIS_HEAVY_BOX' in env) && !('CODIS_HEAVY_ANSWERS' in env));
+  ok(cell + ' receiver: role marker is 1 with commit and without heavy', env.CODIS_CODEX_ROLE === '1');
+}
 const PROG_OK = (head, commits) => ({ status: 'ready', changedFiles: ['a.txt'], commits, head, mutations: 'm', fullRun: 'f', acceptance: null, questions: [], summary: 's' });
 const TEST_OK = (head) => ({ verdict: 'green', environment: null, head, summary: 's' });
 const REVIEW_OK = { verdict: 'done', docsOnly: false, fixBehaviourUnchanged: null, summary: 's' };
@@ -173,6 +179,7 @@ const REVIEW_OK = { verdict: 'done', docsOnly: false, fixBehaviourUnchanged: nul
     ok('S1 argv: --skip-git-repo-check and stdin last; no --disable unified_exec, no --add-dir', d.argv.slice(-2).join(' ') === '--skip-git-repo-check -'
       && !d.argv.includes('--disable') && !d.argv.includes('unified_exec') && !d.argv.includes('--add-dir'), J(d.argv));
     ok('S1 cwd of the process = the real path of the worktree', d.cwd && rp(d.cwd) === rp(f.wt), d.cwd);
+    checkCommitOnlyEnvironment('S1 prog', d.env);
     ok('S8 the launch hook sees cwd = the worktree for prog', ag.seen.plans[0] && ag.seen.plans[0].cwd === rp(f.wt), J(ag.seen.plans[0]));
     const cache = x.rec && x.rec.callDir ? path.join(x.rec.callDir, 'npm-cache') : 'none';
     const npmKeys = Object.keys(d.env).filter((k) => k.toLowerCase() === 'npm_config_cache');
@@ -235,6 +242,7 @@ const REVIEW_OK = { verdict: 'done', docsOnly: false, fixBehaviourUnchanged: nul
     const d = x.dump || { argv: [], stdin: '', cwd: '/', env: {} };
     ok('S2 test: the same argv with network_access=true, -C the worktree', cOf(d.argv).includes('sandbox_workspace_write.network_access=true')
       && cOf(d.argv).includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([rp(f.tdir)])}`) && after(d.argv, '-C') === rp(f.wt) && rp(d.cwd) === rp(f.wt), J(d.argv));
+    checkCommitOnlyEnvironment('S2 test', d.env);
     ok('R4 test with the adapter\'s last commit as head: ok', x.rec && x.rec.outcome === 'ok' && x.v && x.v.head === f.tip(), J(x.rec));
     const sect = d.stdin.slice(d.stdin.indexOf('## On this host (codex)'));
     ok('T1 the tester\'s section names the commit client too', sect.includes(`node ${CLIENT}`), sect.slice(0, 300));
