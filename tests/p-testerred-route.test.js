@@ -395,6 +395,13 @@ async function reviewRoutes(facts) {
   // The coordinator supplies the gate. Role host, task JSON and project config cannot select it.
   const cycle = { pre: [PRE], prog: [PROG, P2, P3, P4], test: [GREEN, GREEN, GREEN, GREEN],
     review: [REJ, REJ, REJ, D], analyst: [AN] };
+  x = await run(cycle, facts);
+  ok('Codex-like task fields alone cannot grant an in-place corrective pass',
+    x.r.analysisHandoff && x.trace === 'pre>prog>test>review>prog>test>review>analyst', J(x));
+  x = await run(cycle, facts, CFG, undefined, { codex: true });
+  ok('Codex conductor without a ledger still bounds the corrective pass',
+    x.r.decisionRequired && x.r.counts.rejections === 1 &&
+    x.trace === 'pre>prog>test>review>prog>test>review>analyst>prog>test>review', J(x));
   const decisions = [];
   x = await run(cycle, T, CFG, (key) => decisions.push(key) >= 3);
   ok('Codex: the third rejection ends the task without a fourth programmer',
