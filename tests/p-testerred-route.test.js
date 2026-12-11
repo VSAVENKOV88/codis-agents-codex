@@ -175,7 +175,7 @@ async function reviewRoutes(facts) {
           if (step.kind === 'run') {
             const name = step.label.split(':').at(-1);
             const log = step.wait.id + '.log';
-            checks.push({ name, log, guards: step.wait.id + '.guards.txt' });
+            checks.push({ name, head: checkpoint?.().head, log, guards: step.wait.id + '.guards.txt' });
             return { ...ride(name === (options.redStep || 'full-tester-A1') ? stepResult : 0), log };
           }
           if (step.kind === 'quick') {
@@ -498,6 +498,22 @@ async function reviewRoutes(facts) {
           ok('G2 saved ' + mode + ' ' + variant + ', window=' + !noWindow,
             common && outcome && counts.analyst === (ordinary ? undefined : 'rejection'), report(x));
         }
+
+        const id = 'g2-saved-' + mode + '-green-to-red' + (noWindow ? '-open' : '');
+        x = await scenario(id, { prog: [sameProg, sameProg, nextProg], test: [sameTest, sameTest] },
+          { [mode]: true, noWindow, redStep: step + '-A1', task: { base: 'arc' } });
+        const [original, fresh] = x.checks;
+        ok('G2 saved green ' + mode + ' gives way to a fresh red on the new HEAD, window=' + !noWindow,
+          x.checks.length === 2 && original.name === step + '-1' && original.head === head &&
+          fresh.name === step + '-A1' && fresh.head === nextHead &&
+          x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' &&
+          x.r.why === 'after the analyst: the ' + cause + ' after programmer A1 is red' &&
+          x.r.full?.includes('exit 1') && x.r.full.includes(fresh.log) && x.r.full.includes(fresh.guards) &&
+          !x.r.full.includes(original.guards) && !x.r.environment &&
+          x.r.counts.testerReds === 0 && x.r.counts.trainReds === 0 &&
+          x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+          x.row.count === 2 && (noWindow ? !x.row.refusalWindows : events(x) === two && x.r.decisionRequired),
+          report(x));
       }
     }
 
