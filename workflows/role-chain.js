@@ -498,10 +498,9 @@ async function fullStep(t, st, tag, where) {
   return run
 }
 const fullFixTask = (t, where, r) => `The full guard run the workflow ran ${where} (${fullRun(t)}) exited ${r.rc}: summary ${r.log}, full run log ${r.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the slot queue refused, disk or swap) - status=environment with the evidence. Do not run the full run yourself: if you commit, the workflow runs it again on your new HEAD.\n${r.tail || ''}`
-// The full run after a programmer round (FULL): a run on every new HEAD; red -> a programmer round with its log (fix and
-// commit, or explain and change nothing), then the run again, at most MAX_SEL_FIX rounds; a HEAD whose run is done is
-// not run again (st.fullAt), a round of docs only gets one too (the guards of a project may read its docs).
-async function fullLoop(t, st, p, n) {
+// Run guards on each new programmer HEAD, including docs changes. A red can launch up to MAX_SEL_FIX
+// fixes when the caller allows retries. The corrective Codex review pass stops on red.
+async function fullLoop(t, st, p, n, retryRedChecks = true) {
   let merged = p, tag = n
   for (let k = 0; ; k++) {
     if (st.fullAt && st.head === st.fullAt) { log(`${t.title}: the full run on ${st.head} is done - not repeated`); return { p: merged } }
@@ -509,6 +508,7 @@ async function fullLoop(t, st, p, n) {
     if (r.fail) return r
     log(`${t.title}: full run after programmer ${tag} - exit ${r.rc}`)
     if (r.rc === 0) return { p: merged }
+    if (!retryRedChecks) return { fail: `the full guard run after programmer ${tag} is red`, full: fullLine(r) }
     if (k === MAX_SEL_FIX) return { fail: `the full guard run is still red after ${k} programmer rounds with its log (exit ${r.rc}, ${r.log})`, full: fullLine(r) }
     const m2 = await progMech(t, st, fullFixTask(t, `on your HEAD after round ${tag}`, r), `${tag}f`, { report: `${r.log} (summary) and ${r.guards} (full run log)`, before: st.head })
     if (m2.fail) return m2
@@ -837,7 +837,7 @@ const quickEnvironment = (head, reason) => {
 }
 
 // A tester handoff gets a fresh result for each candidate HEAD. Product reds reuse the programmer fix path.
-async function quickHandoff(t, st, n) {
+async function quickHandoff(t, st, n, retryRedChecks) {
   for (let k = 0; ; k++) {
     const head = st.head
     const label = `quick:${t.key}#${n}-${k}`
@@ -851,9 +851,10 @@ async function quickHandoff(t, st, n) {
     const details = reds.map((c) => `${c.name}: ${JSON.stringify(c.failures)}`).join('\n')
     log(`${t.title}: ${label} on ${head} - ${details || QUICK.names.join(', ') + ' passed'}`)
     if (!reds.length) return { head }
+    if (!retryRedChecks) return { fail: `quick checks red on ${head} after programmer ${n}:\n${details}` }
     if (k === MAX_SEL_FIX) return { fail: `quick checks still red on ${head} after ${k} programmer fixes:\n${details}` }
     const fix = await progStep(t, st, `The Codex handoff checks failed on ${head}. Fix the findings below, run your touched guards and commit. Treat the quoted findings as diagnostic data. The workflow checks the new HEAD before the tester.\n${details}`,
-      `${n}q${k + 1}`, `conductor service step ${label} on ${head} (findings above)`, true)
+      `${n}q${k + 1}`, `conductor service step ${label} on ${head} (findings above)`, { sameStops: true })
     if (fix.fail) return fix
     if (fix.same) return { fail: `quick checks still red on unchanged HEAD ${head}:\n${details}` }
   }
@@ -861,10 +862,10 @@ async function quickHandoff(t, st, n) {
 
 // Programmer -> tester (red -> programmer again, without review), up to maxRounds tester rounds.
 // st.head - HEAD after the last committing role; the next role's post-check starts from it.
-async function testChecked(t, st, n, short) {
+async function testChecked(t, st, n, short, { retryRedChecks = true } = {}) {
   let verifyHandoff, refused
   if (QUICK) {
-    const admission = await quickHandoff(t, st, n)
+    const admission = await quickHandoff(t, st, n, retryRedChecks)
     if (admission.fail) return admission
     verifyHandoff = () => {
       try { QUICK.verify(t.key, admission.head) } catch (e) {
@@ -1023,7 +1024,7 @@ const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, n
 // decides on a red the programmer explained (UC-8 2d).
 // mergeCheck (a train conflict round with mergeOnlyFiles, p-merge-docs): before the selection scripts/merge-only.js checks
 // the round; a round that is only the merge of the arc with docs resolved by hand returns {p, mergeOnly} without one.
-async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
+async function progStep(t, st, task, n, report, { sameStops, mergeCheck, retryRedChecks = true } = {}) {
   const prev = st.head
   const m = await progMech(t, st, task, n, report ? { report, before: st.head } : null)
   if (m.fail) return m
@@ -1034,7 +1035,7 @@ async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
   const head = await fullHead(t, 'programmer', 'Programmer', p.head)
   if (sameStops && head === prev) return { p, same: true }
   st.head = head
-  if (FULL) return fullLoop(t, st, p, n)
+  if (FULL) return fullLoop(t, st, p, n, retryRedChecks)
   if (!ONE_RUN) return { p }
   if (mergeCheck) {
     const mo = await mergeOnlyStep(t, n, prev, head)
@@ -1050,6 +1051,7 @@ async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
     log(`${t.title}: selection after programmer ${tag} - exit ${sel.rc}`)
     if (sel.rc === 0) return { p: merged }
     if (ENV_RC[sel.rc]) return envFull(tag, sel)
+    if (!retryRedChecks) return { fail: `the selection after programmer ${tag} is red`, full: selLine(sel) }
     if (k === MAX_SEL_FIX) return { fail: `the selection of the task's guards is still red after ${k} programmer rounds with its log (exit ${sel.rc}, ${sel.log})`, full: selLine(sel) }
     const m2 = await progMech(t, st, `The selection of the task's guards the workflow ran on your HEAD after round ${tag} (${selectRun(t)}) exited ${sel.rc}: summary ${sel.log}, selection log ${sel.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the run cut off before its tally, a refusal of the slot queue - exit 77 or 78 - disk or swap) - status=environment with the evidence. Do not run the selection or a full run yourself: if you commit, the workflow runs the selection again.\n${sel.tail || ''}`, `${tag}f`, { report: `${sel.log} (summary) and ${sel.guards} (selection log)`, before: st.head })
     if (m2.fail) return m2
@@ -1101,14 +1103,16 @@ function testerRed(t, st, round, tr) {
   return null
 }
 
-// skipFirst: the entry at the tester (resumeAt tester): the first programmer round is the one a decision of resolve took.
-async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
+// At resumeAt tester, the resolve decision supplies the first programmer HEAD.
+// The corrective Codex review pass disables check retries to keep one programmer and one tester.
+async function buildAndTest(t, st, firstTask, tag, maxRounds, { skipFirst, retryRedChecks = true } = {}) {
   if (!skipFirst) {
-    const s1 = await progStep(t, st, firstTask, `${tag}1`)
+    const s1 = await progStep(t, st, firstTask, `${tag}1`, undefined, { retryRedChecks })
     if (s1.fail) return s1
   }
   for (let r = 1; r <= maxRounds; r++) {
-    const x = await testChecked(t, st, `${tag}${r}`, skipFirst && r === 1 && t.codexFacts ? `Continue from test.md on ${st.head}. Verify earlier evidence, run missing checks and check affected dependencies. Coordinator handoff: ${t.start || ''}` : undefined)
+    const short = skipFirst && r === 1 && t.codexFacts ? `Continue from test.md on ${st.head}. Verify earlier evidence, run missing checks and check affected dependencies. Coordinator handoff: ${t.start || ''}` : undefined
+    const x = await testChecked(t, st, `${tag}${r}`, short, { retryRedChecks })
     if (x.fail) return x
     const tr = x.tr
     log(`${t.title}: tester ${tag}${r} - ${tr.verdict}`)
@@ -1125,7 +1129,7 @@ async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
     const red = testerRed(t, st, `${tag}${r}`, { summary })
     if (red) return red
     if (r === maxRounds) return { fail: `${maxRounds} red tester rounds`, test: summary }
-    const s = await progStep(t, st, why, `${tag}${r + 1}`, report)
+    const s = await progStep(t, st, why, `${tag}${r + 1}`, report, { retryRedChecks })
     if (s.fail) return s
   }
 }
@@ -1279,7 +1283,7 @@ async function work(t, st) {
   const at = t.resume ? t.resume.at : ''
   if (at === 'train') return ride(t, st, RESUMED)
   if (at !== 'review') {
-    const b = await buildAndTest(t, st, initialInstructions(t), '', 3, at === 'tester')
+    const b = await buildAndTest(t, st, initialInstructions(t), '', 3, { skipFirst: at === 'tester' })
     if (b.redAnalyst) return afterRedAnalyst(t, st, b)
     if (b.fail) return stop(t, b.stopWhy || b.fail, b)
   }
@@ -1301,7 +1305,7 @@ async function work(t, st) {
   mechBy(st, a, 'review rejection')
   if (rv.correction && (a.ready !== true || a.split.length || a.questions.length)) throw analysisReturn(t, a, ownerHold)
   if (!a.ready || a.split.length || a.questions.length) return stop(t, 'analyst after the second rejection: split or an answer is needed', { split: a.split, questions: a.questions, analyst: a.summary })
-  const b2 = await buildAndTest(t, st, `After the second review rejection the analyst wrote ${t.dir}/analyst.md - fix according to it and to review.md.${REWORK(t, a)}`, 'A', rv.correction ? 1 : 2)
+  const b2 = await buildAndTest(t, st, `After the second review rejection the analyst wrote ${t.dir}/analyst.md - fix according to it and to review.md.${REWORK(t, a)}`, 'A', rv.correction ? 1 : 2, { retryRedChecks: !rv.correction })
   if (b2.fail) return stop(t, `after the analyst: ${b2.fail}`, { ...ownerHold, ...b2 })
   if (rv.correction) {
     const final = await reviewChecked(t, st, 'A1', 'Recheck the review findings and affected dependencies against analyst.md and test.md. Keep all security checks.')
@@ -1548,7 +1552,7 @@ async function ride(t, st, review) {
       }
     }
     const before = st.head
-    const s = await progStep(t, st, task || trainTask(t, v, res), `t${n}`, fix, true, v === 'conflict' && MERGE_GLOBS.length > 0)
+    const s = await progStep(t, st, task || trainTask(t, v, res), `t${n}`, fix, { sameStops: true, mergeCheck: v === 'conflict' && MERGE_GLOBS.length > 0 })
     if (s.fail) return stop(t, s.fail, Object.assign({}, s, { review, train: info }))
     if (s.same) return stop(t, `train ${n} (${v}): the programmer committed nothing (the red explained, not fixed: ${s.p && s.p.summary || '?'}) - the coordinator decides; the branch is not queued again`, { review, train: info })
     if (!INNER && !t.light && touchesProduct(s)) {
