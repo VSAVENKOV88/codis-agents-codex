@@ -21,8 +21,12 @@ const deny = reason => ({
     hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'codis-agents: ' + reason,
   },
 });
+const standWords = command => parseSeq(command, { stand: true }).map(entry => entry.words);
 
-test('Bash PreToolUse fixture for direct stand commands', async t => {
+test('Bash PreToolUse fixture for direct stand commands', t => standFixture(t));
+test('Stand command regressions', t => standFixture(t, { regression: true }));
+
+async function standFixture(t, { regression = false } = {}) {
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-stand-')));
   let service;
   t.after(async () => {
@@ -70,37 +74,55 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
   });
   assert.equal(service.rc, 0);
 
-  const cases = [
+  const acceptance = [
     { id: 'H2', command: 'docker compose', reason: standReason },
     { id: 'H3', command: 'docker-compose', reason: standReason },
     { id: 'H4', command: '"./path with spaces/stand.sh"', reason: standReason },
     { id: 'H5', command: 'bash ./stand.sh', reason: standReason },
-    { id: 'H5.end-options', command: 'bash -- ./stand.sh', reason: standReason },
-    { id: 'R3.script-argument', command: 'bash -- /dev/null docker' },
     ...['bash', 'sh', 'zsh'].map(shell => ({
       id: 'H5.c.' + shell, command: shell + ' -c "docker compose"', reason: standReason,
       inputOnly: !fs.existsSync(path.join(bin, shell)),
     })),
     { id: 'H6', command: 'time -p X=1 docker ; printf x >>marker', reason: standReason },
     { id: 'H7', command: 'node ./stand-channel-req.js status H7 && (env X=1 docker)', reason: standReason },
-    { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7-env-path && (/usr/bin/env X=1 docker)', reason: standReason },
-    { id: 'R2.env-argument', command: 'printf "%s " "/usr/bin/env" X=1 docker', stdout: '/usr/bin/env X=1 docker ' },
     { id: 'H8', command: 'node ./stand-channel-req.js status H8', client: true },
     { id: 'H9', command: 'printf x >>marker', marker: 'x' },
     { id: 'H10', command: 'printf "%s\\n" "docker ; stand.sh"', stdout: 'docker ; stand.sh\n' },
     { id: 'H10.comment', command: 'echo ok # hi ; docker', stdout: 'ok\n' },
     { id: 'H12.add', command: 'git add -A', reason: gitReason, configured: true, inputOnly: true },
-    { id: 'H12.add.env', command: 'env X=1 git add -A', reason: gitReason, configured: true, inputOnly: true },
-    { id: 'H12.add.env-path', command: '/usr/bin/env X=1 git add -A', configured: true, inputOnly: true },
     { id: 'P1', command: 'echo ok # hi\ndocker compose', reason: standReason },
     { id: 'P2', command: 'docker>out', reason: standReason },
     { id: 'P3', command: 'printf ok >./docker', inputOnly: true },
     { id: 'P4', command: '>out docker', reason: standReason },
-    { id: 'P4.continuation', command: '2\\\n>out docker', reason: standReason },
     { id: 'P5', command: 'node ./stand-channel-req.js status && git add -A', reason: gitReason, configured: true, inputOnly: true },
     { id: 'P6', command: "bash -c 'printf ok' docker", stdout: 'ok' },
   ];
-  for (const { id, command, reason, configured, inputOnly, marker = null, stdout = '', client } of cases) {
+  const continuation = '\\\n';
+  const continuedDescriptor = `2>${continuation}&1 docker`;
+  const r4 = [
+    { id: 'P4.R4.base', command: '2>&1 docker', reason: standReason, words: [['docker']] },
+    { id: 'P4.R4.fd', command: continuedDescriptor, reason: standReason, words: [['docker']] },
+    { id: 'P4.R4.force', command: `>${continuation}|out docker`, reason: standReason, words: [['docker']] },
+    { id: 'P4.R4.input', command: `0<${continuation}&0 docker`, reason: standReason, words: [['docker']] },
+    {
+      id: 'H5.c.bash.R4', command: `bash -c '${continuedDescriptor}'`, reason: standReason,
+      words: [['bash', '-c', continuedDescriptor]],
+    },
+    { id: 'P3.R4.argument', command: `printf ok &${continuation}>out docker`, words: [['printf', 'ok', 'docker']] },
+    { id: 'P3.R4.target', command: `>${continuation.repeat(2)}|./docker printf ok`, words: [['printf', 'ok']] },
+  ].map(entry => ({ ...entry, inputOnly: true }));
+  const regressions = [
+    { id: 'P4.continuation', command: `2${continuation}>out docker`, reason: standReason },
+    { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7-env-path && (/usr/bin/env X=1 docker)', reason: standReason },
+    { id: 'H5.end-options', command: 'bash -- ./stand.sh', reason: standReason },
+    { id: 'R2.env-argument', command: 'printf "%s " "/usr/bin/env" X=1 docker', stdout: '/usr/bin/env X=1 docker ' },
+    { id: 'R3.script-argument', command: 'bash -- /dev/null docker' },
+    { id: 'H12.add.env', command: 'env X=1 git add -A', reason: gitReason, configured: true, inputOnly: true },
+    { id: 'H12.add.env-path', command: '/usr/bin/env X=1 git add -A', configured: true, inputOnly: true },
+    ...r4,
+  ];
+  for (const { id, command, reason, configured, inputOnly, marker = null, stdout = '', client, words } of
+    regression ? regressions : acceptance) {
     await t.test(id, async t => {
       const cwd = path.join(worktree, id);
       fs.mkdirSync(path.join(cwd, 'path with spaces'), { recursive: true });
@@ -133,6 +155,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
         requests: requests.slice(count),
       };
       const request = { callId: 'call', requestId: id, operation: 'status' };
+      const parsed = words && standWords(command);
       t.diagnostic(JSON.stringify({
         event: { ...event, cwd: id },
         roleMarker: env.CODIS_CODEX_ROLE,
@@ -142,10 +165,12 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
         commandRc: result ? 0 : null,
         stdout: result?.stdout,
         deliveries,
+        words: parsed,
       }));
-      assert.deepEqual({ decision, effects }, {
+      assert.deepEqual({ decision, effects, words: parsed }, {
         decision: reason ? deny(reason) : null,
         effects: { stubCalls: 0, marker, out: false, dockerFile: false, requests: client ? [request] : [] },
+        words,
       });
       if (client) {
         assert.equal(deliveries.length, 1);
@@ -163,6 +188,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     });
   }
 
+  if (!regression) return;
   await t.test('UC3 marker boundary', async t => {
     const cwd = path.join(worktree, 'non-role');
     fs.mkdirSync(cwd);
@@ -183,11 +209,10 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
       t.diagnostic(JSON.stringify({ roleMarker: roleMarker ?? null, hookRc: hook.status, stubCalls: 1 }));
     }
   });
-});
 
-test('Stand parsing preserves quoting and Bash escapes around redirections', () => {
-  const words = command => parseSeq(command, { stand: true }).map(entry => entry.words);
-  assert.deepEqual(words('"2"\\\n>out docker'), [['2', 'docker']]);
-  assert.deepEqual(words('\\2\\\n>out docker'), [['2', 'docker']]);
-  assert.deepEqual(words('printf "%s" "a\\qb\\\nc"'), [['printf', '%s', 'a\\qbc']]);
-});
+  await t.test('Stand parsing preserves quoting and Bash escapes around redirections', () => {
+    assert.deepEqual(standWords('"2"\\\n>out docker'), [['2', 'docker']]);
+    assert.deepEqual(standWords('\\2\\\n>out docker'), [['2', 'docker']]);
+    assert.deepEqual(standWords('printf "%s" "a\\qb\\\nc"'), [['printf', '%s', 'a\\qbc']]);
+  });
+}
