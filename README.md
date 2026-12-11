@@ -1821,10 +1821,11 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   `PATH`, its timeout of 10 s or an exception lets the command run. The git `pre-push` hook stays the second layer
   for pushes.
 - In Codex roles the Bash hook refuses direct `docker`, `docker-compose` and `stand.sh` calls, including a direct
-  script argument or a literal `-c` command in `bash`, `sh` or `zsh`. It checks the entire tool input before the
-  shell can run any part of it and directs the role to `stand-channel-req.js`. This check works without a project Git
-  config. It protects against accidental calls in simple shell commands. Known gaps include dynamically constructed
-  commands, shell here-documents, and deliberate bypasses.
+  script argument or a literal `-c` command in `bash`, `sh` or `zsh`. It recognizes a script path after `--`, `env`
+  prefixes such as `/usr/bin/env X=1`, and leading redirections with a continued file descriptor. It checks the
+  entire tool input before the shell can run any part of it and directs the role to `stand-channel-req.js`. This
+  check works without a project Git config and protects against accidental calls in simple shell commands. Known
+  gaps include dynamically constructed commands, shell here-documents, and deliberate bypasses.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the
   sandbox and the ten rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
   Codex"). The `git` rule lets every git command out of the sandbox, as on Claude Code, and a hint planted in a file the

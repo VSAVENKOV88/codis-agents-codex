@@ -104,8 +104,8 @@ function parseSeq(line, { stand = false } = {}) {
     if (stand && (ch === '<' || ch === '>' || (ch === '&' && line[i + 1] === '>'))) {
       STAND_REDIRECT.lastIndex = i;
       const [op] = STAND_REDIRECT.exec(line);
-      // Only a bare, adjacent number is a descriptor. A quoted or escaped number is a word.
-      if (!op.startsWith('&') && !redirectTarget && w !== null && /^\d+$/.test(line.slice(wordStart, i))) w = null;
+      // Bash removes continuations before testing adjacency. Quoted and escaped digits are still words.
+      if (!op.startsWith('&') && !redirectTarget && w !== null && /^\d+$/.test(line.slice(wordStart, i).replace(/\\\n/g, ''))) w = null;
       end();
       redirectTarget = true;
       i += op.length;
@@ -432,14 +432,17 @@ function judgeTrain(sub, args, dir, repoPaths, ctx) {
   return null;
 }
 
+const executableName = word => word?.split('/').at(-1);
+
 // Skip shell prefixes ({, time [-p], if/then, !, a loop: CD_PREFIX) and environment assignments.
-function commandIndex(words) {
+// Only the stand check recognizes env by its executable basename. The Git check uses bare env.
+function commandIndex(words, { stand = false } = {}) {
   let i = 0;
   while (i < words.length && (CD_PREFIX.has(words[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
     if (words[i] === 'time' && words[i + 1] === '-p') i++;
     i++;
   }
-  if (words[i] === 'env') {
+  if ((stand ? executableName(words[i]) : words[i]) === 'env') {
     i++;
     while (i < words.length && words[i].includes('=')) i++;
   }
@@ -661,11 +664,10 @@ function judgeDirs(seq, cwd, env) {
 
 const STAND_NAMES = new Set(['docker', 'docker-compose', 'stand.sh']);
 const SHELL_NAMES = new Set(['bash', 'sh', 'zsh']);
-const executableName = word => word?.split('/').at(-1);
 
 function callsStand(line) {
   return parseSeq(line, { stand: true }).some(({ words }) => {
-    const i = commandIndex(words);
+    const i = commandIndex(words, { stand: true });
     const name = executableName(words[i]);
     if (STAND_NAMES.has(name)) return true;
     if (!SHELL_NAMES.has(name)) return false;
