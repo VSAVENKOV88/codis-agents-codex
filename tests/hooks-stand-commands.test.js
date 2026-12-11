@@ -9,6 +9,7 @@ const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const { test } = require('node:test');
 const { openStandService } = require('../scripts/stand-channel-service');
+const { parseSeq } = require('../scripts/hooks/guard-bash');
 
 const exec = promisify(execFile);
 const root = path.join(__dirname, '..');
@@ -74,21 +75,26 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     { id: 'H3', command: 'docker-compose', reason: standReason },
     { id: 'H4', command: '"./path with spaces/stand.sh"', reason: standReason },
     { id: 'H5', command: 'bash ./stand.sh', reason: standReason },
+    { id: 'H5.end-options', command: 'bash -- ./stand.sh', reason: standReason },
     ...['bash', 'sh', 'zsh'].map(shell => ({
       id: 'H5.c.' + shell, command: shell + ' -c "docker compose"', reason: standReason,
       inputOnly: !fs.existsSync(path.join(bin, shell)),
     })),
     { id: 'H6', command: 'time -p X=1 docker ; printf x >>marker', reason: standReason },
     { id: 'H7', command: 'node ./stand-channel-req.js status H7 && (env X=1 docker)', reason: standReason },
+    { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7.env-path && (/usr/bin/env X=1 docker)', reason: standReason },
     { id: 'H8', command: 'node ./stand-channel-req.js status H8', client: true },
     { id: 'H9', command: 'printf x >>marker', marker: 'x' },
     { id: 'H10', command: 'printf "%s\\n" "docker ; stand.sh"', stdout: 'docker ; stand.sh\n' },
     { id: 'H10.comment', command: 'echo ok # hi ; docker', stdout: 'ok\n' },
     { id: 'H12.add', command: 'git add -A', reason: gitReason, configured: true, inputOnly: true },
+    { id: 'H12.add.env', command: 'env X=1 git add -A', reason: gitReason, configured: true, inputOnly: true },
+    { id: 'H12.add.env-path', command: '/usr/bin/env X=1 git add -A', configured: true, inputOnly: true },
     { id: 'P1', command: 'echo ok # hi\ndocker compose', reason: standReason },
     { id: 'P2', command: 'docker>out', reason: standReason },
     { id: 'P3', command: 'printf ok >./docker', inputOnly: true },
     { id: 'P4', command: '>out docker', reason: standReason },
+    { id: 'P4.continuation', command: '2\\\n>out docker', reason: standReason },
     { id: 'P5', command: 'node ./stand-channel-req.js status && git add -A', reason: gitReason, configured: true, inputOnly: true },
     { id: 'P6', command: "bash -c 'printf ok' docker", stdout: 'ok' },
   ];
@@ -153,6 +159,13 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
         assert.equal(result?.stdout || '', stdout);
       }
     });
+
+test('Stand parsing preserves quoting and Bash escapes around redirections', () => {
+  const words = command => parseSeq(command, { stand: true }).map(entry => entry.words);
+  assert.deepEqual(words('"2"\\\n>out docker'), [['2', 'docker']]);
+  assert.deepEqual(words('\\2\\\n>out docker'), [['2', 'docker']]);
+  assert.deepEqual(words('printf "%s" "a\\qb\\\nc"'), [['printf', '%s', 'a\\qbc']]);
+});
   }
 
   await t.test('UC3 marker boundary', async t => {
