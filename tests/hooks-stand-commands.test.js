@@ -26,9 +26,14 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
   let service;
   t.after(async () => {
     try {
-      if (service?.rc === 0) await service.close({ stop: true });
+      if (service?.rc === 0) {
+        const closed = await service.close({ stop: true });
+        assert.equal(closed.rc, 0);
+      }
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
+      assert.equal(fs.existsSync(temp), false);
+      t.diagnostic('fixture removed');
     }
   });
 
@@ -88,7 +93,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     { id: 'P6', command: "bash -c 'printf ok' docker", stdout: 'ok' },
   ];
   for (const { id, command, reason, configured, inputOnly, marker = null, stdout = '', client } of cases) {
-    await t.test(id, async () => {
+    await t.test(id, async t => {
       const cwd = path.join(worktree, id);
       fs.mkdirSync(path.join(cwd, 'path with spaces'), { recursive: true });
       for (const dir of [cwd, path.join(cwd, 'path with spaces')]) {
@@ -120,6 +125,16 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
         requests: requests.slice(count),
       };
       const request = { callId: 'call', requestId: id, operation: 'status' };
+      t.diagnostic(JSON.stringify({
+        event: { ...event, cwd: id },
+        roleMarker: env.CODIS_CODEX_ROLE,
+        hookRc: hook.status,
+        decision,
+        effects,
+        commandRc: result ? 0 : null,
+        stdout: result?.stdout,
+        deliveries,
+      }));
       assert.deepEqual({ decision, effects }, {
         decision: reason ? deny(reason) : null,
         effects: { stubCalls: 0, marker, out: false, dockerFile: false, requests: client ? [request] : [] },
@@ -139,4 +154,25 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
       }
     });
   }
+
+  await t.test('UC3 marker boundary', async t => {
+    const cwd = path.join(worktree, 'non-role');
+    fs.mkdirSync(cwd);
+    for (const roleMarker of [undefined, '0']) {
+      const stubLog = path.join(cwd, roleMarker ?? 'unset');
+      const env = {
+        PATH: bin, HOME: temp, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+        CLAUDE_PLUGIN_ROOT: root, STUB_LOG: stubLog,
+      };
+      if (roleMarker !== undefined) env.CODIS_CODEX_ROLE = roleMarker;
+      const command = 'docker compose';
+      const event = { hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command } };
+      const hook = spawnSync('/bin/sh', ['-c', line], { cwd, env, input: JSON.stringify(event), encoding: 'utf8' });
+      assert.equal(hook.status, 0, hook.stderr || String(hook.error));
+      assert.equal(hook.stdout, '', 'unexpected denial for marker ' + (roleMarker ?? 'unset'));
+      await exec('/bin/bash', ['-c', command], { cwd, env, timeout: 5000 });
+      assert.equal(fs.readFileSync(stubLog, 'utf8'), 'called\n');
+      t.diagnostic(JSON.stringify({ roleMarker: roleMarker ?? null, hookRc: hook.status, stubCalls: 1 }));
+    }
+  });
 });
