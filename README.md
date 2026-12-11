@@ -1822,8 +1822,8 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   for pushes.
 - In Codex roles the Bash hook refuses direct `docker`, `docker-compose` and `stand.sh` calls, including a direct
   script argument or a literal `-c` command in `bash`, `sh` or `zsh`. It recognizes a script path after `--`, `env`
-  prefixes such as `/usr/bin/env X=1`, and leading redirections with a continued file descriptor. It checks the
-  entire tool input before the shell can run any part of it and directs the role to `stand-channel-req.js`. This
+  prefixes such as `/usr/bin/env X=1`, and redirections with continuations in the file descriptor or operator.
+  It checks the entire tool input before the shell can run any part of it and directs the role to `stand-channel-req.js`. This
   check works without a project Git config and protects against accidental calls in simple shell commands. Known
   gaps include dynamically constructed commands, shell here-documents, and deliberate bypasses.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the

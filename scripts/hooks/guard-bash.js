@@ -57,7 +57,25 @@ const TRAIN_JS = path.join(__dirname, '..', 'train.js');
 // redirection such as 2>&1 or &>/dev/null, which does not end the command for the shell) and those after the last one
 // (seq.tail): the hook follows cd / pushd / popd with them (judgeDirs). Stand mode keeps only command words
 // by skipping comments and redirection operands. Git keeps its own interpretation of the original line.
-const STAND_REDIRECT = /&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]/y;
+const STAND_REDIRECT = /^(?:&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>])/;
+
+function standRedirect(line, start) {
+  let chars = line[start];
+  const ends = [start + 1];
+  // Operators have at most three characters. Skip unquoted continuations and keep each physical end
+  // so that a shorter match leaves the next token for the lexer.
+  for (let end = start + 1; chars.length < 3 && end < line.length;) {
+    if (line[end] === '\\' && line[end + 1] === '\n') {
+      end += 2;
+      continue;
+    }
+    chars += line[end++];
+    ends.push(end);
+  }
+  const op = STAND_REDIRECT.exec(chars)?.[0];
+  return op ? { op, next: ends[op.length - 1] } : null;
+}
+
 function parseSeq(line, { stand = false } = {}) {
   const cmds = [];
   let words = [], w = null, i = 0, ops = [];
@@ -101,14 +119,13 @@ function parseSeq(line, { stand = false } = {}) {
       i += 2;
       continue;
     }
-    if (stand && (ch === '<' || ch === '>' || (ch === '&' && line[i + 1] === '>'))) {
-      STAND_REDIRECT.lastIndex = i;
-      const [op] = STAND_REDIRECT.exec(line);
+    const redirect = stand && (ch === '<' || ch === '>' || ch === '&') && standRedirect(line, i);
+    if (redirect) {
       // Bash removes continuations before testing adjacency. Quoted and escaped digits are still words.
-      if (!op.startsWith('&') && !redirectTarget && w !== null && /^\d+$/.test(line.slice(wordStart, i).replace(/\\\n/g, ''))) w = null;
+      if (!redirect.op.startsWith('&') && !redirectTarget && w !== null && /^\d+$/.test(line.slice(wordStart, i).replace(/\\\n/g, ''))) w = null;
       end();
       redirectTarget = true;
-      i += op.length;
+      i = redirect.next;
       continue;
     }
     if (/[;&|\n()]/.test(ch)) {
