@@ -82,7 +82,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     })),
     { id: 'H6', command: 'time -p X=1 docker ; printf x >>marker', reason: standReason },
     { id: 'H7', command: 'node ./stand-channel-req.js status H7 && (env X=1 docker)', reason: standReason },
-    { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7.env-path && (/usr/bin/env X=1 docker)', reason: standReason },
+    { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7-env-path && (/usr/bin/env X=1 docker)', reason: standReason },
     { id: 'H8', command: 'node ./stand-channel-req.js status H8', client: true },
     { id: 'H9', command: 'printf x >>marker', marker: 'x' },
     { id: 'H10', command: 'printf "%s\\n" "docker ; stand.sh"', stdout: 'docker ; stand.sh\n' },
@@ -159,13 +159,6 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
         assert.equal(result?.stdout || '', stdout);
       }
     });
-
-test('Stand parsing preserves quoting and Bash escapes around redirections', () => {
-  const words = command => parseSeq(command, { stand: true }).map(entry => entry.words);
-  assert.deepEqual(words('"2"\\\n>out docker'), [['2', 'docker']]);
-  assert.deepEqual(words('\\2\\\n>out docker'), [['2', 'docker']]);
-  assert.deepEqual(words('printf "%s" "a\\qb\\\nc"'), [['printf', '%s', 'a\\qbc']]);
-});
   }
 
   await t.test('UC3 marker boundary', async t => {
@@ -188,4 +181,11 @@ test('Stand parsing preserves quoting and Bash escapes around redirections', () 
       t.diagnostic(JSON.stringify({ roleMarker: roleMarker ?? null, hookRc: hook.status, stubCalls: 1 }));
     }
   });
+});
+
+test('Stand parsing preserves quoting and Bash escapes around redirections', () => {
+  const words = command => parseSeq(command, { stand: true }).map(entry => entry.words);
+  assert.deepEqual(words('"2"\\\n>out docker'), [['2', 'docker']]);
+  assert.deepEqual(words('\\2\\\n>out docker'), [['2', 'docker']]);
+  assert.deepEqual(words('printf "%s" "a\\qb\\\nc"'), [['printf', '%s', 'a\\qbc']]);
 });
