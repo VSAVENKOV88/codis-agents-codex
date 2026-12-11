@@ -98,7 +98,7 @@ async function reviewRoutes(facts) {
     fs.mkdirSync(repo);
     git('init', '-q');
     const tree = execFileSync('git', ['-C', repo, 'mktree'], { input: '', encoding: 'utf8' }).trim();
-    const head = git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit-tree', tree, '-m', 'fixture');
+    const head = git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit-tree', tree, '-m', 'fixture');
     const branch = git('symbolic-ref', '--short', 'HEAD');
     git('update-ref', 'HEAD', head);
     const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
