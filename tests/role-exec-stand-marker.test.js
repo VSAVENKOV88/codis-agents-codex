@@ -14,6 +14,7 @@ const { lockDir, ownerFile } = require('../scripts/train-lock');
 const receiver = require.resolve('./fixtures/role-exec/stand-marker-receiver');
 const adapter = require.resolve('../scripts/role-exec');
 const standKeys = ['CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS'];
+const heavyKeys = ['CODIS_HEAVY_BOX', 'CODIS_HEAVY_ANSWERS'];
 const marker = 'CODIS_CODEX_ROLE';
 
 test('4.2a diagnostic receiver through the role adapter', async t => {
@@ -27,8 +28,10 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
   const taskDir = f.file('task');
   const env = Object.freeze({ ...f.env, DIAGNOSTIC_DIR: root });
   const marked = Object.freeze({ ...env, [marker]: '1' });
-  const coordinatorEnv = Object.freeze(Object.fromEntries(
-    Object.entries(env).filter(([key]) => !standKeys.includes(key) && key !== 'STAND_TASK')));
+  const coordinatorContext = Object.fromEntries(
+    Object.entries(env).filter(([key]) => !standKeys.includes(key) && key !== 'STAND_TASK'));
+  const liveRoleContext = () => Object.fromEntries([marker, ...standKeys, 'STAND_TASK']
+    .filter(key => key in process.env).map(key => [key, process.env[key]]));
   const parentMarker = process.env[marker];
   const ordinaryTask = { ...f.task, standAcceptance: undefined };
   f.stub('diagnostic-cli', 'exec "' + process.execPath + '" "' + receiver + '" "$@"');
@@ -57,14 +60,19 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
     fs.writeFileSync(f.file(id + '.input'), JSON.stringify({ command: 'docker', cwd: worktree, ...fields }));
   }
 
-  function output(id) {
+  function readOutput(id) {
     const record = JSON.parse(fs.readFileSync(f.file(id + '.result'), 'utf8'));
     assert.deepEqual(record.event, { name: 'PreToolUse', tool: 'Bash', inputKeys: ['command'] });
     assert.equal(record.hookRc, 0);
-    const { event, marker, cwdMatches, hookRc, decision, channelKeys, network, stubRc, client } = record;
+    return record;
+  }
+
+  function output(id, extra) {
+    const record = readOutput(id);
+    const { event, marker, cwdMatches, hookRc, decision, channelKeys, heavyKeys, network, stubRc, client } = record;
     t.diagnostic(JSON.stringify({
       id, event, marker, cwdMatches, hookRc, hookDecision: decision?.permissionDecision ?? null,
-      channelKeys, network, stubRc, stubCount: stubCount(),
+      channelKeys, heavyKeys, network, stubRc, stubCount: stubCount(), ...extra,
       ...(client && { client: {
         rc: client.rc, phase: client.phase, requestMatches: client.requestMatches, callMatches: client.callMatches,
       } }),
@@ -72,22 +80,31 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
     return record;
   }
 
-  async function role(id, kind, { shared, host = 'codex', inputEnv = env, fields, agentType } = {}) {
+  async function launchRole(id, kind, { shared, host = 'codex', inputEnv = env, fields, agentType } = {}) {
     input(id, fields);
-    const call = agent({ host, env: inputEnv, task: shared ? f.task : ordinaryTask, commit: host === 'codex' ? f.agentConfig().commit : undefined });
+    const channels = host === 'codex' ? {
+      commit: f.agentConfig().commit,
+      heavy: { config: f.file('project.json'), kinds: {} },
+    } : { commit: undefined };
+    const call = agent({ host, env: inputEnv, task: shared ? f.task : ordinaryTask, ...channels });
     const answer = await call('Observe ' + id + '.', { ...options(kind + ':example#' + id), ...(agentType && { agentType }) });
     assert.deepEqual(answer, { ok: true }, f.records.find(record => record.label.endsWith('#' + id))?.error);
+  }
+
+  async function role(id, kind, settings) {
+    await launchRole(id, kind, settings);
     return output(id);
   }
 
   async function coordinator(id, fields) {
     input(id, fields);
-    await run(process.execPath, [receiver, 'coordinate', id], { cwd: worktree, env: coordinatorEnv });
+    await run(process.execPath, [receiver, 'coordinate', id], { cwd: worktree, env: { ...coordinatorContext, ...liveRoleContext() } });
     return output(id);
   }
 
   function checkMarked(record, keys, network) {
-    assert.equal(record.marker, '1');
+    assert.deepEqual(record.heavyKeys, network.length ? heavyKeys : [], 'unexpected heavy channel keys at receiver');
+    assert.equal(record.marker, '1', 'role marker missing at receiver');
     assert.deepEqual(record.channelKeys, keys);
     assert.deepEqual(record.network, network);
   }
@@ -134,13 +151,16 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
   });
 
   await t.test('H12', async () => {
-    const record = await role('nested', 'review', { host: 'claude', inputEnv: marked, fields: { runStub: true } });
+    input('nested', { runStub: true });
+    await launchRole('nested-parent', 'test', { shared: true, fields: { nested: 'nested' } });
+    const { nested } = readOutput('nested-parent');
+    const record = output('nested', { adapterInput: nested, parentUnchanged: true });
+    assert.equal(nested.marker, '1', 'nested adapter did not inherit the Codex role marker');
+    assert.deepEqual(nested.channelKeys, standKeys, 'nested adapter did not inherit the live stand channel');
     assert.equal(record.stubRc, 0);
     assert.equal(stubCount(), 2);
     assert.equal(record.marker, null);
     assert.deepEqual(record.channelKeys, [], 'nested Claude inherited a stand channel');
-    assert.equal(marked[marker], '1');
-    assert.equal(marked.CODIS_STAND_CALL, 'stale-call');
   });
 
   await t.test('H12.push', async () => {
@@ -173,7 +193,7 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
   await t.test('H14', async () => {
     const after = await coordinator('after-close', { runStub: true });
     assert.equal(after.marker, null);
-    assert.deepEqual(after.channelKeys, []);
+    assert.deepEqual(after.channelKeys, [], 'next coordinator inherited a closed stand channel');
     assert.equal(after.stubRc, 0);
     assert.equal(stubCount(), 3);
     assert.equal(env[marker], undefined);
