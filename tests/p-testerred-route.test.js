@@ -167,18 +167,31 @@ async function reviewRoutes(facts) {
         : options.selection ? { ...config, guardSubsetCommand: ONE.guardSubsetCommand } : config;
       const stepResult = options.stepResult ?? 1;
       const quick = options.quick ? { names: ['hygiene'], verify() {} } : undefined;
+      const checks = [];
       const result = await run(script, task, workflowConfig, observeRejection, {
         productRefusal: gate.productRefusal, codex: true, checkpoint: (_key, get) => { checkpoint = get; },
         quick,
         exec: options.full || options.selection || quick ? step => {
-          if (step.kind === 'run') return ride(step.label.endsWith(':' + (options.redStep || 'full-tester-A1')) ? stepResult : 0);
+          if (step.kind === 'run') {
+            const name = step.label.split(':').at(-1);
+            const log = step.wait.id + '.log';
+            checks.push({ name, log, guards: step.wait.id + '.guards.txt' });
+            return { ...ride(name === (options.redStep || 'full-tester-A1') ? stepResult : 0), log };
+          }
           if (step.kind === 'quick') {
-            const corrective = step.label.endsWith('#A1-0');
-            if (corrective && stepResult === 78) return { error: 'quick service unavailable' };
-            const failures = corrective && stepResult !== 0 ? ['guard regression'] : [];
+            const name = step.label.split('#').at(-1);
+            checks.push({ name, head: step.head });
+            const matches = name === (options.redStep || 'A1-0');
+            if (matches && stepResult === 78) return { error: 'quick service unavailable' };
+            const failures = matches && stepResult !== 0 ? ['guard regression'] : [];
             return { task: id, head: step.head, checks: [{ name: 'hygiene', failures }] };
           }
-          if (['copy', 'diff', 'env'].includes(step.kind)) return { ok: true, offending: [], problems: [] };
+          if (step.kind === 'copy') {
+            const [guards, head] = step.argv.slice(3);
+            checks.find(check => check.guards === guards).head = head;
+            return { ok: true };
+          }
+          if (['diff', 'env'].includes(step.kind)) return { ok: true, offending: [], problems: [] };
           const left = { ok: true, found: [], removed: [], remaining: [] };
           if (step.kind === 'post') return { ok: true, diff: { ok: true, offending: [] }, left };
           if (step.kind === 'left') return left;
@@ -243,11 +256,11 @@ async function reviewRoutes(facts) {
           authorized.finish(id, { status: 'done' }, head);
         } catch (e) { checked = e.message; }
       }
-      return { ...result, row: finished, observations, restartWhy, checked, checkpoint: checkpoint?.() };
+      return { ...result, row: finished, observations, restartWhy, checked, checks, checkpoint: checkpoint?.() };
     }
     const events = x => x.row.refusalWindows?.at(-1)?.events.map(({ run, stage }) => `${run}:${stage}`).join(',');
     const two = 'current:review,current:review';
-    const report = x => JSON.stringify({ checked: x.checked, restartWhy: x.restartWhy }) + ' ' + J(x) + ' ' + JSON.stringify(x.row);
+    const report = x => J(x) + ' ' + JSON.stringify({ checks: x.checks, checked: x.checked, restartWhy: x.restartWhy, row: x.row });
     const acceptedFix = 'pre>prog>test>review>prog>test>review';
     const evidence = { ...REJ, testsOnly: true, summary: 'Cover the missing test transition' };
     for (const [id, refusal] of [['a1', evidence], ['a2', REJ]]) {
@@ -433,6 +446,68 @@ async function reviewRoutes(facts) {
         x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
         x.row.state === 'done' && x.row.count === 2 && events(x) === two, report(x));
     }
+
+    // Keep both ordinary tester handoffs on the checked HEAD so A1 can reuse its result.
+    const sameProg = { ...PROG, head };
+    const sameTest = { ...GREEN, head };
+    const nextHead = 'f'.repeat(40);
+    const nextProg = { ...PROG, head: nextHead };
+    const nextTest = { ...GREEN, head: nextHead };
+    for (const [mode, step, cause] of [
+      ['full', 'full', 'full guard run'],
+      ['selection', 'select', 'selection']
+    ]) {
+      for (const noWindow of [false, true]) {
+        for (const variant of ['red', 'green', 'new-head', 'ordinary']) {
+          const ordinary = variant === 'ordinary';
+          const changed = variant === 'new-head';
+          const green = variant === 'green';
+          const prog = [sameProg];
+          if (!green) prog.push({ ...sameProg, commits: [], changedFiles: [] });
+          if (!ordinary) prog.push(sameProg, changed ? nextProg : sameProg);
+          const test = ordinary ? [sameTest] : [sameTest, sameTest, changed ? nextTest : sameTest];
+          const initial = step + '-1';
+          const expected = [initial];
+          if (changed) expected.push(step + '-A1');
+          if (mode === 'selection' && variant !== 'red') expected.push('train-1');
+          const id = 'g2-saved-' + mode + '-' + variant + (noWindow ? '-open' : '');
+          x = await scenario(id, { prog, test, ...(ordinary ? { review: [D] } : {}) },
+            { [mode]: true, noWindow, redStep: initial, stepResult: green ? 0 : 1, task: { base: 'arc' } });
+          const runs = x.checks.map(check => check.name).join('>');
+          const original = x.checks[0];
+          const explained = !green && x.logs.some(line => line.includes('explained without a commit')) &&
+            pOf(x, 'test').includes(original?.guards) && pOf(x, 'test').includes('exit 1') &&
+            (ordinary || pOf(x, 'test', 1).includes(original?.guards) && pOf(x, 'test', 1).includes('exit 1'));
+          const initialTrace = green ? pair : pair.replace('pre>prog', 'pre>prog>prog');
+          const counts = x.r.counts;
+          const common = runs === expected.join('>') && (mode !== 'full' || original?.head === head) &&
+            (green || explained) && counts?.testerReds === 0 && counts.trainReds === 0 && counts.rejections === 0 &&
+            x.row.count === (ordinary ? 0 : 2) && (noWindow ? !x.row.refusalWindows : ordinary || events(x) === two);
+          let outcome;
+          if (variant === 'red') {
+            outcome = x.trace === initialTrace + '>analyst>prog' && x.r.status === 'stopped' &&
+              x.r.why === 'after the analyst: the ' + cause + ' after programmer A1 is red' &&
+              x.r.full?.includes('exit 1') && x.r.full.includes(original?.log) && x.r.full.includes(original?.guards) &&
+              !x.r.environment && (noWindow || x.r.ownerRefusalLimit && x.r.decisionRequired);
+          } else {
+            outcome = x.trace === (ordinary ? 'pre>prog>prog>test>review' : initialTrace + '>analyst>prog>test>review') &&
+              x.r.status === 'done' && x.row.state === 'done' && (mode === 'full' || x.r.train?.verdict === 'green');
+            if (changed) outcome = outcome && pOf(x, 'test', 2).includes(x.checks[1]?.guards) &&
+              pOf(x, 'test', 2).includes('exit 0') && (mode !== 'full' || x.checks[1]?.head === nextHead);
+          }
+          ok('G2 saved ' + mode + ' ' + variant + ', window=' + !noWindow,
+            common && outcome && counts.analyst === (ordinary ? undefined : 'rejection'), report(x));
+        }
+      }
+    }
+
+    x = await scenario('g2-quick-ordinary', { prog: [sameProg, nextProg], test: [nextTest], review: [D] },
+      { quick: true, train: true, redStep: '1-0', task: { base: 'arc' } });
+    ok('G2 ordinary quick red retries before the tester and checks the new HEAD',
+      x.trace === 'pre>prog>prog>test>review' && x.r.status === 'done' && x.r.train?.verdict === 'green' &&
+      x.checks.map(check => check.name).join('>') === '1-0>1-1>train-1' &&
+      x.checks[0].head === head && x.checks[1].head === nextHead &&
+      pOf(x, 'prog', 1).includes('guard regression') && x.r.counts.testerReds === 0 && x.row.count === 0, report(x));
   } finally {
     if (savedHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = savedHome;
