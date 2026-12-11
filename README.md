@@ -248,7 +248,7 @@ codis-agents/
 ├── scripts/      69 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        233 test files of the plugin itself (npm test)
+└── tests/        234 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -1811,7 +1811,7 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
 - The session hook under Codex CLI (0.166.0, p-codex-D1a; the same on 0.167.0). Codex installs this repository as a plugin as it is (its
   marketplace and manifest come from `.claude-plugin/`) and runs the same `hooks/hooks.json`: the model's shell
   (`exec_command`) reaches the hook as `Bash` with `tool_input.command` and the tool's working directory as the
-  input's `cwd`, so the hook gives the same verdicts as under Claude Code (`tests/hooks-codex.test.js`). What it does
+  input's `cwd`, so the Git checks give the same verdicts as under Claude Code (`tests/hooks-codex.test.js`). What it does
   not see there: input written by `write_stdin` into an already open terminal (Codex runs no PreToolUse for it);
   the user's own shell commands (`!` in the TUI, `userShell`), which are the owner's, not the agent's; and Codex
   keeps the hook inactive until it is trusted (`/hooks`), and resets that trust at every change of any file of the
@@ -1820,6 +1820,12 @@ channel runs on this Mac only, in its sandbox. After `kill -9` of the adapter th
   conductor's preconditions are part B). Like under Claude Code the hook is fail-open: no `node` in
   `PATH`, its timeout of 10 s or an exception lets the command run. The git `pre-push` hook stays the second layer
   for pushes.
+- In Codex roles the Bash hook refuses direct `docker`, `docker-compose` and `stand.sh` calls, including a direct
+  script argument or a literal `-c` command in `bash`, `sh` or `zsh`. It recognizes a script path after `--`, `env`
+  prefixes such as `/usr/bin/env X=1`, and redirections with continuations in the file descriptor or operator.
+  It checks the entire tool input before the shell can run any part of it and directs the role to `stand-channel-req.js`. This
+  check works without a project Git config and protects against accidental calls in simple shell commands. Known
+  gaps include dynamically constructed commands, shell here-documents, and deliberate bypasses.
 - The coordinator on Codex (p-codex-D2, preview). Its skills run the conductor, and its session needs the home, the
   sandbox and the ten rules of [Codex CLI](#codex-cli); what is verified and what is not is listed there ("Preview on
   Codex"). The `git` rule lets every git command out of the sandbox, as on Claude Code, and a hint planted in a file the
