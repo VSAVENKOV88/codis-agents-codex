@@ -19,6 +19,10 @@
 // usage: node tests/p-testerred-route.test.js
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { execFileSync } = require('child_process');
+const { createHash } = require('crypto');
+const policy = require('../scripts/codex-review');
 const lib = require('./lib');
 const { done } = lib;
 const ok = (n, c, d) => lib.ok(n, c, d === undefined ? d : String(d).slice(0, 700));
@@ -44,7 +48,7 @@ const GREEN = { verdict: 'green', summary: '' }, RED = (s) => ({ verdict: 'red',
 const D = { verdict: 'done', docsOnly: false, summary: '' }, REJ = { verdict: 'rejected', docsOnly: false, summary: 'rej' };
 const ride = (rc) => ({ done: true, rc, seconds: 5, log: '/d/wait-train.log', tail: '' });
 
-async function run(script, task = T, cfg = CFG, codexReview) {
+async function run(script, task = T, cfg = CFG, codexReview, controls = {}) {
   const trace = [], full = [], prompts = [], logs = [];
   const q = {}; for (const [k, v] of Object.entries(script)) q[k] = v.slice();
   const agent = async (prompt, opts) => {
@@ -53,7 +57,7 @@ async function run(script, task = T, cfg = CFG, codexReview) {
     full.push(['diff', 'left', 'post', 'run'].includes(role) ? opts.label : role);
     if (role === 'diff') return q.diff?.length ? q.diff.shift() : { ok: true, offending: [] };
     if (role === 'left') return { ok: true, found: [], removed: [], remaining: [] };
-    if (role === 'post') return { ok: true, diff: { ok: true, offending: [] }, left: { ok: true, found: [], removed: [], remaining: [] } };
+    if (role === 'post') return q.post?.length ? q.post.shift() : { ok: true, diff: { ok: true, offending: [] }, left: { ok: true, found: [], removed: [], remaining: [] } };
     if (role === 'run') {
       if (/:train-/.test(opts.label)) {
         if (!q.train || !q.train.length) throw new Error('extra train step after ' + full.join('>'));
@@ -63,20 +67,469 @@ async function run(script, task = T, cfg = CFG, codexReview) {
     }
     trace.push(role);
     if (!q[role] || !q[role].length) throw new Error('extra call ' + role + ' after ' + trace.join('>'));
-    const v = q[role].shift();
+    const reply = q[role].shift();
+    const v = typeof reply === 'function' ? await reply() : reply;
     return role === 'test' && v && !v.head ? Object.assign({ head: 'T' }, v) : v;
   };
   const pipeline = async (items, fn) => Promise.all(items.map((it) => fn(it)));
   let res;
   try {
-    res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'checkpoint', 'codexReview', SRC)(
-      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] }, undefined, codexReview);
+    res = await new AsyncFunction('agent', 'pipeline', 'parallel', 'log', 'phase', 'args', 'checkpoint', 'codexReview',
+      'codexProductRefusal', 'codexCoordinator', 'exec', 'codexQuickChecks', SRC)(
+      agent, pipeline, null, (m) => logs.push(m), () => {}, { owner: 'o', config: cfg, tasks: [task] }, controls.checkpoint,
+      codexReview, controls.productRefusal, controls.codex, controls.exec, controls.quick);
   } catch (e) { res = [{ status: 'crashed', why: e.message }]; }
   return { r: res[0] || {}, trace: trace.join('>'), full: full.join('>'), prompts, logs };
 }
 const pOf = (x, role, i = 0) => ((x.prompts.filter((p) => p.role === role)[i]) || {}).prompt || '';
 const J = (x) => `${x.trace} ${JSON.stringify(x.r)}`;
 const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'preconditions' && x.trace === '' && re.test(JSON.stringify(x.r.problems || []));
+
+async function reviewRoutes(facts) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-review-route-')));
+  const savedHome = process.env.CODEX_HOME;
+  const repo = path.join(tmp, 'repo');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const docs = { ...REJ, docsOnly: true };
+  const pair = 'pre>prog>test>review>prog>test>review';
+  const corrected = pair + '>analyst>prog>test>review';
+  const standard = () => ({ pre: [PRE], prog: [PROG, P2, P3], test: [GREEN, GREEN, GREEN], review: [REJ, REJ, D], analyst: [AN] });
+  try {
+    fs.mkdirSync(repo);
+    git('init', '-q');
+    const tree = execFileSync('git', ['-C', repo, 'mktree'], { input: '', encoding: 'utf8' }).trim();
+    const head = git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit-tree', tree, '-m', 'fixture');
+    const branch = git('symbolic-ref', '--short', 'HEAD');
+    git('update-ref', 'HEAD', head);
+    const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+    const digest = createHash('sha256').update(common).digest('hex');
+    const sha = value => createHash('sha256').update(value).digest('hex');
+    async function scenario(id, patch = {}, options = {}) {
+      const base = path.join(tmp, id);
+      const sharedDir = path.join(base, 'shared');
+      process.env.CODEX_HOME = base;
+      const profile = path.join(base, 'codis-review');
+      fs.mkdirSync(profile, { recursive: true });
+      fs.mkdirSync(path.join(sharedDir, 'runs'), { recursive: true });
+      const ledger = path.join(profile, digest + '.json');
+      const { scriptsDir, ...settings } = CFG;
+      const configPath = path.join(base, 'config.json');
+      const rawConfig = { ...settings, repoDir: repo, sharedDir, worktreeRoot: tmp, guardCommand: 'true {wt}' };
+      fs.writeFileSync(configPath, JSON.stringify(rawConfig));
+      const config = { ...rawConfig, scriptsDir, configPath };
+      fs.writeFileSync(ledger, JSON.stringify({ version: 1, repo, shared: sharedDir, tasks: [] }));
+      const task = { ...facts, key: id, dir: path.join(sharedDir, id), wt: repo, branch,
+        ...(options.noWindow ? {} : { ownerRefusalLimit: 2 }), ...options.task };
+      fs.mkdirSync(task.dir);
+      const ctx = { wt: repo, dir: task.dir };
+      let gate = policy.open(profile, config, 'current');
+      const row = () => JSON.parse(fs.readFileSync(ledger)).tasks[0];
+      if (options.initialAnalysis) {
+        delete task.noAnalysis;
+        task.analysis = path.join(task.dir, 'analyst.md');
+        fs.writeFileSync(task.analysis, 'Initial diagnosis\n');
+      }
+      if (options.setup) {
+        const earlier = policy.open(profile, config, 'earlier');
+        earlier.begin(task, ctx, head);
+        earlier.reject(id);
+        if (options.setup === 'decided') { earlier.reject(id); earlier.reject(id); }
+        if (options.setup !== 'interrupted') earlier.finish(id, { status: 'stopped' }, head);
+        if (options.setup === 'decided') {
+          const state = JSON.parse(fs.readFileSync(ledger));
+          state.tasks[0].state = 'approved';
+          state.tasks[0].decisions = [{ run: 'earlier', head, reason: 'fixture approval' }];
+          fs.writeFileSync(ledger, JSON.stringify(state));
+          Object.assign(task, { analystFirst: true });
+          delete task.noAnalysis;
+        }
+        if (options.setup === 'interrupted') {
+          let why;
+          try { gate.begin(task, ctx, head); } catch (e) { why = e.message; }
+          return { why, row: row() };
+        }
+      }
+      gate.begin(task, ctx, head);
+      if (options.requestPair) {
+        const admission = gate.reject(id, head, true);
+        gate.finish(id, { status: 'stopped' }, head);
+        return { admission, row: row() };
+      }
+      const observations = [];
+      let checkpoint;
+      const observeRejection = (...args) => {
+        const verdict = gate.reject(...args);
+        observations.push(row());
+        return verdict;
+      };
+      const script = { ...standard(), ...patch };
+      const workflowConfig = options.train ? { ...config, ...ONLY, sharedDir }
+        : options.selection ? { ...config, guardSubsetCommand: ONE.guardSubsetCommand } : config;
+      const stepResult = options.stepResult ?? 1;
+      const quick = options.quick ? { names: ['hygiene'], verify() {} } : undefined;
+      const checks = [];
+      const result = await run(script, task, workflowConfig, observeRejection, {
+        productRefusal: gate.productRefusal, codex: true, checkpoint: (_key, get) => { checkpoint = get; },
+        quick,
+        exec: options.full || options.selection || quick ? step => {
+          if (step.kind === 'run') {
+            const name = step.label.split(':').at(-1);
+            const log = step.wait.id + '.log';
+            checks.push({ name, head: checkpoint?.().head, log, guards: step.wait.id + '.guards.txt' });
+            return { ...ride(name === (options.redStep || 'full-tester-A1') ? stepResult : 0), log };
+          }
+          if (step.kind === 'quick') {
+            const name = step.label.split('#').at(-1);
+            checks.push({ name, head: step.head });
+            const matches = name === (options.redStep || 'A1-0');
+            if (matches && stepResult === 78) return { error: 'quick service unavailable' };
+            const failures = matches && stepResult !== 0 ? ['guard regression'] : [];
+            return { task: id, head: step.head, checks: [{ name: 'hygiene', failures }] };
+          }
+          if (step.kind === 'copy') {
+            const [guards, head] = step.argv.slice(3);
+            checks.find(check => check.guards === guards).head = head;
+            return { ok: true };
+          }
+          if (['diff', 'env'].includes(step.kind)) return { ok: true, offending: [], problems: [] };
+          const left = { ok: true, found: [], removed: [], remaining: [] };
+          if (step.kind === 'post') return { ok: true, diff: { ok: true, offending: [] }, left };
+          if (step.kind === 'left') return left;
+          throw new Error('unexpected service ' + step.label);
+        } : undefined
+      });
+      gate.finish(id, result.r, head);
+      const next = policy.open(profile, config, 'next');
+      let restartWhy;
+      const finished = row();
+      if (result.r.status === 'stopped') {
+        try { next.begin({ ...task }, ctx, head); } catch (e) { restartWhy = e.message; }
+      }
+      // Exercise the same stopped-task evidence consumed by coordinator return.
+      let checked;
+      if (options.handoff && result.r.analysisHandoff && finished.analysisHandoff) {
+        const runDir = path.join(sharedDir, 'runs', 'current');
+        const brief = `run: current ${runDir}\n`;
+        const candidate = path.join(task.dir, 'analysis-current.md');
+        fs.mkdirSync(path.join(runDir, 'tasks'), { recursive: true });
+        fs.writeFileSync(path.join(task.dir, 'BRIEF.md'), brief);
+        const analysis = `Codex-return: ${id} current ${head} ${sha(brief)}\nFixtures\n`;
+        fs.writeFileSync(candidate, analysis);
+        const stopped = { ...result.r, stopHead: head, decision: { key: id, runId: 'current', head } };
+        const req = { runId: 'current', host: 'codex', profile, coordinatorVersion: 1, args: { config, tasks: [task] } };
+        const doneState = { runId: 'current', state: 'finished', results: [stopped], exitCode: 3, admission: { version: 1, tasks: { [id]: 'held' } } };
+        for (const [file, value] of [['request', req], ['results', doneState], ['tasks/' + id, { state: 'ended', result: stopped }]])
+          fs.writeFileSync(path.join(runDir, file + '.json'), JSON.stringify(value));
+        const coordinator = require('../scripts/chain-coordinator');
+        const action = coordinator.actions(runDir, req, doneState)[0];
+        coordinator.record(action, { token: action.token, diagnosis: 'Corrective analysis needs review',
+          evidence: 'Analyst response', next: 'Check the analysis', route: options.noWindow ? 'coordinator' : 'owner' });
+        if (!options.noWindow) {
+          execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'codex-review.js'), 'answer-owner',
+            config.configPath, id, 'current', head, 'Fixture owner answer', action.token]);
+        }
+        const check = require('../scripts/analysis-check');
+        const args = ['--shared', sharedDir, '--analysis', candidate];
+        const prepared = check.main(['prepare', ...args, '--worktree', repo, '--task', id, '--model', 'test']);
+        if (prepared.code !== 0) throw new Error(prepared.message);
+        const step = path.join(prepared.out.dir, 'runs', '1.');
+        fs.writeFileSync(step + 'running', JSON.stringify({ pid: process.pid }));
+        fs.writeFileSync(step + 'exit', '0');
+        fs.writeFileSync(step + 'json', JSON.stringify({ analysisSha256: sha(analysis), tasks: [id], verdict: 'ready',
+          significantGaps: 0, report: `# Analysis check\nTasks: ${id}\nVerdict: ready\nSignificant gaps: 0\n\n## Closure\n` }));
+        const collected = check.main(['collect', ...args, '--run', '1', '--append']);
+        if (collected.code !== 0) throw new Error(collected.message);
+        const successor = { ...task, noAnalysis: undefined, analysis: candidate, restartOf: 'current',
+          restartToken: 'c'.repeat(32), prior: stopped.counts, start: 'Check the analysis', codexFacts: { ...task.codexFacts } };
+        const claim = { runId: 'current', task: id, effect: 'restart', token: 'e'.repeat(32) };
+        fs.writeFileSync(path.join(runDir, 'handoff.restart-' + id + '.json'), JSON.stringify(claim));
+        fs.writeFileSync(path.join(runDir, 'handoff.restart.confirmed-' + id + '.json'),
+          JSON.stringify({ ...claim, digest: sha(successor.restartToken) }));
+        const authorized = policy.open(profile, config, 'next', { pid: process.pid });
+        try {
+          authorized.begin(successor, { ...ctx }, head);
+          const resumed = row();
+          checked = authorized.verify(id) && resumed.count === 2 && !resumed.analysisHandoff &&
+            (options.noWindow || resumed.ownerAnswers?.[0]?.run === 'current' &&
+              JSON.stringify(resumed.refusalWindows.slice(0, -1)) === JSON.stringify(finished.refusalWindows) &&
+              resumed.refusalWindows.at(-1).run === 'next' && resumed.refusalWindows.at(-1).events.length === 0);
+          authorized.finish(id, { status: 'done' }, head);
+        } catch (e) { checked = e.message; }
+      }
+      return { ...result, row: finished, observations, restartWhy, checked, checks, checkpoint: checkpoint?.() };
+    }
+    const events = x => x.row.refusalWindows?.at(-1)?.events.map(({ run, stage }) => `${run}:${stage}`).join(',');
+    const two = 'current:review,current:review';
+    const report = x => J(x) + ' ' + JSON.stringify({ checks: x.checks, checked: x.checked, restartWhy: x.restartWhy, row: x.row });
+    const acceptedFix = 'pre>prog>test>review>prog>test>review';
+    const evidence = { ...REJ, testsOnly: true, summary: 'Cover the missing test transition' };
+    for (const [id, refusal] of [['a1', evidence], ['a2', REJ]]) {
+      const fix = await scenario(id, { review: [refusal, D] });
+      ok(id + ' checked fix retains the review refusal and gives both roles the findings',
+        fix.trace === acceptedFix && fix.r.status === 'done' && fix.row.state === 'done' &&
+        fix.row.count === 1 && events(fix) === 'current:review' &&
+        pOf(fix, 'prog', 1).includes('/review.md') && pOf(fix, 'prog', 1).includes(refusal.summary) &&
+        pOf(fix, 'test', 1).includes('git diff T..P2') && pOf(fix, 'test', 1).includes('independent missing guards and mutations'),
+        report(fix));
+    }
+    let x = await scenario('a5', { review: [evidence], prog: [PROG, { ...P2, status: 'blocked', questions: ['scope'] }] });
+    ok('A5 programmer blocker keeps the recorded review refusal and stops before the next tester',
+      x.trace === 'pre>prog>test>review>prog' && x.r.why === 'programmer: an answer is needed' &&
+      x.row.state === 'idle' && x.row.count === 1 && events(x) === 'current:review', report(x));
+
+    const left = { ok: true, found: [], removed: [], remaining: [] };
+    const clean = { ok: true, diff: { ok: true, offending: [] }, left };
+    const dirty = { ok: false, diff: { ok: false, offending: ['workflows/role-chain.js'] }, left };
+    x = await scenario('a1-path', { review: [evidence], post: [clean, dirty, dirty] });
+    ok('A1 product path rejected by the tester post-check stops before review',
+      x.trace === 'pre>prog>test>review>prog>test' && x.r.status === 'stopped' &&
+      x.r.why.includes('workflows/role-chain.js') && x.row.count === 1 && events(x) === 'current:review', report(x));
+
+    x = await scenario('b1', { train: [ride(0)] }, { train: true, task: { base: 'arc' } });
+    ok('B1/C9 Codex pair with owner window corrects on the same run and rides', x.r.status === 'done' && x.trace === corrected &&
+      x.full.includes(':train-') && x.row.state === 'done' && events(x) === two && x.row.count === 2 &&
+      x.observations.map(row => row.count).join() === '1,2' && !x.row.ownerAnswers && !x.row.decisions, report(x));
+    const finalHead = 'tested-correction';
+    const arc = 'codex/review-route-train';
+    x = await scenario('b2', {
+      test: [GREEN, GREEN, { ...GREEN, head: finalHead }],
+      train: [{ ...ride(0), tail: JSON.stringify({ task: 'b2', head: finalHead }) }]
+    }, { noWindow: true, train: true, task: { base: arc } });
+    const train = x.prompts.filter(p => p.label.includes(':train-'));
+    const trainCommand = train[0]?.prompt.split('\n')[1]?.replaceAll("'\\''", "'");
+    ok('B2 Codex pair without owner window sends the checked correction to the dedicated train', x.r.status === 'done' &&
+      x.trace === corrected && train.length === 1 &&
+      x.prompts.indexOf(train[0]) > x.prompts.findLastIndex(p => p.role === 'review') &&
+      trainCommand?.includes(`--task 'b2' --branch '${branch}' --head '${finalHead}' --base '${arc}'`) &&
+      x.r.train?.verdict === 'green' && x.row.count === 2 && !x.row.refusalWindows && x.r.counts.analyst === 'rejection',
+      JSON.stringify({ calls: x.full, verdict: x.r.train?.verdict, count: x.row.count, trainCommand }));
+    for (const [id, response] of [
+      ['b3', { ...AN, questions: ['owner'] }],
+      ['b4', { ...AN, split: [{ key: 'sub' }] }],
+      ['b5', { ...AN, ready: false }]
+    ]) {
+      for (const noWindow of [false, true]) {
+        x = await scenario(id + (noWindow ? '-open' : ''), { analyst: [response] }, { noWindow, handoff: true });
+        ok(id + ' unfinished corrective analysis retains the coordinator handoff, window=' + !noWindow,
+          x.r.status === 'stopped' && x.trace === pair + '>analyst' && x.r.analysisHandoff && x.r.decisionRequired &&
+          x.r.analyst === response.summary && x.r.ready === response.ready && JSON.stringify(x.r.questions) === JSON.stringify(response.questions) &&
+          JSON.stringify(x.r.split) === JSON.stringify(response.split) && x.row.analysisHandoff && x.checked === true &&
+          x.restartWhy && !x.row.ownerAnswers, report(x));
+      }
+    }
+    for (const noWindow of [false, true]) {
+      x = await scenario('b5-missing-' + noWindow, { analyst: [null] }, { noWindow });
+      ok('B5 missing corrective analysis stops without a report, window=' + !noWindow, x.trace === pair + '>analyst' &&
+        /analyst returned no result/.test(x.r.why) && !x.r.analysisHandoff && !x.row.analysisHandoff &&
+        x.row.count === 2 && !!x.restartWhy, report(x));
+    }
+    for (const noWindow of [false, true]) {
+      x = await scenario('b6-' + noWindow, { review: [REJ, REJ, REJ] }, { noWindow });
+      ok('B6 third review rejection stops before another programmer, window=' + !noWindow, x.trace === corrected &&
+        x.r.status === 'stopped' && x.r.decisionRequired && x.row.count === 3 && x.r.counts.rejections === 1, report(x));
+    }
+    x = await scenario('b7', {}, { task: { prior: { analyst: 'tester-red' } } });
+    ok('B7 prior corrective analyst closes the exception', x.trace === pair && x.r.ownerRefusalLimit && events(x) === two, report(x));
+    x = await scenario('b8', {}, { initialAnalysis: true });
+    ok('B8 preexisting initial analysis does not spend the corrective pass', x.trace === corrected && x.r.status === 'done', report(x));
+    x = await scenario('b9', { review: [docs, docs], prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
+    ok('B9 docs-only pair stops after focused review', x.trace === 'pre>prog>test>review>prog>review' && x.r.ownerRefusalLimit &&
+      pOf(x, 'review', 1).includes('only the diff'), report(x));
+    for (const [id, reviews] of [['b9-first-docs', [docs, REJ]], ['b9-second-docs', [REJ, docs]]]) {
+      x = await scenario(id, { review: reviews, prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
+      ok(id + ' a single docs-only finding excludes corrective analysis', !x.trace.includes('analyst') &&
+        x.r.ownerRefusalLimit && events(x) === two, report(x));
+    }
+    x = await scenario('b10', {}, { task: { mode: 'light' } });
+    ok('B10 light review pair stops', x.trace === 'pre>prog>review>prog>review' && x.r.ownerRefusalLimit, report(x));
+    x = await scenario('a3', { review: [docs, D], prog: [PROG, { ...P2, changedFiles: ['README.md'] }] });
+    ok('A3 confirmed docs-only fix keeps the focused review', x.r.status === 'done' &&
+      x.trace === 'pre>prog>test>review>prog>review' && pOf(x, 'review', 1).includes('only the diff'), report(x));
+    x = await scenario('a4', { review: [{ ...REJ, testsOnly: true }, D], sec: [D, D] }, { task: { security: true } });
+    ok('A4 both reviewers participate after a test-only finding on security work',
+      x.r.status === 'done' && x.trace === pair.replaceAll('>review', '>review>sec'), report(x));
+    for (const securityFirst of [false, true]) {
+      const delayed = value => () => new Promise(resolve => setImmediate(() => resolve(value)));
+      const responses = (regular, security) => securityFirst
+        ? { review: regular.map(delayed), sec: security }
+        : { review: regular, sec: security.map(delayed) };
+      x = await scenario('c6-' + securityFirst, responses([REJ, REJ, D], [D, D, D]), { task: { security: true } });
+      ok('C6 ordinary rejections with security approval count once per joint review, security first=' + securityFirst,
+        x.r.status === 'done' && x.trace === corrected.replaceAll('>review', '>review>sec') && events(x) === two, report(x));
+      for (const round of [0, 1]) {
+        for (const double of [false, true]) {
+          const regular = [REJ, REJ], security = [D, D];
+          if (!double) regular[round] = D;
+          security[round] = REJ;
+          x = await scenario(`b11-${securityFirst}-${round}-${double}`, responses(regular, security), { task: { security: true } });
+          ok('B11 security rejection preserves the limit ' + [securityFirst, round, double],
+            x.r.ownerRefusalLimit && !x.trace.includes('analyst') && x.observations.length === 2 && events(x) === two, report(x));
+        }
+      }
+    }
+    x = await scenario('c1', { test: [RED(), GREEN] });
+    ok('C1 tester then review refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:tester,current:review', report(x));
+    x = await scenario('c1-reverse', { test: [GREEN, RED()] });
+    ok('C1 review then tester refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:review,current:tester', report(x));
+    x = await scenario('c2', { review: [REJ, D], train: [ride(11)] }, { train: true, task: { base: 'arc' } });
+    ok('C2 review then train refusal hits owner limit', x.r.ownerRefusalLimit && events(x) === 'current:review,current:train', report(x));
+    x = await scenario('c2-review', { review: [REJ, D, REJ], train: [ride(12)] }, { train: true, task: { base: 'arc' } });
+    ok('C2 review of train fix cannot trigger corrective analysis', x.r.ownerRefusalLimit && events(x) === two &&
+      !x.trace.includes('analyst'), report(x));
+    x = await scenario('c3', { test: [RED(), RED()] });
+    ok('C3 two tester refusals hit owner limit', x.r.ownerRefusalLimit && x.r.counts.testerReds === 2 &&
+      events(x) === 'current:tester,current:tester', report(x));
+    x = await scenario('c4', {}, { noWindow: true, setup: 'decided' });
+    ok('C4 earlier approval and total >= 3 survive across starts', x.trace === 'pre>analyst' &&
+      x.row.count === 3 && x.row.decisions?.[0]?.run === 'earlier' && x.r.analysisHandoff, report(x));
+    x = await scenario('c5-active', {}, { setup: 'interrupted' });
+    ok('C5 active interrupted run retains its first verdict and blocks a new reservation',
+      /unsettled run/.test(x.why) && x.row.count === 1 && x.row.state === 'active' && events(x) === 'earlier:review', JSON.stringify(x));
+    x = await scenario('c5-restart', { review: [REJ] }, { setup: 'restart' });
+    ok('C5 cross-run review pair retains history and cannot trigger the exception', x.r.ownerRefusalLimit &&
+      x.trace === 'pre>prog>test>review' && events(x) === 'earlier:review,current:review', report(x));
+    x = await scenario('c5-ledger-restart', {}, { setup: 'restart', requestPair: true });
+    ok('C5 ledger denies a corrective pair requested explicitly across runs and keeps both events',
+      x.admission === 'owner' && x.row.count === 2 && x.row.state === 'idle' &&
+      events(x) === 'earlier:review,current:review', JSON.stringify(x));
+    const interrupted = () => new Promise((_resolve, reject) => setImmediate(() => reject(new Error('interrupted security review'))));
+    x = await scenario('c5-joint-interrupt', { sec: [interrupted] }, { task: { security: true } });
+    ok('C5 first joint verdict survives a second role interruption in both counters',
+      x.r.why === 'interrupted security review' && x.row.count === 1 && x.checkpoint?.counts.rejections === 1 &&
+      events(x) === 'current:review' && !x.trace.includes('analyst'), report(x));
+    x = await scenario('c7', { test: [GREEN, RED(), RED()] }, { noWindow: true, task: { prior: { testerReds: 1 } } });
+    ok('C7 other corrective analyses still return to the coordinator', x.r.analysisHandoff && x.r.counts.analyst === 'tester-red' &&
+      x.trace.endsWith('>test>analyst'), report(x));
+    x = await scenario('c8', { diff: [{ ok: true }, { ok: false, offending: ['changed'] }, { ok: false, offending: ['changed'] }] });
+    ok('C8 failed second post-check preserves verdicts without granting analysis', x.trace === pair && x.r.ownerRefusalLimit &&
+      events(x) === two && x.r.review.includes('changed'), report(x));
+    x = await scenario('c8-missing-security', { sec: [D, null] }, { task: { security: true } });
+    ok('C8 missing joint reply preserves the recorded ordinary rejection without granting analysis',
+      !x.trace.includes('analyst') && x.r.ownerRefusalLimit && events(x) === two, report(x));
+    for (const [id, test, full] of [['c10-red', RED(), false], ['c10-full', { ...GREEN, head: 'tester-change' }, true]]) {
+      x = await scenario(id, { test: [GREEN, GREEN, test] }, { noWindow: true, full });
+      ok(id + ' one red on the corrective pass stops without another programmer, review or train',
+        x.trace === pair + '>analyst>prog>test' && x.r.status === 'stopped' && x.r.counts.testerReds === 1 &&
+        x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' && x.row.count === 2, report(x));
+    }
+    for (const [mode, redStep, reason] of [
+      ['full', 'full-A1', 'full guard run'],
+      ['selection', 'select-A1', 'selection'],
+      ['quick', 'A1-0', 'quick checks']
+    ]) {
+      const prog = mode === 'quick' ? ['a', 'b', 'c'].map(c => ({ ...PROG, head: c.repeat(40) })) : standard().prog;
+      for (const noWindow of [false, true]) {
+        const id = 'g2-' + mode + (noWindow ? '-open' : '');
+        x = await scenario(id, { prog }, { [mode]: true, noWindow, redStep, task: { base: 'arc' } });
+        ok('G2 ' + mode + ' red on programmer A1 stops before another programmer or tester, window=' + !noWindow,
+          x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' && x.r.why.startsWith('after the analyst:') &&
+          x.r.why.includes(reason) && x.r.why.includes(mode === 'quick' ? 'guard regression' : 'A1') &&
+          (mode === 'quick' || x.r.full?.includes('exit 1') && x.r.full.includes(redStep + '.guards.txt')) &&
+          x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+          x.row.count === 2 && (noWindow ? !x.row.refusalWindows : x.r.ownerRefusalLimit && events(x) === two),
+          report(x));
+      }
+      const infrastructureStage = mode === 'quick' ? 'quick-checks' : mode;
+      const environmentReason = mode === 'quick' ? 'quick service unavailable' : 'exit 78';
+      x = await scenario('g2-' + mode + '-environment', { prog }, { [mode]: true, redStep, stepResult: 78, task: { base: 'arc' } });
+      ok('G2 ' + mode + ' environment on programmer A1 stops with its cause and unchanged refusal history',
+        x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' &&
+        x.r.infrastructureStage === infrastructureStage && x.r.environment?.includes(environmentReason) &&
+        x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+        x.row.state === 'idle' && x.row.count === 2 && events(x) === two && !x.row.decisions, report(x));
+
+      x = await scenario('g2-' + mode + '-green', { prog }, { [mode]: true, redStep, stepResult: 0,
+        train: mode === 'quick', task: { base: 'arc' } });
+      ok('G2 ' + mode + ' green on programmer A1 admits the tester and one final review',
+        x.trace === corrected && x.r.status === 'done' &&
+        (mode === 'full' || x.r.train?.verdict === 'green') &&
+        x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+        x.row.state === 'done' && x.row.count === 2 && events(x) === two, report(x));
+    }
+
+    // Keep both ordinary tester handoffs on the checked HEAD so A1 can reuse its result.
+    const sameProg = { ...PROG, head };
+    const sameTest = { ...GREEN, head };
+    const nextHead = 'f'.repeat(40);
+    const nextProg = { ...PROG, head: nextHead };
+    const nextTest = { ...GREEN, head: nextHead };
+    for (const [mode, step, cause] of [
+      ['full', 'full', 'full guard run'],
+      ['selection', 'select', 'selection']
+    ]) {
+      for (const noWindow of [false, true]) {
+        for (const variant of ['red', 'green', 'new-head', 'ordinary']) {
+          const ordinary = variant === 'ordinary';
+          const changed = variant === 'new-head';
+          const green = variant === 'green';
+          const prog = [sameProg];
+          if (!green) prog.push({ ...sameProg, commits: [], changedFiles: [] });
+          if (!ordinary) prog.push(sameProg, changed ? nextProg : sameProg);
+          const test = ordinary ? [sameTest] : [sameTest, sameTest, changed ? nextTest : sameTest];
+          const initial = step + '-1';
+          const expected = [initial];
+          if (changed) expected.push(step + '-A1');
+          if (mode === 'selection' && variant !== 'red') expected.push('train-1');
+          const id = 'g2-saved-' + mode + '-' + variant + (noWindow ? '-open' : '');
+          x = await scenario(id, { prog, test, ...(ordinary ? { review: [D] } : {}) },
+            { [mode]: true, noWindow, redStep: initial, stepResult: green ? 0 : 1, task: { base: 'arc' } });
+          const runs = x.checks.map(check => check.name).join('>');
+          const original = x.checks[0];
+          const explained = !green && x.logs.some(line => line.includes('explained without a commit')) &&
+            pOf(x, 'test').includes(original?.guards) && pOf(x, 'test').includes('exit 1') &&
+            (ordinary || pOf(x, 'test', 1).includes(original?.guards) && pOf(x, 'test', 1).includes('exit 1'));
+          const initialTrace = green ? pair : pair.replace('pre>prog', 'pre>prog>prog');
+          const counts = x.r.counts;
+          const common = runs === expected.join('>') && (mode !== 'full' || original?.head === head) &&
+            (green || explained) && counts?.testerReds === 0 && counts.trainReds === 0 && counts.rejections === 0 &&
+            x.row.count === (ordinary ? 0 : 2) && (noWindow ? !x.row.refusalWindows : ordinary || events(x) === two);
+          let outcome;
+          if (variant === 'red') {
+            outcome = x.trace === initialTrace + '>analyst>prog' && x.r.status === 'stopped' &&
+              x.r.why === 'after the analyst: the ' + cause + ' after programmer A1 is red' &&
+              x.r.full?.includes('exit 1') && x.r.full.includes(original?.log) && x.r.full.includes(original?.guards) &&
+              !x.r.environment && (noWindow || x.r.ownerRefusalLimit && x.r.decisionRequired);
+          } else {
+            outcome = x.trace === (ordinary ? 'pre>prog>prog>test>review' : initialTrace + '>analyst>prog>test>review') &&
+              x.r.status === 'done' && x.row.state === 'done' && (mode === 'full' || x.r.train?.verdict === 'green');
+            if (changed) outcome = outcome && pOf(x, 'test', 2).includes(x.checks[1]?.guards) &&
+              pOf(x, 'test', 2).includes('exit 0') && (mode !== 'full' || x.checks[1]?.head === nextHead);
+          }
+          ok('G2 saved ' + mode + ' ' + variant + ', window=' + !noWindow,
+            common && outcome && counts.analyst === (ordinary ? undefined : 'rejection'), report(x));
+        }
+
+        const id = 'g2-saved-' + mode + '-green-to-red' + (noWindow ? '-open' : '');
+        x = await scenario(id, { prog: [sameProg, sameProg, nextProg], test: [sameTest, sameTest] },
+          { [mode]: true, noWindow, redStep: step + '-A1', task: { base: 'arc' } });
+        const [original, fresh] = x.checks;
+        ok('G2 saved green ' + mode + ' gives way to a fresh red on the new HEAD, window=' + !noWindow,
+          x.checks.length === 2 && original.name === step + '-1' && original.head === head &&
+          fresh.name === step + '-A1' && fresh.head === nextHead &&
+          x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' &&
+          x.r.why === 'after the analyst: the ' + cause + ' after programmer A1 is red' &&
+          x.r.full?.includes('exit 1') && x.r.full.includes(fresh.log) && x.r.full.includes(fresh.guards) &&
+          !x.r.full.includes(original.guards) && !x.r.environment &&
+          x.r.counts.testerReds === 0 && x.r.counts.trainReds === 0 &&
+          x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+          x.row.count === 2 && (noWindow ? !x.row.refusalWindows : events(x) === two && x.r.decisionRequired),
+          report(x));
+      }
+    }
+
+    x = await scenario('g2-quick-ordinary', { prog: [sameProg, nextProg], test: [nextTest], review: [D] },
+      { quick: true, train: true, redStep: '1-0', task: { base: 'arc' } });
+    ok('G2 ordinary quick red retries before the tester and checks the new HEAD',
+      x.trace === 'pre>prog>prog>test>review' && x.r.status === 'done' && x.r.train?.verdict === 'green' &&
+      x.checks.map(check => check.name).join('>') === '1-0>1-1>train-1' &&
+      x.checks[0].head === head && x.checks[1].head === nextHead &&
+      pOf(x, 'prog', 1).includes('guard regression') && x.r.counts.testerReds === 0 && x.row.count === 0, report(x));
+  } finally {
+    if (savedHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = savedHome;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 (async () => {
   let x;
@@ -97,7 +550,6 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
     ['approved restart', { ...matrixTask, prior: { rejections: 3, mechanism: true } }, {}, CFG],
     ['mechanism', facts, { prog: [MECH, PROG] }, CFG],
     ['tester', withP({ testerReds: 1 }, facts), { prog: [PROG, P2], test: [RED(), GREEN] }, CFG],
-    ['review', facts, { prog: [PROG, P2, P3], test: [GREEN, GREEN, GREEN], review: [REJ, REJ, D] }, CFG],
     ['train', withP({ trainReds: 1 }, { ...facts, base: 'arc' }), { prog: [PROG, P2], test: [GREEN, GREEN], review: [D, D], train: [ride(11), ride(0)] }, ONE]
   ]) {
     x = await run({ pre: [PRE], analyst: [AN], prog: [PROG], test: [GREEN], review: [D], ...script }, task, cfg);
@@ -105,9 +557,15 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
       x.r.decisionRequired && x.r.analyst === AN.summary && x.trace.endsWith('>analyst'), J(x));
   }
   const evidence = { ...REJ, testsOnly: true };
-  x = await run({ pre: [PRE], prog: [PROG], test: [GREEN, GREEN], review: [evidence, D] }, facts);
-  ok('Codex: evidence-only rejection goes directly to tester and focused review', x.r.status === 'done'
-    && x.trace === 'pre>prog>test>review>test>review' && pOf(x, 'review', 1).includes('affected dependencies'), J(x));
+  x = await run({ pre: [PRE], prog: [PROG, P2], test: [GREEN, GREEN], review: [evidence, D] }, facts);
+  ok('A1 Codex: evidence-only rejection goes through programmer and independent tester to focused review', x.r.status === 'done'
+    && x.trace === 'pre>prog>test>review>prog>test>review' && pOf(x, 'prog', 1).includes('/d/review.md')
+    && pOf(x, 'prog', 1).includes('rej') && pOf(x, 'test', 1).includes('git diff T..P2')
+    && pOf(x, 'test', 1).includes('independent') && pOf(x, 'review', 1).includes('affected dependencies'), J(x));
+  x = await run({ pre: [PRE], prog: [PROG, { ...P2, status: 'blocked', questions: ['scope'] }], test: [GREEN], review: [evidence] }, facts);
+  ok('A5 Codex: programmer blocker on test finding prevents a tester round', x.trace === 'pre>prog>test>review>prog'
+    && x.r.why === 'programmer: an answer is needed', J(x));
+  await reviewRoutes(facts);
   x = await run({ pre: [PRE], prog: [PROG, P2], test: [GREEN, GREEN], review: [REJ, D] }, facts);
   ok('Codex: product rejection retains programmer and tester', x.r.status === 'done'
     && x.trace === 'pre>prog>test>review>prog>test>review', J(x));
@@ -120,6 +578,13 @@ const refused = (x, re) => x.r.status === 'stopped' && x.r.why === 'precondition
   // The coordinator supplies the gate. Role host, task JSON and project config cannot select it.
   const cycle = { pre: [PRE], prog: [PROG, P2, P3, P4], test: [GREEN, GREEN, GREEN, GREEN],
     review: [REJ, REJ, REJ, D], analyst: [AN] };
+  x = await run(cycle, facts);
+  ok('Codex-like task fields alone cannot grant an in-place corrective pass',
+    x.r.analysisHandoff && x.trace === 'pre>prog>test>review>prog>test>review>analyst', J(x));
+  x = await run(cycle, facts, CFG, undefined, { codex: true });
+  ok('Codex conductor without a ledger still bounds the corrective pass',
+    x.r.decisionRequired && x.r.counts.rejections === 1 &&
+    x.trace === 'pre>prog>test>review>prog>test>review>analyst>prog>test>review', J(x));
   const decisions = [];
   x = await run(cycle, T, CFG, (key) => decisions.push(key) >= 3);
   ok('Codex: the third rejection ends the task without a fourth programmer',

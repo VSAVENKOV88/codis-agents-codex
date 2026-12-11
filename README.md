@@ -361,8 +361,8 @@ of the config in a task's branch (`guardSubsetCommand`, `guardFiles`, `guardAlwa
 selection and the train only after the branch is merged into the arc. A chain started without a config file (the
 defaults) leaves the variable out, and `guards-all.sh` looks the config up from the worktree as before.
 
-Each role runs as its own agent; each task has its own git worktree. A second rejection for code stops the fix rounds: the next round
-starts with the analyst. Work on access, keys or cookies gets a security reviewer as well. A role that hits an open
+Each role runs as its own agent and each task has its own git worktree. In Codex, two checked ordinary rejections
+in the full review loop of one run can trigger one corrective analysis and fix round. Work on access, keys or cookies gets a security reviewer as well. A role that hits an open
 question writes it into its report for the coordinator and never answers it itself.
 
 ## Decisions live in three layers
@@ -1345,8 +1345,15 @@ No automatic `resume` is computed for a stopped task: the coordinator follows th
   and a change of the worktree by either stops the task.
 - **Rejection**: a fix round, then a second review. A rejection only for docs, guard wording or comments skips the
   tester: the second review reads the diff of the fix; when the fix touches files outside docs and guards, that review
-  confirms it changes no behaviour (`fixBehaviourUnchanged`), and only an unconfirmed fix gets a tester round. A second rejection for code brings the analyst into the same run for one more round; after that the
-  coordinator decides.
+  confirms it changes no behaviour (`fixBehaviourUnchanged`), and only an unconfirmed fix gets a tester round. In Codex,
+  `testsOnly` reports missing tests or evidence. The programmer fixes the findings from `review.md`, then the tester checks
+  the diff, affected cases, and independent guards and mutations before focused review.
+- **Codex corrective analysis** follows two checked ordinary rejections in the same full review loop when the task has
+  yet to use its corrective analyst. On security work both rounds also need a passing security verdict for this route.
+  An active two-refusal window must contain exactly the two review refusals from that run. The ledger keeps both events.
+  A ready analysis with no questions or split leads to one programmer, tester and review pass, followed by the train
+  on success. A substantive analysis requiring a decision returns to the coordinator with its result. A missing result
+  stops the task. Existing admission rules govern every successor.
 - **The integration train after the review** (with `guardSubsetCommand`; it replaces the coordinator's seam check after
   the second of parallel merges): one wait step runs `scripts/train.js ride` (enqueue the task with its branch, the
   head after the review, `base` and its folder, then wait, dispatching trains while it waits). A train is the arc head

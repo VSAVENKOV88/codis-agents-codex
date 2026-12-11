@@ -284,12 +284,20 @@ function open(expected, cfg, run, owner) {
       try { return consultation(source.t, current.head, fs.realpathSync(source.ctx.wt), source.checkRun) === source.check; }
       catch { return false; }
     },
-    reject(key) {
+    reject(key, _head, correctivePair = false) {
       // A workflow failure can still call finish. Never release a reservation after a lost verdict.
       uncertain.add(key);
       const stop = active(key, r => {
         r.count++;
-        return recordProductRefusal(r, 'review') ? 'owner' : r.count >= 3;
+        const ownerLimit = recordProductRefusal(r, 'review');
+        const limit = ownerLimit ? 'owner' : r.count >= 3;
+        const window = r.refusalWindows?.at(-1);
+        // The workflow checks both verdicts and its post-checks. The ledger proves
+        // that any active window contains exactly this run's two review refusals.
+        if (correctivePair === true && r.count === 2 && (!window ||
+            window.events.length === 2 && window.events.every(event => event.run === run && event.stage === 'review')))
+          return { correctivePair: true, limit };
+        return limit;
       });
       uncertain.delete(key);
       return stop;

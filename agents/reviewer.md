@@ -32,5 +32,7 @@ the change.
 
 - Verdict "done" or "rejected", every finding with file:line. Mark docsOnly only when every finding concerns docs,
   guard wording or comments.
+- In the Codex review schema, mark testsOnly only for missing tests or evidence within tester permissions.
+  The programmer receives the findings and the tester checks the fix and adds any needed independent guards and mutations.
 - When the scope asks for fixBehaviourUnchanged (a fix "for docs" that touches product files), set it true only if the
   diff of the fix changes comments, wording or docs alone; otherwise false, and the tester runs before done.

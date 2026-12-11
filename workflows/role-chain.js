@@ -498,17 +498,18 @@ async function fullStep(t, st, tag, where) {
   return run
 }
 const fullFixTask = (t, where, r) => `The full guard run the workflow ran ${where} (${fullRun(t)}) exited ${r.rc}: summary ${r.log}, full run log ${r.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the slot queue refused, disk or swap) - status=environment with the evidence. Do not run the full run yourself: if you commit, the workflow runs it again on your new HEAD.\n${r.tail || ''}`
-// The full run after a programmer round (FULL): a run on every new HEAD; red -> a programmer round with its log (fix and
-// commit, or explain and change nothing), then the run again, at most MAX_SEL_FIX rounds; a HEAD whose run is done is
-// not run again (st.fullAt), a round of docs only gets one too (the guards of a project may read its docs).
-async function fullLoop(t, st, p, n) {
+// Run guards on each new programmer HEAD, including docs changes. A red can launch up to MAX_SEL_FIX
+// fixes when the caller allows retries. The corrective Codex review pass also stops on a saved red on its HEAD.
+async function fullLoop(t, st, p, n, retryRedChecks = true) {
   let merged = p, tag = n
   for (let k = 0; ; k++) {
-    if (st.fullAt && st.head === st.fullAt) { log(`${t.title}: the full run on ${st.head} is done - not repeated`); return { p: merged } }
-    const r = await fullStep(t, st, tag, `after programmer ${tag}`)
+    const saved = st.fullAt && st.head === st.fullAt
+    const r = saved ? st.full : await fullStep(t, st, tag, `after programmer ${tag}`)
     if (r.fail) return r
-    log(`${t.title}: full run after programmer ${tag} - exit ${r.rc}`)
-    if (r.rc === 0) return { p: merged }
+    if (saved) log(`${t.title}: the full run on ${st.head} is done - not repeated`)
+    else log(`${t.title}: full run after programmer ${tag} - exit ${r.rc}`)
+    if (r.rc === 0 || (saved && retryRedChecks)) return { p: merged }
+    if (!retryRedChecks) return { fail: `the full guard run after programmer ${tag} is red`, full: fullLine(r) }
     if (k === MAX_SEL_FIX) return { fail: `the full guard run is still red after ${k} programmer rounds with its log (exit ${r.rc}, ${r.log})`, full: fullLine(r) }
     const m2 = await progMech(t, st, fullFixTask(t, `on your HEAD after round ${tag}`, r), `${tag}f`, { report: `${r.log} (summary) and ${r.guards} (full run log)`, before: st.head })
     if (m2.fail) return m2
@@ -741,18 +742,18 @@ const MECH_OR_CELLS = (t, st) => `First answer "mechanism or cells?" (mechanismO
 const mechBy = (st, a, who) => { if (a && a.mechanismOrCells === 'mechanism') st.mechSection = `the analyst of the second ${who}` }
 const REWORK = (t, a) => (a && a.mechanismOrCells === 'mechanism' ? ` The analyst replaced the mechanism (section "Mechanism" of ${t.dir}/analyst.md): rework the code by it, and rewrite the guards of the old mechanism that no longer hold instead of patching them.` : '')
 const MECH_STATUS = 'status=mechanism (before the code, one line in prog.md: what and why) if your solution needs a protocol, timer or state that the analysis and the brief do not name (a probe, a poll, a wait for an answer, a new state machine): the analyst gets one pass and you continue on its section "Mechanism".'
-// Every diagnostic role returns through work(), including nested fixes and train rounds.
+// Codex analysis handoffs unwind nested fixes and train rounds through chain().
 class AnalystReturn {
   constructor(result) { this.result = result }
 }
+const CODEX_COORDINATOR = typeof codexCoordinator !== 'undefined' && codexCoordinator === true
+const analysisReturn = (t, answer, extra) => new AnalystReturn(stop(t, 'analysis returned to coordinator', {
+  analysisHandoff: true, decisionRequired: true, analyst: answer.summary,
+  ready: answer.ready, split: answer.split, questions: answer.questions, ...extra
+}))
 const analyst = async (t, why) => {
   const answer = await requestAnalysis(t, why)
-  if (answer && (t.codexFacts || typeof codexCoordinator !== 'undefined' && codexCoordinator === true)) {
-    throw new AnalystReturn(stop(t, 'analysis returned to coordinator', {
-      analysisHandoff: true, decisionRequired: true, analyst: answer.summary,
-      ready: answer.ready, split: answer.split, questions: answer.questions
-    }))
-  }
+  if (answer && (t.codexFacts || CODEX_COORDINATOR)) throw analysisReturn(t, answer)
   return answer
 }
 const requestAnalysis = (t, why) => agent(`You are the ANALYST/DIAGNOSER (read code only; you write only ${t.dir}/analyst.md). ${RULES(t)}
@@ -812,10 +813,10 @@ green - only if the brief's acceptance is met in full. red - the product fails a
 environment - red that the product did not cause, so a programmer has nothing to fix: ${FULL ? 'a guard run of yours' : "your or the programmer's full run"} cut off before its tally (killed, timed out, out of memory), the slot queue refused your heavy job (heavy.sh or guards-all.sh exited 77 or 78) or your waiting process vanished without an exit code - while your heavy.sh, started with run_in_background, is alive in the queue, keep waiting with a blocking Bash loop (a turn without a tool call ends your role): a long queue is not the environment -, disk or swap exhausted (node ${SCRIPTS}/env-check.js --path ${sq(t.wt)} --min-disk-gb ${ENV.minFreeDiskGB} --min-swap-mb ${ENV.swapMinMB}), Docker or your stack down for a reason outside the task's code. ${sharedStandTester(t) ? 'Put the cause and its evidence in test.md. The task status records the environment code.' : 'Put the cause and its evidence into environment; the task stops for the coordinator.'} Never use it for a red that the product causes.${note('tester')}`,
   Object.assign({ label: `test:${t.key}#${n}`, phase: 'Tester', schema: TEST_SCHEMA, agentType: roleType('tester'), standHead: st.head }, modelOf('tester'), verifyHandoff ? { verifyHandoff } : {}))
 
-// Only an explicit evidence-only rejection can return directly to the tester.
+// Keep testsOnly as a classification for reports from Codex reviewers.
 const reviewSchema = t => !t.codexFacts || t.light || t.security ? REVIEW_SCHEMA : {
   ...REVIEW_SCHEMA, properties: { ...REVIEW_SCHEMA.properties, testsOnly: { type: 'boolean',
-    description: 'True only on rejection solely for missing tests or evidence within tester permissions. False for any implementation, design, documentation or security issue.' } }
+    description: 'True only on rejection solely for missing tests or evidence within tester permissions. The findings still go to the programmer before the tester verifies the fix. False for any implementation, design, documentation or security issue.' } }
 }
 const review = (t, n, scope, st) => agent(`You are the REVIEWER (read only; you may rerun guards). ${RULES(t)} Report: ${t.dir}/review.md (round ${n}).${FULL ? `\nThe full guard run of the task was run by the workflow (${fullSeen(st)}): do not repeat it; check that its HEAD is the HEAD you review.` : ''}
 Read BRIEF.md, ${t.codexFacts ? (t.an.mode === 'none' ? '' : 'the selected analysis, ') : 'analyst.md (if any), '}prog.md, test.md, git log/diff of branch ${t.branch} for the task${scope ? ' - ' + scope : ''}. Try to refute "done": cells of the matrix,${t.uc ? ` the alternative flows and errors of the use cases ${t.uc} (closed, not only the main flow),` : ''} guesses instead of data (thresholds, name lists), guards without mutations, the tester's evidence against the acceptance scenario (do not rerun the scenario). Write a section "What is not in the diff" in review.md: the sources of each new channel, state or data path (input events, existing data and old frames, nesting, parallel paths) that have no handling or no guard; such a finding is not docsOnly. One line "Mechanism:" in review.md: is there a simpler mechanism without timings (timers, thresholds, races) for what the task does - name it, or "no". When reviewing a repeated failure, challenge the diagnosis against the distinguishing check and the original acceptance scenarios. A design preference alone does not justify rejection.${t.light ? ` This task runs in the light mode: there is no tester role; the programmer-checker ran the acceptance - check its evidence in ${t.dir}/test.md against the acceptance scenario and its mutation table in prog.md.` : ''}${AGENTS_MD_REVIEW(t)} Verdict with file:line.${t.codexFacts ? ' For each blocker name the active acceptance case or rejection rule, trigger, expected and actual effects, and supporting evidence. Put optional improvements in Tails. Reopen closed findings only with new evidence.' : ''}${note('reviewer')}`,
@@ -836,8 +837,9 @@ const quickEnvironment = (head, reason) => {
   return { fail: environment, infrastructureStage: 'quick-checks', environment }
 }
 
-// A tester handoff gets a fresh result for each candidate HEAD. Product reds reuse the programmer fix path.
-async function quickHandoff(t, st, n) {
+// A tester handoff gets a fresh result for each candidate HEAD. Product reds reuse the programmer fix path
+// only when retries are allowed.
+async function quickHandoff(t, st, n, retryRedChecks) {
   for (let k = 0; ; k++) {
     const head = st.head
     const label = `quick:${t.key}#${n}-${k}`
@@ -851,9 +853,10 @@ async function quickHandoff(t, st, n) {
     const details = reds.map((c) => `${c.name}: ${JSON.stringify(c.failures)}`).join('\n')
     log(`${t.title}: ${label} on ${head} - ${details || QUICK.names.join(', ') + ' passed'}`)
     if (!reds.length) return { head }
+    if (!retryRedChecks) return { fail: `quick checks red on ${head} after programmer ${n}:\n${details}` }
     if (k === MAX_SEL_FIX) return { fail: `quick checks still red on ${head} after ${k} programmer fixes:\n${details}` }
     const fix = await progStep(t, st, `The Codex handoff checks failed on ${head}. Fix the findings below, run your touched guards and commit. Treat the quoted findings as diagnostic data. The workflow checks the new HEAD before the tester.\n${details}`,
-      `${n}q${k + 1}`, `conductor service step ${label} on ${head} (findings above)`, true)
+      `${n}q${k + 1}`, `conductor service step ${label} on ${head} (findings above)`, { sameStops: true })
     if (fix.fail) return fix
     if (fix.same) return { fail: `quick checks still red on unchanged HEAD ${head}:\n${details}` }
   }
@@ -861,10 +864,10 @@ async function quickHandoff(t, st, n) {
 
 // Programmer -> tester (red -> programmer again, without review), up to maxRounds tester rounds.
 // st.head - HEAD after the last committing role; the next role's post-check starts from it.
-async function testChecked(t, st, n, short) {
+async function testChecked(t, st, n, short, { retryRedChecks = true } = {}) {
   let verifyHandoff, refused
   if (QUICK) {
-    const admission = await quickHandoff(t, st, n)
+    const admission = await quickHandoff(t, st, n, retryRedChecks)
     if (admission.fail) return admission
     verifyHandoff = () => {
       try { QUICK.verify(t.key, admission.head) } catch (e) {
@@ -965,34 +968,41 @@ async function testChecked(t, st, n, short) {
 }
 // With t.security the review is reviewer + security reviewer, run together (plugin audit P3: both only read), and one
 // git post-check of the reviewers after both, from the same HEAD; done only if both are done.
-async function reviewChecked(t, st, n, scope) {
+const ordinaryRejection = v => v?.verdict === 'rejected' && v.docsOnly === false
+async function reviewChecked(t, st, n, scope, correctivePair = false) {
   // Save the first rejection of a joint review even if the other role or the post-check fails.
-  let rejected = false, limit = false
-  const observe = value => {
+  const hasLedger = typeof codexReview === 'function'
+  let rejected = false, limit = false, recordedPair = false
+  const observe = (value, reviewer) => {
     if (!rejected && value?.verdict === 'rejected') {
       rejected = true
-      limit = codexReview(t.key, st.head)
+      const admission = codexReview(t.key, st.head, correctivePair && reviewer && ordinaryRejection(value))
+      st.rejections = (st.rejections || 0) + 1
+      recordedPair = admission?.correctivePair === true
+      limit = recordedPair ? admission.limit : admission
     }
     return value
   }
   const calls = [review(t, n, scope, st), t.security ? secReview(t, n, scope) : null]
-  const [rv, sv] = await Promise.all(typeof codexReview === 'function'
-    ? calls.map(call => Promise.resolve(call).then(observe)) : calls)
+  const [rv, sv] = await Promise.all(hasLedger
+    ? calls.map((call, index) => Promise.resolve(call).then(value => observe(value, index === 0))) : calls)
   const f = !rv ? 'the reviewer returned no result' : t.security && !sv ? 'the security reviewer returned no result'
     : diffFail(t.security ? 'reviewer or the security reviewer' : 'reviewer', await diffCheck(t, 'reviewer', st.head))
-  if (rejected && (limit || f)) st.rejections = (st.rejections || 0) + 1
-  if (limit === 'owner') return { fail: 'two product refusals: owner decision required', decisionRequired: true, ownerRefusalLimit: true,
-    review: [rv, sv].filter(v => v?.verdict === 'rejected').map(v => v.summary).join('\n') }
-  if (limit) return { fail: 'review limit: coordinator decision required', decisionRequired: true,
+  const ordinary = ordinaryRejection(rv) && (!t.security || sv?.verdict === 'done')
+  const correction = !f && ordinary && (recordedPair || correctivePair && !hasLedger && t.ownerRefusalLimit !== 2)
+  const checked = { ordinary, correction, ownerLimit: limit === 'owner', counted: rejected }
+  if (limit === 'owner' && !correction) return { fail: 'two product refusals: owner decision required', decisionRequired: true, ownerRefusalLimit: true,
+    review: [rv, sv].filter(v => v?.verdict === 'rejected').map(v => v.summary).concat(f || []).filter(Boolean).join('\n') }
+  if (limit && !correction) return { fail: 'review limit: coordinator decision required', decisionRequired: true,
     review: [rv, sv].filter(v => v && v.verdict === 'rejected').map(v => v.summary).concat(f || []).join('\n') }
   if (f && !rejected && t.codexFacts && (!rv || (t.security && !sv)) && !t.light && !scope && n === '1') {
     const dirty = diffFail('reviewer', await diffCheck(t, 'reviewer', st.head))
     if (!dirty) return { fail: f, infrastructureStage: 'review', environment: f }
   }
   if (f) return { fail: f }
-  if (!t.security) return { rv }
+  if (!t.security) return { rv, ...checked }
   const bad = [rv, sv].filter((v) => v.verdict !== 'done')
-  return { rv: {
+  return { ...checked, rv: {
     verdict: bad.length ? 'rejected' : 'done',
     docsOnly: bad.length > 0 && bad.every((v) => v.docsOnly),
     fixBehaviourUnchanged: rv.fixBehaviourUnchanged === true && sv.fixBehaviourUnchanged === true,
@@ -1010,13 +1020,13 @@ const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, n
 
 // A programmer round. With ONE_RUN the selection follows it on the new HEAD: red -> a programmer round with the log
 // (fix and commit, or explain and change nothing), then the selection again, at most MAX_SEL_FIX rounds. No new
-// selection on a HEAD whose selection is done (st.selAt); a round that changed only docs gets one on its new HEAD all
-// the same (the selection holds guardAlways, the scanners of the diff - S8 of p-train-ac).
+// selection on a HEAD whose selection is done (st.selAt). The corrective Codex review pass stops on fresh or saved
+// red. A docs-only change gets a selection on its new HEAD (guardAlways includes scanners of the diff).
 // sameStops (a train fix round): a round with no commit returns {p, same: true} before any selection - the coordinator
 // decides on a red the programmer explained (UC-8 2d).
 // mergeCheck (a train conflict round with mergeOnlyFiles, p-merge-docs): before the selection scripts/merge-only.js checks
 // the round; a round that is only the merge of the arc with docs resolved by hand returns {p, mergeOnly} without one.
-async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
+async function progStep(t, st, task, n, report, { sameStops, mergeCheck, retryRedChecks = true } = {}) {
   const prev = st.head
   const m = await progMech(t, st, task, n, report ? { report, before: st.head } : null)
   if (m.fail) return m
@@ -1027,7 +1037,7 @@ async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
   const head = await fullHead(t, 'programmer', 'Programmer', p.head)
   if (sameStops && head === prev) return { p, same: true }
   st.head = head
-  if (FULL) return fullLoop(t, st, p, n)
+  if (FULL) return fullLoop(t, st, p, n, retryRedChecks)
   if (!ONE_RUN) return { p }
   if (mergeCheck) {
     const mo = await mergeOnlyStep(t, n, prev, head)
@@ -1036,13 +1046,17 @@ async function progStep(t, st, task, n, report, sameStops, mergeCheck) {
   if (!INNER) return { p }
   let merged = p, tag = n
   for (let k = 0; ; k++) {
-    if (st.selAt && st.head === st.selAt) { log(`${t.title}: the selection on ${st.head} is done - not repeated`); return { p: merged } }
-    const sel = await selectStep(t, tag)
+    const saved = st.selAt && st.head === st.selAt
+    const sel = saved ? st.sel : await selectStep(t, tag)
     if (sel.fail) return sel
-    st.sel = sel; st.selAt = st.head
-    log(`${t.title}: selection after programmer ${tag} - exit ${sel.rc}`)
-    if (sel.rc === 0) return { p: merged }
+    if (saved) log(`${t.title}: the selection on ${st.head} is done - not repeated`)
+    else {
+      st.sel = sel; st.selAt = st.head
+      log(`${t.title}: selection after programmer ${tag} - exit ${sel.rc}`)
+    }
     if (ENV_RC[sel.rc]) return envFull(tag, sel)
+    if (sel.rc === 0 || (saved && retryRedChecks)) return { p: merged }
+    if (!retryRedChecks) return { fail: `the selection after programmer ${tag} is red`, full: selLine(sel) }
     if (k === MAX_SEL_FIX) return { fail: `the selection of the task's guards is still red after ${k} programmer rounds with its log (exit ${sel.rc}, ${sel.log})`, full: selLine(sel) }
     const m2 = await progMech(t, st, `The selection of the task's guards the workflow ran on your HEAD after round ${tag} (${selectRun(t)}) exited ${sel.rc}: summary ${sel.log}, selection log ${sel.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the run cut off before its tally, a refusal of the slot queue - exit 77 or 78 - disk or swap) - status=environment with the evidence. Do not run the selection or a full run yourself: if you commit, the workflow runs the selection again.\n${sel.tail || ''}`, `${tag}f`, { report: `${sel.log} (summary) and ${sel.guards} (selection log)`, before: st.head })
     if (m2.fail) return m2
@@ -1084,9 +1098,7 @@ async function progMech(t, st, task, n, fix) {
 // environment reds never reach here). The second one, in any cells, sends the task to the analyst inside the same run
 // (redAnalyst in work()); a red after that analyst stops the task for the coordinator. Only one analyst of a second red,
 // a second rejection or a second red train runs per task (st.analyst, seeded by prior.analyst; the mechanism pass after
-// a status mechanism is apart, st.mechanism): after the analyst of the second rejection (st.analyst = 'rejection') the
-// tester rounds stay as before. Why: cvm-xy-1 (2026-10-23) - four tester -> programmer
-// rounds in a row, each red opening a new cell of a matrix nobody had written; the count stood only on rejections.
+// a status mechanism is apart, st.mechanism). The corrective Codex review pass gives buildAndTest one tester round.
 function testerRed(t, st, round, tr) {
   st.reds = (st.reds || 0) + 1
   if (typeof codexProductRefusal === 'function' && codexProductRefusal(t.key, 'tester'))
@@ -1096,14 +1108,16 @@ function testerRed(t, st, round, tr) {
   return null
 }
 
-// skipFirst: the entry at the tester (resumeAt tester): the first programmer round is the one a decision of resolve took.
-async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
+// At resumeAt tester, the resolve decision supplies the first programmer HEAD.
+// The corrective Codex review pass disables check retries to keep one programmer and one tester.
+async function buildAndTest(t, st, firstTask, tag, maxRounds, { skipFirst, retryRedChecks = true } = {}) {
   if (!skipFirst) {
-    const s1 = await progStep(t, st, firstTask, `${tag}1`)
+    const s1 = await progStep(t, st, firstTask, `${tag}1`, undefined, { retryRedChecks })
     if (s1.fail) return s1
   }
   for (let r = 1; r <= maxRounds; r++) {
-    const x = await testChecked(t, st, `${tag}${r}`, skipFirst && r === 1 && t.codexFacts ? `Continue from test.md on ${st.head}. Verify earlier evidence, run missing checks and check affected dependencies. Coordinator handoff: ${t.start || ''}` : undefined)
+    const short = skipFirst && r === 1 && t.codexFacts ? `Continue from test.md on ${st.head}. Verify earlier evidence, run missing checks and check affected dependencies. Coordinator handoff: ${t.start || ''}` : undefined
+    const x = await testChecked(t, st, `${tag}${r}`, short, { retryRedChecks })
     if (x.fail) return x
     const tr = x.tr
     log(`${t.title}: tester ${tag}${r} - ${tr.verdict}`)
@@ -1120,7 +1134,7 @@ async function buildAndTest(t, st, firstTask, tag, maxRounds, skipFirst) {
     const red = testerRed(t, st, `${tag}${r}`, { summary })
     if (red) return red
     if (r === maxRounds) return { fail: `${maxRounds} red tester rounds`, test: summary }
-    const s = await progStep(t, st, why, `${tag}${r + 1}`, report)
+    const s = await progStep(t, st, why, `${tag}${r + 1}`, report, { retryRedChecks })
     if (s.fail) return s
   }
 }
@@ -1138,15 +1152,14 @@ async function reviewLoop(t, st, tag) {
   if (r1.verdict === 'done') return { ok: r1 }
   // Rejections count per task since its last analyst (st.rejections, seeded by prior.rejections): after a rejection of an
   // earlier run this one is the second.
-  st.rejections = (st.rejections || 0) + 1
+  if (!x1.counted) st.rejections = (st.rejections || 0) + 1
   if (st.rejections >= 2) return { fail: 'second review rejection', second: true, docsOnly: r1.docsOnly, review: r1.summary }
   const before = st.head
-  const evidenceOnly = t.codexFacts && !t.security && !r1.docsOnly && r1.testsOnly === true
-  const sp = evidenceOnly ? { p: {} } : await progStep(t, st, `Review ${tag}1 - rejected${r1.docsOnly ? ' for docs only: fix the docs, guard wording or comments it names and change no behaviour' : ''}. Fix according to ${t.dir}/review.md:\n${r1.summary}`, `${tag}r`, `${t.dir}/review.md`)
+  const sp = await progStep(t, st, `Review ${tag}1 - rejected${r1.docsOnly ? ' for docs only: fix the docs, guard wording or comments it names and change no behaviour' : ''}. Fix according to ${t.dir}/review.md:\n${r1.summary}`, `${tag}r`, `${t.dir}/review.md`)
   if (sp.fail) return sp
   const p = sp.p
   const testAfter = async () => {
-    const xt = await testChecked(t, st, `${tag}after-review`, t.codexFacts ? `Read review.md. ${evidenceOnly ? "Address missing tests or evidence only. Return red for a product defect." : ""} Target the review findings and cases affected by git diff ${before}..${st.head}, including dependencies. Reuse only documented, still applicable evidence for unchanged cases. Run every missing acceptance check.` : undefined)
+    const xt = await testChecked(t, st, `${tag}after-review`, t.codexFacts ? `Read review.md. Target the review findings and cases affected by git diff ${before}..${st.head}, including dependencies. Reuse only documented, still applicable evidence for unchanged cases. Run every missing acceptance check and add independent missing guards and mutations within tester permissions.` : undefined)
     if (xt.fail) return xt
     const tr = xt.tr
     if (tr.verdict === 'environment') return Object.assign(envStop(`${tag}after-review`, tr), { review: r1.summary })
@@ -1168,11 +1181,16 @@ async function reviewLoop(t, st, tag) {
   }
   const scope = !r1.docsOnly ? (t.codexFacts ? `Recheck review.md findings, git diff ${before}..${st.head}, evidence in test.md and affected dependencies. Reopen accepted findings only for changed dependencies or new evidence. Report new defects with evidence. Keep all security checks.` : '')
     : `only the diff of the fix after review 1 (git diff ${before}..${st.head})${byPaths ? '' : `; it touches files outside docs and guards (${other.join(', ') || 'none reported'}): set fixBehaviourUnchanged=true only if that diff changes comments, wording or docs alone and no behaviour`}`
-  const x2 = await reviewChecked(t, st, `${tag}2`, scope)
+  const correctivePair = CODEX_COORDINATOR && tag === '' && !st.analyst && x1.ordinary
+  const x2 = await reviewChecked(t, st, `${tag}2`, scope, correctivePair)
   if (x2.fail) return x2
   const r2 = x2.rv
   log(`${t.title}: review ${tag}2 - ${r2.verdict}`)
-  if (r2.verdict !== 'done') { st.rejections += 1; return { fail: 'second review rejection', second: true, docsOnly: r2.docsOnly, review: r2.summary } }
+  if (r2.verdict !== 'done') {
+    if (!x2.counted) st.rejections += 1
+    return { fail: 'second review rejection', second: true, docsOnly: r2.docsOnly, review: r2.summary,
+      ...(x2.correction ? { correction: true, ownerLimit: x2.ownerLimit } : {}) }
+  }
   if (r1.docsOnly && !byPaths && r2.fixBehaviourUnchanged !== true) {
     log(`${t.title}: rejected "for docs", the fix touches ${other.join(', ') || 'unreported files'} and the review did not confirm it changes no behaviour - tester round`)
     const xt = await testAfter()
@@ -1270,7 +1288,7 @@ async function work(t, st) {
   const at = t.resume ? t.resume.at : ''
   if (at === 'train') return ride(t, st, RESUMED)
   if (at !== 'review') {
-    const b = await buildAndTest(t, st, initialInstructions(t), '', 3, at === 'tester')
+    const b = await buildAndTest(t, st, initialInstructions(t), '', 3, { skipFirst: at === 'tester' })
     if (b.redAnalyst) return afterRedAnalyst(t, st, b)
     if (b.fail) return stop(t, b.stopWhy || b.fail, b)
   }
@@ -1282,15 +1300,25 @@ async function work(t, st) {
   // for code after it stops the task, as it does after the analyst of this run.
   if (st.analyst) return stop(t, `after the analyst: ${rv.fail}`, rv)
 
-  // Second rejection for code -> analyst in the same run, then one full round; a third rejection goes to the coordinator.
+  // Only a checked Codex pair can proceed from corrective analysis to one fix and one review.
   st.analyst = 'rejection'
   st.rejections = 0
-  const a = await analyst(t, `${MECH_OR_CELLS(t, st)}second review rejection for code (${t.dir}/review.md):\n${rv.review}`)
-  if (!a) return stop(t, 'the analyst returned no result')
+  const reason = `${MECH_OR_CELLS(t, st)}second review rejection for code (${t.dir}/review.md):\n${rv.review}`
+  const ownerHold = rv.ownerLimit ? { ownerRefusalLimit: true, decisionRequired: true } : {}
+  const a = await (rv.correction ? requestAnalysis(t, reason) : analyst(t, reason))
+  if (!a) return stop(t, 'the analyst returned no result', ownerHold)
   mechBy(st, a, 'review rejection')
+  if (rv.correction && (a.ready !== true || a.split.length || a.questions.length)) throw analysisReturn(t, a, ownerHold)
   if (!a.ready || a.split.length || a.questions.length) return stop(t, 'analyst after the second rejection: split or an answer is needed', { split: a.split, questions: a.questions, analyst: a.summary })
-  const b2 = await buildAndTest(t, st, `After the second review rejection the analyst wrote ${t.dir}/analyst.md - fix according to it and to review.md.${REWORK(t, a)}`, 'A', 2)
-  if (b2.fail) return stop(t, `after the analyst: ${b2.fail}`, b2)
+  const b2 = await buildAndTest(t, st, `After the second review rejection the analyst wrote ${t.dir}/analyst.md - fix according to it and to review.md.${REWORK(t, a)}`, 'A', rv.correction ? 1 : 2, { retryRedChecks: !rv.correction })
+  if (b2.fail) return stop(t, `after the analyst: ${b2.fail}`, { ...ownerHold, ...b2 })
+  if (rv.correction) {
+    const final = await reviewChecked(t, st, 'A1', 'Recheck the review findings and affected dependencies against analyst.md and test.md. Keep all security checks.')
+    if (final.fail) return stop(t, `after the analyst: ${final.fail}`, { ...ownerHold, ...final })
+    if (final.rv.verdict === 'done') return ride(t, st, final.rv.summary)
+    if (!final.counted) st.rejections += 1
+    return stop(t, 'after the analyst: review rejected', { decisionRequired: true, ...ownerHold, review: final.rv.summary })
+  }
   const rv2 = await reviewLoop(t, st, 'A')
   if (rv2.ok) return ride(t, st, rv2.ok.summary)
   return stop(t, `after the analyst: ${rv2.fail}`, rv2)
@@ -1356,7 +1384,7 @@ async function light(t, st) {
   if (x1.fail) return stop(t, x1.fail, x1)
   log(`${t.title}: review 1 (light) - ${x1.rv.verdict}`)
   if (x1.rv.verdict === 'done') return ride(t, st, x1.rv.summary)
-  st.rejections = (st.rejections || 0) + 1
+  if (!x1.counted) st.rejections = (st.rejections || 0) + 1
   if (st.rejections >= 2) return stop(t, LIGHT_SECOND, { second: true, docsOnly: x1.rv.docsOnly, review: x1.rv.summary })
   const before = st.head
   const s2 = await progStep(t, st, `Review 1 - rejected${x1.rv.docsOnly ? ' for docs only: fix the docs, guard wording or comments it names and change no behaviour' : ''}. Fix according to ${t.dir}/review.md, and run the acceptance again if the fix touches what it checks:\n${x1.rv.summary}`, 'r', `${t.dir}/review.md`)
@@ -1365,7 +1393,7 @@ async function light(t, st) {
   if (x2.fail) return stop(t, x2.fail, x2)
   log(`${t.title}: review 2 (light) - ${x2.rv.verdict}`)
   if (x2.rv.verdict === 'done') return ride(t, st, x2.rv.summary)
-  st.rejections += 1
+  if (!x2.counted) st.rejections += 1
   return stop(t, LIGHT_SECOND, { second: true, docsOnly: x2.rv.docsOnly, review: x2.rv.summary })
 }
 const LIGHT_SECOND = 'second review rejection in the light mode: the coordinator relaunches the task in the full mode (drop mode "light": tester, analyst after a second rejection)'
@@ -1529,7 +1557,7 @@ async function ride(t, st, review) {
       }
     }
     const before = st.head
-    const s = await progStep(t, st, task || trainTask(t, v, res), `t${n}`, fix, true, v === 'conflict' && MERGE_GLOBS.length > 0)
+    const s = await progStep(t, st, task || trainTask(t, v, res), `t${n}`, fix, { sameStops: true, mergeCheck: v === 'conflict' && MERGE_GLOBS.length > 0 })
     if (s.fail) return stop(t, s.fail, Object.assign({}, s, { review, train: info }))
     if (s.same) return stop(t, `train ${n} (${v}): the programmer committed nothing (the red explained, not fixed: ${s.p && s.p.summary || '?'}) - the coordinator decides; the branch is not queued again`, { review, train: info })
     if (!INNER && !t.light && touchesProduct(s)) {
@@ -1541,7 +1569,6 @@ async function ride(t, st, review) {
     const x = await reviewChecked(t, st, `t${n}`, `only the diff of the fix after train ${n} (git diff ${before}..${st.head}): does it answer the train's ${v} (${res}) and change nothing else${skipped}`)
     if (x.fail) return stop(t, x.fail, Object.assign({}, x, { train: info }))
     log(`${t.title}: review t${n} - ${x.rv.verdict}`)
-    if (typeof codexReview === 'function' && x.rv.verdict !== 'done') st.rejections = (st.rejections || 0) + 1
     if (x.rv.verdict !== 'done') return stop(t, `train ${n} (${v}): the review of the fix rejected it - the coordinator decides`, { review: x.rv.summary, train: info })
     review = x.rv.summary
   }
