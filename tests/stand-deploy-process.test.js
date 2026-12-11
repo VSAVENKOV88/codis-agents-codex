@@ -353,54 +353,58 @@ test('D01 waits for marker publication before entering the medium slot', { timeo
   assert.equal(f.effects().length, 1);
 });
 
-test('D09/12/14 and G1–G2 verify the configured project receipt independently of command and release codes', { timeout: 24_000 }, async t => {
+test('D09/12/14 and G1–G2 verify the configured project receipt independently of command and release codes', { timeout: 2 * 24_000 }, async t => {
   const f = fixture(t);
   const owner = await f.service();
   const generation = await owner.take();
-  assert.equal((await owner.send('deploy', 'seed', generation)).rc, 0);
-  for (const mode of ['store', 'status', 'commit', 'prefix', 'holder', 'wt', 'link', 'broken', 'old']) {
-    fs.rmSync(f.trusted.receipt, { force: true });
-    if (mode === 'old') {
-      put(f.trusted.receipt, JSON.stringify({ status: 'ok', commit: f.headSha, holder: 'old', wt: f.effects()[0].wt }));
+  await t.test('D09/14 receipt validation and command outcome', { timeout: 24_000 }, async () => {
+    assert.equal((await owner.send('deploy', 'seed', generation)).rc, 0);
+    for (const mode of ['store', 'status', 'commit', 'prefix', 'holder', 'wt', 'link', 'broken', 'old']) {
+      fs.rmSync(f.trusted.receipt, { force: true });
+      if (mode === 'old') {
+        put(f.trusted.receipt, JSON.stringify({ status: 'ok', commit: f.headSha, holder: 'old', wt: f.effects()[0].wt }));
+      }
+      put(f.field('mode'), mode);
+      const result = await owner.cli('deploy', mode, generation);
+      assert.equal(result.rc, 75, mode);
+      assert.equal(result.cleanup, 'unconfirmed', mode);
+      assert.equal(result.operationRc, 0, mode);
+      assert.equal(result.clean, false, mode);
+      assert.equal(result.commit, undefined, mode);
+      assert.equal(result.address, undefined, mode);
     }
-    put(f.field('mode'), mode);
-    const result = await owner.cli('deploy', mode, generation);
-    assert.equal(result.rc, 75, mode);
-    assert.equal(result.cleanup, 'unconfirmed', mode);
-    assert.equal(result.operationRc, 0, mode);
-    assert.equal(result.clean, false, mode);
-    assert.equal(result.commit, undefined, mode);
-    assert.equal(result.address, undefined, mode);
-  }
-  assert.equal(f.effects().length, 10);
-  put(f.field('mode'), '');
-  put(f.field('code'), '11');
-  const failed = await owner.cli('deploy', 'failed', generation);
-  assert.equal(failed.rc, 11);
-  assert.equal(failed.operationRc, 11);
-  assert.equal(failed.commit, undefined);
-  assert.equal(failed.address, undefined);
-  for (const [commandRc, close] of [[11, false], [0, true], [0, false], [11, true]]) {
-    const callId = commandRc === 11 && !close ? 'owner' : 'owner-' + commandRc + '-' + close;
-    const call = callId === 'owner' ? owner : await f.service(callId);
-    const token = call === owner ? generation : await call.take();
-    if (call !== owner) {
-      put(f.field('mode'), 'broken');
-      put(f.field('code'), String(commandRc));
-      assert.equal((await call.send('deploy', 'error', token)).operationRc, commandRc);
+    assert.equal(f.effects().length, 10);
+    put(f.field('mode'), '');
+    put(f.field('code'), '11');
+    const failed = await owner.cli('deploy', 'failed', generation);
+    assert.equal(failed.rc, 11);
+    assert.equal(failed.operationRc, 11);
+    assert.equal(failed.commit, undefined);
+    assert.equal(failed.address, undefined);
+  });
+  await t.test('D12 release and close preserve the operation result on reset failure', { timeout: 24_000 }, async () => {
+    for (const [commandRc, close] of [[11, false], [0, true], [0, false], [11, true]]) {
+      const callId = commandRc === 11 && !close ? 'owner' : 'owner-' + commandRc + '-' + close;
+      const call = callId === 'owner' ? owner : await f.service(callId);
+      const token = call === owner ? generation : await call.take();
+      if (call !== owner) {
+        put(f.field('mode'), 'broken');
+        put(f.field('code'), String(commandRc));
+        assert.equal((await call.send('deploy', 'error', token)).operationRc, commandRc);
+      }
+      put(f.field('fail-reset'));
+      const result = close ? await call.close() : await call.send('release', 'release', token);
+      assert.equal(result.rc, 1);
+      assert.equal(result.cleanup, 1);
+      assert.equal(result.operationRc, commandRc);
+      assert.equal(result.clean, false);
+      assert.equal(result.phase, 'released');
+      const holder = f.commands.find(command => command.args[2] === 'take' && command.callId === callId);
+      await holder.child.closed;
+      assert.equal(ps(holder.pid), '');
+      fs.unlinkSync(f.field('fail-reset'));
     }
-    put(f.field('fail-reset'));
-    const result = close ? await call.close() : await call.send('release', 'release', token);
-    assert.equal(result.rc, 1);
-    assert.equal(result.cleanup, 1);
-    assert.equal(result.operationRc, commandRc);
-    assert.equal(result.clean, false);
-    assert.equal(result.phase, 'released');
-    const holder = f.commands.find(command => command.args[2] === 'take' && command.callId === callId);
-    await holder.child.closed;
-    assert.equal(ps(holder.pid), '');
-    fs.unlinkSync(f.field('fail-reset'));
-  }
+  });
 });
 
 test('D14 the receipt directory must remain the one bound at service startup', { timeout: 15_000 }, async t => {
