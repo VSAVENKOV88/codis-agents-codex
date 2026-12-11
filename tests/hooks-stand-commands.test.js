@@ -21,7 +21,7 @@ const deny = reason => ({
   },
 });
 
-test('4.2б: Bash PreToolUse fixture', async t => {
+test('Bash PreToolUse fixture for direct stand commands', async t => {
   const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-stand-')));
   let service;
   t.after(async () => {
