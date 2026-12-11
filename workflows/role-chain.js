@@ -499,15 +499,16 @@ async function fullStep(t, st, tag, where) {
 }
 const fullFixTask = (t, where, r) => `The full guard run the workflow ran ${where} (${fullRun(t)}) exited ${r.rc}: summary ${r.log}, full run log ${r.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the slot queue refused, disk or swap) - status=environment with the evidence. Do not run the full run yourself: if you commit, the workflow runs it again on your new HEAD.\n${r.tail || ''}`
 // Run guards on each new programmer HEAD, including docs changes. A red can launch up to MAX_SEL_FIX
-// fixes when the caller allows retries. The corrective Codex review pass stops on red.
+// fixes when the caller allows retries. The corrective Codex review pass also stops on a saved red on its HEAD.
 async function fullLoop(t, st, p, n, retryRedChecks = true) {
   let merged = p, tag = n
   for (let k = 0; ; k++) {
-    if (st.fullAt && st.head === st.fullAt) { log(`${t.title}: the full run on ${st.head} is done - not repeated`); return { p: merged } }
-    const r = await fullStep(t, st, tag, `after programmer ${tag}`)
+    const saved = st.fullAt && st.head === st.fullAt
+    const r = saved ? st.full : await fullStep(t, st, tag, `after programmer ${tag}`)
     if (r.fail) return r
-    log(`${t.title}: full run after programmer ${tag} - exit ${r.rc}`)
-    if (r.rc === 0) return { p: merged }
+    if (saved) log(`${t.title}: the full run on ${st.head} is done - not repeated`)
+    else log(`${t.title}: full run after programmer ${tag} - exit ${r.rc}`)
+    if (r.rc === 0 || (saved && retryRedChecks)) return { p: merged }
     if (!retryRedChecks) return { fail: `the full guard run after programmer ${tag} is red`, full: fullLine(r) }
     if (k === MAX_SEL_FIX) return { fail: `the full guard run is still red after ${k} programmer rounds with its log (exit ${r.rc}, ${r.log})`, full: fullLine(r) }
     const m2 = await progMech(t, st, fullFixTask(t, `on your HEAD after round ${tag}`, r), `${tag}f`, { report: `${r.log} (summary) and ${r.guards} (full run log)`, before: st.head })
@@ -836,7 +837,8 @@ const quickEnvironment = (head, reason) => {
   return { fail: environment, infrastructureStage: 'quick-checks', environment }
 }
 
-// A tester handoff gets a fresh result for each candidate HEAD. Product reds reuse the programmer fix path.
+// A tester handoff gets a fresh result for each candidate HEAD. Product reds reuse the programmer fix path
+// only when retries are allowed.
 async function quickHandoff(t, st, n, retryRedChecks) {
   for (let k = 0; ; k++) {
     const head = st.head
@@ -1018,8 +1020,8 @@ const envProg = (n, p) => ({ fail: `programmer ${n}: red from the environment, n
 
 // A programmer round. With ONE_RUN the selection follows it on the new HEAD: red -> a programmer round with the log
 // (fix and commit, or explain and change nothing), then the selection again, at most MAX_SEL_FIX rounds. No new
-// selection on a HEAD whose selection is done (st.selAt); a round that changed only docs gets one on its new HEAD all
-// the same (the selection holds guardAlways, the scanners of the diff - S8 of p-train-ac).
+// selection on a HEAD whose selection is done (st.selAt). The corrective Codex review pass stops on fresh or saved
+// red. A docs-only change gets a selection on its new HEAD (guardAlways includes scanners of the diff).
 // sameStops (a train fix round): a round with no commit returns {p, same: true} before any selection - the coordinator
 // decides on a red the programmer explained (UC-8 2d).
 // mergeCheck (a train conflict round with mergeOnlyFiles, p-merge-docs): before the selection scripts/merge-only.js checks
@@ -1044,13 +1046,16 @@ async function progStep(t, st, task, n, report, { sameStops, mergeCheck, retryRe
   if (!INNER) return { p }
   let merged = p, tag = n
   for (let k = 0; ; k++) {
-    if (st.selAt && st.head === st.selAt) { log(`${t.title}: the selection on ${st.head} is done - not repeated`); return { p: merged } }
-    const sel = await selectStep(t, tag)
+    const saved = st.selAt && st.head === st.selAt
+    const sel = saved ? st.sel : await selectStep(t, tag)
     if (sel.fail) return sel
-    st.sel = sel; st.selAt = st.head
-    log(`${t.title}: selection after programmer ${tag} - exit ${sel.rc}`)
-    if (sel.rc === 0) return { p: merged }
+    if (saved) log(`${t.title}: the selection on ${st.head} is done - not repeated`)
+    else {
+      st.sel = sel; st.selAt = st.head
+      log(`${t.title}: selection after programmer ${tag} - exit ${sel.rc}`)
+    }
     if (ENV_RC[sel.rc]) return envFull(tag, sel)
+    if (sel.rc === 0 || (saved && retryRedChecks)) return { p: merged }
     if (!retryRedChecks) return { fail: `the selection after programmer ${tag} is red`, full: selLine(sel) }
     if (k === MAX_SEL_FIX) return { fail: `the selection of the task's guards is still red after ${k} programmer rounds with its log (exit ${sel.rc}, ${sel.log})`, full: selLine(sel) }
     const m2 = await progMech(t, st, `The selection of the task's guards the workflow ran on your HEAD after round ${tag} (${selectRun(t)}) exited ${sel.rc}: summary ${sel.log}, selection log ${sel.guards}. Analyse every new red that repeated alone: fix what your change caused (commit, mutations after the commit, your new guards); a known red or a flaky guard - explain it in prog.md and change nothing; a red from the environment (the run cut off before its tally, a refusal of the slot queue - exit 77 or 78 - disk or swap) - status=environment with the evidence. Do not run the selection or a full run yourself: if you commit, the workflow runs the selection again.\n${sel.tail || ''}`, `${tag}f`, { report: `${sel.log} (summary) and ${sel.guards} (selection log)`, before: st.head })
