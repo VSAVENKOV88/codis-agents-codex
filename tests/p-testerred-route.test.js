@@ -165,14 +165,17 @@ async function reviewRoutes(facts) {
       const script = { ...standard(), ...patch };
       const workflowConfig = options.train ? { ...config, ...ONLY, sharedDir }
         : options.selection ? { ...config, guardSubsetCommand: ONE.guardSubsetCommand } : config;
+      const stepResult = options.stepResult ?? 1;
       const quick = options.quick ? { names: ['hygiene'], verify() {} } : undefined;
       const result = await run(script, task, workflowConfig, observeRejection, {
         productRefusal: gate.productRefusal, codex: true, checkpoint: (_key, get) => { checkpoint = get; },
         quick,
         exec: options.full || options.selection || quick ? step => {
-          if (step.kind === 'run') return ride(step.label.endsWith(':' + (options.redStep || 'full-tester-A1')) ? 1 : 0);
+          if (step.kind === 'run') return ride(step.label.endsWith(':' + (options.redStep || 'full-tester-A1')) ? stepResult : 0);
           if (step.kind === 'quick') {
-            const failures = step.label.endsWith('#A1-0') ? ['guard regression'] : [];
+            const corrective = step.label.endsWith('#A1-0');
+            if (corrective && stepResult === 78) return { error: 'quick service unavailable' };
+            const failures = corrective && stepResult !== 0 ? ['guard regression'] : [];
             return { task: id, head: step.head, checks: [{ name: 'hygiene', failures }] };
           }
           if (['copy', 'diff', 'env'].includes(step.kind)) return { ok: true, offending: [], problems: [] };
@@ -401,9 +404,9 @@ async function reviewRoutes(facts) {
       ['selection', 'select-A1', 'selection'],
       ['quick', 'A1-0', 'quick checks']
     ]) {
+      const prog = mode === 'quick' ? ['a', 'b', 'c'].map(c => ({ ...PROG, head: c.repeat(40) })) : standard().prog;
       for (const noWindow of [false, true]) {
         const id = 'g2-' + mode + (noWindow ? '-open' : '');
-        const prog = mode === 'quick' ? ['a', 'b', 'c'].map(c => ({ ...PROG, head: c.repeat(40) })) : standard().prog;
         x = await scenario(id, { prog }, { [mode]: true, noWindow, redStep, task: { base: 'arc' } });
         ok('G2 ' + mode + ' red on programmer A1 stops before another programmer or tester, window=' + !noWindow,
           x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' && x.r.why.startsWith('after the analyst:') &&
@@ -413,6 +416,22 @@ async function reviewRoutes(facts) {
           x.row.count === 2 && (noWindow ? !x.row.refusalWindows : x.r.ownerRefusalLimit && events(x) === two),
           report(x));
       }
+      const infrastructureStage = mode === 'quick' ? 'quick-checks' : mode;
+      const environmentReason = mode === 'quick' ? 'quick service unavailable' : 'exit 78';
+      x = await scenario('g2-' + mode + '-environment', { prog }, { [mode]: true, redStep, stepResult: 78, task: { base: 'arc' } });
+      ok('G2 ' + mode + ' environment on programmer A1 stops with its cause and unchanged refusal history',
+        x.trace === pair + '>analyst>prog' && x.r.status === 'stopped' &&
+        x.r.infrastructureStage === infrastructureStage && x.r.environment?.includes(environmentReason) &&
+        x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+        x.row.state === 'idle' && x.row.count === 2 && events(x) === two && !x.row.decisions, report(x));
+
+      x = await scenario('g2-' + mode + '-green', { prog }, { [mode]: true, redStep, stepResult: 0,
+        train: mode === 'quick', task: { base: 'arc' } });
+      ok('G2 ' + mode + ' green on programmer A1 admits the tester and one final review',
+        x.trace === corrected && x.r.status === 'done' &&
+        (mode === 'full' || x.r.train?.verdict === 'green') &&
+        x.r.counts.testerReds === 0 && x.r.counts.rejections === 0 && x.r.counts.analyst === 'rejection' &&
+        x.row.state === 'done' && x.row.count === 2 && events(x) === two, report(x));
     }
   } finally {
     if (savedHome === undefined) delete process.env.CODEX_HOME;
