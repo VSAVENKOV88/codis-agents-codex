@@ -57,7 +57,7 @@ async function run(script, task = T, cfg = CFG, codexReview, controls = {}) {
     full.push(['diff', 'left', 'post', 'run'].includes(role) ? opts.label : role);
     if (role === 'diff') return q.diff?.length ? q.diff.shift() : { ok: true, offending: [] };
     if (role === 'left') return { ok: true, found: [], removed: [], remaining: [] };
-    if (role === 'post') return { ok: true, diff: { ok: true, offending: [] }, left: { ok: true, found: [], removed: [], remaining: [] } };
+    if (role === 'post') return q.post?.length ? q.post.shift() : { ok: true, diff: { ok: true, offending: [] }, left: { ok: true, found: [], removed: [], remaining: [] } };
     if (role === 'run') {
       if (/:train-/.test(opts.label)) {
         if (!q.train || !q.train.length) throw new Error('extra train step after ' + full.join('>'));
@@ -219,8 +219,11 @@ async function reviewRoutes(facts) {
         const authorized = policy.open(profile, config, 'next', { pid: process.pid });
         try {
           authorized.begin(successor, { ...ctx }, head);
-          checked = authorized.verify(id) && row().count === 2 && !row().analysisHandoff &&
-            (options.noWindow || row().ownerAnswers?.[0]?.run === 'current');
+          const resumed = row();
+          checked = authorized.verify(id) && resumed.count === 2 && !resumed.analysisHandoff &&
+            (options.noWindow || resumed.ownerAnswers?.[0]?.run === 'current' &&
+              JSON.stringify(resumed.refusalWindows.slice(0, -1)) === JSON.stringify(finished.refusalWindows) &&
+              resumed.refusalWindows.at(-1).run === 'next' && resumed.refusalWindows.at(-1).events.length === 0);
           authorized.finish(id, { status: 'done' }, head);
         } catch (e) { checked = e.message; }
       }
@@ -229,13 +232,48 @@ async function reviewRoutes(facts) {
     const events = x => x.row.refusalWindows?.at(-1)?.events.map(({ run, stage }) => `${run}:${stage}`).join(',');
     const two = 'current:review,current:review';
     const report = x => JSON.stringify({ checked: x.checked, restartWhy: x.restartWhy }) + ' ' + J(x) + ' ' + JSON.stringify(x.row);
-    let x = await scenario('b1', { train: [ride(0)] }, { train: true, task: { base: 'arc' } });
+    const acceptedFix = 'pre>prog>test>review>prog>test>review';
+    const evidence = { ...REJ, testsOnly: true, summary: 'Cover the missing test transition' };
+    for (const [id, refusal] of [['a1', evidence], ['a2', REJ]]) {
+      const fix = await scenario(id, { review: [refusal, D] });
+      ok(id + ' checked fix retains the review refusal and gives both roles the findings',
+        fix.trace === acceptedFix && fix.r.status === 'done' && fix.row.state === 'done' &&
+        fix.row.count === 1 && events(fix) === 'current:review' &&
+        pOf(fix, 'prog', 1).includes('/review.md') && pOf(fix, 'prog', 1).includes(refusal.summary) &&
+        pOf(fix, 'test', 1).includes('git diff T..P2') && pOf(fix, 'test', 1).includes('independent missing guards and mutations'),
+        report(fix));
+    }
+    let x = await scenario('a5', { review: [evidence], prog: [PROG, { ...P2, status: 'blocked', questions: ['scope'] }] });
+    ok('A5 programmer blocker keeps the recorded review refusal and stops before the next tester',
+      x.trace === 'pre>prog>test>review>prog' && x.r.why === 'programmer: an answer is needed' &&
+      x.row.state === 'idle' && x.row.count === 1 && events(x) === 'current:review', report(x));
+
+    const left = { ok: true, found: [], removed: [], remaining: [] };
+    const clean = { ok: true, diff: { ok: true, offending: [] }, left };
+    const dirty = { ok: false, diff: { ok: false, offending: ['workflows/role-chain.js'] }, left };
+    x = await scenario('a1-path', { review: [evidence], post: [clean, dirty, dirty] });
+    ok('A1 product path rejected by the tester post-check stops before review',
+      x.trace === 'pre>prog>test>review>prog>test' && x.r.status === 'stopped' &&
+      x.r.why.includes('workflows/role-chain.js') && x.row.count === 1 && events(x) === 'current:review', report(x));
+
+    x = await scenario('b1', { train: [ride(0)] }, { train: true, task: { base: 'arc' } });
     ok('B1/C9 Codex pair with owner window corrects on the same run and rides', x.r.status === 'done' && x.trace === corrected &&
       x.full.includes(':train-') && x.row.state === 'done' && events(x) === two && x.row.count === 2 &&
       x.observations.map(row => row.count).join() === '1,2' && !x.row.ownerAnswers && !x.row.decisions, report(x));
-    x = await scenario('b2', {}, { noWindow: true });
-    ok('B2 Codex pair without owner window corrects on the same run', x.r.status === 'done' && x.trace === corrected &&
-      x.row.count === 2 && !x.row.refusalWindows && x.r.counts.analyst === 'rejection', report(x));
+    const finalHead = 'tested-correction';
+    const arc = 'codex/review-route-train';
+    x = await scenario('b2', {
+      test: [GREEN, GREEN, { ...GREEN, head: finalHead }],
+      train: [{ ...ride(0), tail: JSON.stringify({ task: 'b2', head: finalHead }) }]
+    }, { noWindow: true, train: true, task: { base: arc } });
+    const train = x.prompts.filter(p => p.label.includes(':train-'));
+    const trainCommand = train[0]?.prompt.split('\n')[1]?.replaceAll("'\\''", "'");
+    ok('B2 Codex pair without owner window sends the checked correction to the dedicated train', x.r.status === 'done' &&
+      x.trace === corrected && train.length === 1 &&
+      x.prompts.indexOf(train[0]) > x.prompts.findLastIndex(p => p.role === 'review') &&
+      trainCommand?.includes(`--task 'b2' --branch '${branch}' --head '${finalHead}' --base '${arc}'`) &&
+      x.r.train?.verdict === 'green' && x.row.count === 2 && !x.row.refusalWindows && x.r.counts.analyst === 'rejection',
+      JSON.stringify({ calls: x.full, verdict: x.r.train?.verdict, count: x.row.count, trainCommand }));
     for (const [id, response] of [
       ['b3', { ...AN, questions: ['owner'] }],
       ['b4', { ...AN, split: [{ key: 'sub' }] }],
