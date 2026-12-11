@@ -19,7 +19,10 @@ const marker = 'CODIS_CODEX_ROLE';
 test('4.2a diagnostic receiver through the role adapter', async t => {
   const f = fixture(t);
   const root = f.file('');
-  t.after(() => assert.equal(fs.existsSync(root), false, 'fixture cleanup'));
+  t.after(() => {
+    assert.equal(fs.existsSync(root), false, 'fixture cleanup');
+    t.diagnostic('fixture cleanup: confirmed');
+  });
   const worktree = f.file('worktree');
   const taskDir = f.file('task');
   const env = Object.freeze({ ...f.env, DIAGNOSTIC_DIR: root });
@@ -56,7 +59,16 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
 
   function output(id) {
     const record = JSON.parse(fs.readFileSync(f.file(id + '.result'), 'utf8'));
+    assert.deepEqual(record.event, { name: 'PreToolUse', tool: 'Bash', inputKeys: ['command'] });
     assert.equal(record.hookRc, 0);
+    const { event, marker, cwdMatches, hookRc, decision, channelKeys, network, stubRc, client } = record;
+    t.diagnostic(JSON.stringify({
+      id, event, marker, cwdMatches, hookRc, hookDecision: decision?.permissionDecision ?? null,
+      channelKeys, network, stubRc, stubCount: stubCount(),
+      ...(client && { client: {
+        rc: client.rc, phase: client.phase, requestMatches: client.requestMatches, callMatches: client.callMatches,
+      } }),
+    }));
     return record;
   }
 
@@ -84,6 +96,7 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
     assert.equal(record.client.rc, 0);
     assert.equal(record.client.requestMatches, true);
     assert.equal(record.client.callMatches, true);
+    assert.match(record.client.delivery, /^[a-f0-9]{32}$/);
   }
 
   for (const kind of ['pre', 'analyst', 'usecases', 'review', 'sec', 'prog', 'test', 'shared']) {
@@ -117,6 +130,7 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
     assert.deepEqual(trace.map(entry => entry.mode), ['--version', 'login', 'app-server', 'debug']);
     assert.ok(trace.every(entry => entry.marker === null), 'check passed the marker to its CLI');
     assert.equal(marked[marker], '1');
+    t.diagnostic(JSON.stringify({ id: 'H11.check', rc: 0, cliTrace: trace }));
   });
 
   await t.test('H12', async () => {
@@ -124,7 +138,9 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
     assert.equal(record.stubRc, 0);
     assert.equal(stubCount(), 2);
     assert.equal(record.marker, null);
+    assert.deepEqual(record.channelKeys, [], 'nested Claude inherited a stand channel');
     assert.equal(marked[marker], '1');
+    assert.equal(marked.CODIS_STAND_CALL, 'stale-call');
   });
 
   await t.test('H12.push', async () => {
@@ -144,7 +160,10 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
       role(id, 'test', { shared: true, fields: { requestId: id, peer: peers[1 - i] } })));
     checkReply(a);
     checkReply(b);
-    assert.ok(a.client.channel !== b.client.channel, 'the roles shared an address');
+    assert.notEqual(a.client.delivery, b.client.delivery, 'the roles received the same delivery');
+    for (const key of standKeys) {
+      assert.ok(a.channel[key] !== b.channel[key], 'shared roles received the same ' + key);
+    }
     checkMarked(a, standKeys, [true]);
     checkMarked(b, standKeys, [true]);
     assert.equal(env[marker], undefined);

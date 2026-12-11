@@ -24,6 +24,7 @@ async function receive(id) {
   const event = { cwd, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: text } };
   const decision = command(process.execPath, [hook], cwd, JSON.stringify(event));
   const result = {
+    event: { name: event.hook_event_name, tool: event.tool_name, inputKeys: Object.keys(event.tool_input) },
     marker, cwdMatches: process.cwd() === cwd,
     hookRc: decision.rc, decision: decision.output ? JSON.parse(decision.output).hookSpecificOutput : null,
     channelKeys: channelKeys.filter(key => key in env),
@@ -41,7 +42,8 @@ async function receive(id) {
     const value = JSON.parse(reply.output);
     result.client = { rc: reply.rc, phase: value.phase ?? null, requestMatches: value.requestId === requestId,
       callMatches: Boolean(env.CODIS_STAND_CALL && value.callId === env.CODIS_STAND_CALL),
-      channel: env.CODIS_STAND_CALL ?? null };
+      delivery: value.delivery ?? null };
+    result.channel = Object.fromEntries(channelKeys.filter(key => key in env).map(key => [key, env[key]]));
   }
   fs.writeFileSync(path.join(dir, id + '.result'), JSON.stringify(result));
 }
