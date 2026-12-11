@@ -14,6 +14,7 @@ const client = require.resolve('../../../scripts/stand-channel-req');
 const hook = require.resolve('../../../scripts/hooks/guard-bash');
 const channelKeys = ['CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK'];
 const heavyKeys = ['CODIS_HEAVY_BOX', 'CODIS_HEAVY_ANSWERS'];
+const commitKeys = ['CODIS_COMMIT_BOX', 'CODIS_COMMIT_ANSWERS'];
 
 function command(program, argv, cwd, input) {
   const result = spawnSync(program, argv, { cwd, input, encoding: 'utf8' });
@@ -30,6 +31,7 @@ async function receive(id) {
     marker, cwdMatches: process.cwd() === cwd,
     hookRc: decision.rc, decision: decision.output ? JSON.parse(decision.output).hookSpecificOutput : null,
     channelKeys: channelKeys.filter(key => key in env),
+    commitKeys: commitKeys.filter(key => key in env),
     heavyKeys: heavyKeys.filter(key => key in env),
     network: args.filter(a => a.startsWith('sandbox_workspace_write.network_access=') ||
       a.startsWith('permissions.codis-stand-tester=')).map(a => a.endsWith('network_access=true') || a.includes('network={enabled=true}')),
