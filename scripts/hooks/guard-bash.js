@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Claude Code PreToolUse hook on Bash (hooks/hooks.json). Refuses:
+// PreToolUse hook on Bash (hooks/hooks.json). Refuses:
+//  * direct stand commands in Codex roles, before any part of the tool input runs;
 //  * `git add -A` / `--all` / `.` / `:/` - stage files by path (cloud-synced folders spawn conflict copies, and a
 //    blanket add sweeps in scratch files of other agents);
 //  * `git push` to a protected branch, of a protected tag, or `--all` / `--mirror` / `--tags` / `--follow-tags`
@@ -40,7 +41,7 @@
 //    sharedDir is relative to the project root, as config.js reads it. git reset HEAD (any mode) moves nothing.
 // git takes any unique prefix of a long option (gitcli(7)): --del is --delete. A word that is a prefix of a long option
 // the hook judges counts as that option; an ambiguous prefix makes git fail, so judging it so is safe.
-// Active only in projects that have .claude/codis-agents.json: the plugin is opt-in per project.
+// Git restrictions use the project's .claude/codis-agents.json. Stand restrictions use the role marker alone.
 // The git pre-push hook (scripts/git-hooks/pre-push) is the last line; this hook explains the refusal to the agent
 // before anything runs.
 const fs = require('fs');
@@ -54,21 +55,62 @@ const TRAIN_JS = path.join(__dirname, '..', 'train.js');
 // Splits a command line into simple commands (on && || ; | & and newlines) and words, honouring quotes. parseSeq also
 // keeps the operators before each command ('&&', '||', '|', '|&', ';', '&', '\n', '(', ')', and 'R' for the & of a
 // redirection such as 2>&1 or &>/dev/null, which does not end the command for the shell) and those after the last one
-// (seq.tail): the hook follows cd / pushd / popd with them (judgeDirs).
-function parseSeq(line) {
+// (seq.tail): the hook follows cd / pushd / popd with them (judgeDirs). Stand mode keeps only command words
+// by skipping comments and redirection operands. Git keeps its own interpretation of the original line.
+const STAND_REDIRECT = /&>>?|<<<|<<-?|<>|<&|>>|>&|>\||[<>]/y;
+function parseSeq(line, { stand = false } = {}) {
   const cmds = [];
   let words = [], w = null, i = 0, ops = [];
-  const end = () => { if (w !== null) { words.push(w); w = null; } };
-  const cut = (op) => { end(); if (words.length) { cmds.push({ words, ops }); ops = []; } words = []; ops.push(op); };
+  let redirectTarget = false, wordStart = 0;
+  const end = () => {
+    if (w === null) return;
+    if (!redirectTarget) words.push(w);
+    redirectTarget = false;
+    w = null;
+  };
+  const cut = (op) => {
+    end();
+    if (words.length) { cmds.push({ words, ops }); ops = []; }
+    words = [];
+    redirectTarget = false;
+    ops.push(op);
+  };
   while (i < line.length) {
     const ch = line[i];
+    if (w === null) wordStart = i;
+    if (stand && ch === '#' && w === null) {
+      const newline = line.indexOf('\n', i + 1);
+      i = newline < 0 ? line.length : newline;
+      continue;
+    }
     if (ch === "'") { const j = line.indexOf("'", i + 1); w = (w || '') + line.slice(i + 1, j < 0 ? line.length : j); i = j < 0 ? line.length : j + 1; continue; }
     if (ch === '"') {
       let j = i + 1, s = '';
-      while (j < line.length && line[j] !== '"') { if (line[j] === '\\' && j + 1 < line.length) j++; s += line[j]; j++; }
+      while (j < line.length && line[j] !== '"') {
+        if (line[j] === '\\' && j + 1 < line.length) {
+          const next = line[j + 1];
+          if (stand && next === '\n') { j += 2; continue; }
+          if (!stand || /["`$\\]/.test(next)) j++;
+        }
+        s += line[j++];
+      }
       w = (w || '') + s; i = j + 1; continue;
     }
-    if (ch === '\\' && i + 1 < line.length) { w = (w || '') + line[i + 1]; i += 2; continue; }
+    if (ch === '\\' && i + 1 < line.length) {
+      if (!stand || line[i + 1] !== '\n') w = (w || '') + line[i + 1];
+      i += 2;
+      continue;
+    }
+    if (stand && (ch === '<' || ch === '>' || (ch === '&' && line[i + 1] === '>'))) {
+      STAND_REDIRECT.lastIndex = i;
+      const [op] = STAND_REDIRECT.exec(line);
+      // Only a bare, adjacent number is a descriptor. A quoted or escaped number is a word.
+      if (!op.startsWith('&') && !redirectTarget && w !== null && /^\d+$/.test(line.slice(wordStart, i))) w = null;
+      end();
+      redirectTarget = true;
+      i += op.length;
+      continue;
+    }
     if (/[;&|\n()]/.test(ch)) {
       let op = ch;
       if ((ch === '&' || ch === '|') && line[i + 1] === ch) op = ch + ch;
@@ -390,17 +432,25 @@ function judgeTrain(sub, args, dir, repoPaths, ctx) {
   return null;
 }
 
-// -> null (allowed) or a refusal reason.
-function judge(words, ctx) {
-  let i = 0, allow = ctx.env.ALLOW_PROTECTED_PUSH === '1';
-  // The shell's prefixes of a command ({, time [-p], if/then, !, a loop: CD_PREFIX, as before a cd) and assignments.
+// Skip shell prefixes ({, time [-p], if/then, !, a loop: CD_PREFIX) and environment assignments.
+function commandIndex(words) {
+  let i = 0;
   while (i < words.length && (CD_PREFIX.has(words[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
-    if (words[i] === 'ALLOW_PROTECTED_PUSH=1') allow = true;
     if (words[i] === 'time' && words[i + 1] === '-p') i++;
     i++;
   }
-  if (words[i] === 'env') { i++; while (i < words.length && /=/.test(words[i])) { if (words[i] === 'ALLOW_PROTECTED_PUSH=1') allow = true; i++; } }
+  if (words[i] === 'env') {
+    i++;
+    while (i < words.length && words[i].includes('=')) i++;
+  }
+  return i;
+}
+
+// -> null (allowed) or a refusal reason.
+function judge(words, ctx) {
+  let i = commandIndex(words);
   if (!(words[i] === 'git' || /\/git$/.test(words[i] || ''))) return null;
+  const allow = ctx.env.ALLOW_PROTECTED_PUSH === '1' || words.slice(0, i).includes('ALLOW_PROTECTED_PUSH=1');
   // Paths that name the repository instead of -C: assignments before git (also through env), the line's own, the hook's.
   const repoPaths = [...ctx.repoVars, ...words.slice(0, i).filter((w) => GIT_REPO_VAR.test(w)).map((w) => w.slice(w.indexOf('=') + 1))];
   i++;
@@ -609,13 +659,35 @@ function judgeDirs(seq, cwd, env) {
   return out;
 }
 
+const STAND_NAMES = new Set(['docker', 'docker-compose', 'stand.sh']);
+const SHELL_NAMES = new Set(['bash', 'sh', 'zsh']);
+const executableName = word => word?.split('/').at(-1);
+
+function callsStand(line) {
+  return parseSeq(line, { stand: true }).some(({ words }) => {
+    const i = commandIndex(words);
+    const name = executableName(words[i]);
+    if (STAND_NAMES.has(name)) return true;
+    if (!SHELL_NAMES.has(name)) return false;
+    const arg = words[i + 1];
+    // Arguments after a literal -c string are positional parameters of that string.
+    if (arg === '-c') return words[i + 2] !== undefined && callsStand(words[i + 2]);
+    const script = arg === '--' ? words[i + 2] : arg;
+    return STAND_NAMES.has(executableName(script));
+  });
+}
+
 function decide(input, env = process.env) {
   if (!input || input.tool_name !== 'Bash' || !input.tool_input || typeof input.tool_input.command !== 'string') return null;
+  const { command } = input.tool_input;
+  if (env.CODIS_CODEX_ROLE === '1' && callsStand(command)) {
+    return 'Direct stand commands are blocked for Codex roles. Use stand-channel-req.js instead.';
+  }
   const cwd = input.cwd || process.cwd();
   const cache = new Map(), dirCache = new Map();
   // GIT_DIR / GIT_WORK_TREE / GIT_COMMON_DIR assigned anywhere in the line (export GIT_DIR=...; git ...) or set in the
   // hook's environment reach every git command after it.
-  const seq = parseSeq(input.tool_input.command);
+  const seq = parseSeq(command);
   const all = seq.map((c) => c.words);
   const repoVars = [].concat(...all).filter((w) => GIT_REPO_VAR.test(w)).map((w) => w.slice(w.indexOf('=') + 1))
     .concat(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'].filter((k) => env[k]).map((k) => env[k]));
