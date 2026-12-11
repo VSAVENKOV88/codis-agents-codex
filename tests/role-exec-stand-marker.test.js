@@ -139,6 +139,7 @@ test('4.2a diagnostic receiver through the role adapter', async t => {
   await t.test('H11', async () => {
     const record = await coordinator('coordinator', { runStub: true });
     assert.equal(record.marker, null);
+    assert.deepEqual(record.channelKeys, [], 'initial coordinator inherited a stand channel');
     assert.equal(record.stubRc, 0);
     assert.equal(stubCount(), 1);
     const result = await run(process.execPath, [adapter, 'check', '--host', 'codex', '--bin', bin, '--home', f.file('codex'), '--cwd', worktree], { env: marked });
