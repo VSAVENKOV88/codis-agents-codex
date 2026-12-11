@@ -745,14 +745,14 @@ const MECH_STATUS = 'status=mechanism (before the code, one line in prog.md: wha
 class AnalystReturn {
   constructor(result) { this.result = result }
 }
-const isCodex = t => t.codexFacts || typeof codexCoordinator !== 'undefined' && codexCoordinator === true
+const CODEX_COORDINATOR = typeof codexCoordinator !== 'undefined' && codexCoordinator === true
 const analysisReturn = (t, answer, extra) => new AnalystReturn(stop(t, 'analysis returned to coordinator', {
   analysisHandoff: true, decisionRequired: true, analyst: answer.summary,
   ready: answer.ready, split: answer.split, questions: answer.questions, ...extra
 }))
 const analyst = async (t, why) => {
   const answer = await requestAnalysis(t, why)
-  if (answer && isCodex(t)) throw analysisReturn(t, answer)
+  if (answer && (t.codexFacts || CODEX_COORDINATOR)) throw analysisReturn(t, answer)
   return answer
 }
 const requestAnalysis = (t, why) => agent(`You are the ANALYST/DIAGNOSER (read code only; you write only ${t.dir}/analyst.md). ${RULES(t)}
@@ -1172,7 +1172,7 @@ async function reviewLoop(t, st, tag) {
   }
   const scope = !r1.docsOnly ? (t.codexFacts ? `Recheck review.md findings, git diff ${before}..${st.head}, evidence in test.md and affected dependencies. Reopen accepted findings only for changed dependencies or new evidence. Report new defects with evidence. Keep all security checks.` : '')
     : `only the diff of the fix after review 1 (git diff ${before}..${st.head})${byPaths ? '' : `; it touches files outside docs and guards (${other.join(', ') || 'none reported'}): set fixBehaviourUnchanged=true only if that diff changes comments, wording or docs alone and no behaviour`}`
-  const correctivePair = !!(isCodex(t) && tag === '' && !st.analyst && x1.ordinary)
+  const correctivePair = CODEX_COORDINATOR && tag === '' && !st.analyst && x1.ordinary
   const x2 = await reviewChecked(t, st, `${tag}2`, scope, correctivePair)
   if (x2.fail) return x2
   const r2 = x2.rv
