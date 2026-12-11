@@ -76,6 +76,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     { id: 'H4', command: '"./path with spaces/stand.sh"', reason: standReason },
     { id: 'H5', command: 'bash ./stand.sh', reason: standReason },
     { id: 'H5.end-options', command: 'bash -- ./stand.sh', reason: standReason },
+    { id: 'R3.script-argument', command: 'bash -- /dev/null docker' },
     ...['bash', 'sh', 'zsh'].map(shell => ({
       id: 'H5.c.' + shell, command: shell + ' -c "docker compose"', reason: standReason,
       inputOnly: !fs.existsSync(path.join(bin, shell)),
@@ -83,6 +84,7 @@ test('Bash PreToolUse fixture for direct stand commands', async t => {
     { id: 'H6', command: 'time -p X=1 docker ; printf x >>marker', reason: standReason },
     { id: 'H7', command: 'node ./stand-channel-req.js status H7 && (env X=1 docker)', reason: standReason },
     { id: 'H7.env-path', command: 'node ./stand-channel-req.js status H7-env-path && (/usr/bin/env X=1 docker)', reason: standReason },
+    { id: 'R2.env-argument', command: 'printf "%s " "/usr/bin/env" X=1 docker', stdout: '/usr/bin/env X=1 docker ' },
     { id: 'H8', command: 'node ./stand-channel-req.js status H8', client: true },
     { id: 'H9', command: 'printf x >>marker', marker: 'x' },
     { id: 'H10', command: 'printf "%s\\n" "docker ; stand.sh"', stdout: 'docker ; stand.sh\n' },
