@@ -1243,7 +1243,7 @@ async function conduct(runDirArg) {
       const got = acquireTask(runsDir, t.key, me, () => {
         const rc = reconcile(runsDir, t.key, req.runId, ctx);
         // The decisions of resolve: the start follows their next (resumeAt, head, prior) - scripts/chain-resolve.js.
-        if (!rc.reasons.length) { sc = RS.startCheck(runsDir, t.key, t, req.runId, ctx); if (sc.why) rc.reasons.push({ why: `undetermined: ${sc.why}`, kind: 'start' }); }
+        if (!rc.reasons.length) { sc = RS.startCheck(runsDir, t.key, t, req.runId, ctx, req.host === 'codex' ? req.profile : null); if (sc.why) rc.reasons.push({ why: `undetermined: ${sc.why}`, kind: 'start' }); }
         // the commit journal of the task, read under its lock: no other conductor runs the task meanwhile
         const cj = !rc.reasons.length && req.host === 'codex' ? commitJournalProblem(args.config, t.key) : null;
         if (cj) rc.reasons.push({ why: cj, kind: 'commits' });
