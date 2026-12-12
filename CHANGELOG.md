@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.83 - 2026-12-12
+
+- Mark Codex stand roles and reject direct stand commands before shell execution. Roles use the stand channel client.
+- Document coordinator cleanup after completed tasks.
+
 ## 0.4.82 - 2026-12-11
 
 - Route Codex review findings about tests to the programmer before independent testing and review.
