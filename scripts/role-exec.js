@@ -91,10 +91,11 @@ const KINDS = {
 // The kinds of label that get the commit channel (cfg.commit): the roles that commit code or guards.
 const COMMIT_KINDS = new Set(['prog', 'test']);
 const STAND_CLIENT = path.join(__dirname, 'stand-channel-req.js');
-// The installed adapter is the sole source of per-call addresses.
+const CODEX_ROLE_MARKER = 'CODIS_CODEX_ROLE';
+// The adapter supplies the role marker and stand addresses for each launch.
 const roleEnv = base => {
   const env = { ...base };
-  for (const key of ['CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK']) delete env[key];
+  for (const key of [CODEX_ROLE_MARKER, 'CODIS_STAND_CALL', 'CODIS_STAND_BOX', 'CODIS_STAND_ANSWERS', 'STAND_TASK']) delete env[key];
   return env;
 };
 const COMMIT_CLIENT = path.join(__dirname, 'commit-req.js');
@@ -125,6 +126,7 @@ function hostSection(kind, t, o) {
     : `Guard runs: where the rules above say guards-all.sh (a full run, or --select <ref>), ask \`node ${HEAVY_CLIENT} --kind full\` or \`node ${HEAVY_CLIENT} --kind select --base <ref>\` instead (no argv: the adapter runs guards-all.sh outside this sandbox with the run's project config, in a slot of its own, and every command of the project in this sandbox) and wait for it as above; rc is the code of guards-all.sh, guardsLog the guard log in the shared folder (cite it in your report), where says "local full run" or "local selection" (the remote runner is not used for a codex role); verdict is green, red, incomplete or environment, and notRun lists the guards the run did not run, each with its need and reason. incomplete: guards not run in this sandbox (their files declare a \`guards:needs\` marker: a browser, a file watcher, ps, Docker...) - name each under Incomplete in your report with its need and reason; never call the run green; not a red of the product. An answer without verdict is not green: read guardsLog.`
   const id = path.join(t.dir, 'wait-<name>');
   const lines = [HOST_HEADING, '',
+    '- Temporary files. Create a private temporary directory for scratch scripts, test fixtures and mutation copies. In test code use try/finally or a shell exit trap. Before returning, wait for the processes you started, save the evidence needed by the next role in the task folder, then remove the specific temporary files and directories you created. If a process is still using a directory or the task needs it for recovery, report its path, purpose and when it can be removed. Leave worktrees and shared caches to the coordinator.',
     'This section replaces the rules about pauses, slots and git add above: this host has no Bash run_in_background, no Monitor and no blocking Bash loop.',
     `- Waiting. Start a command that runs longer than 25 s with \`node ${WAIT_STEP} start --id ${id} -- <command>\`, then wait for it with \`node ${WAIT_STEP} wait --id ${id} --max 25\` and repeat the wait until it prints "done":true. 25 s is the longest single wait (the shell tool of this host answers "still running" after about 30 s, and a command still attached to a turn dies with the turn), not a required interval: a wait that returns earlier is not the end of your role (the command ended, or it is still alive and you wait again). A turn that ends without a tool call ends your role: never end a turn with text like "Waiting.".`];
   if (COMMIT_KINDS.has(kind)) {
@@ -647,10 +649,12 @@ function createAgent(cfg) {
       if (cx.auth === 'apiKeyFile') { const k = readKey(cx.keyFile); if (k.error) return refuse(k.error); key = k.key; }
       let body = roleFile ? fs.readFileSync(roleFile, 'utf8').replace(/^---[\s\S]*?\n---\n/, '') : null;
       if (plan.sharedStand && body) body = body.replace(/<!-- legacy-stand -->[\s\S]*?<!-- \/legacy-stand -->\n/, '');
+      const env = codexEnv(c.env || process.env, cx.home, cx.auth, key);
+      env[CODEX_ROLE_MARKER] = '1';
       return Object.assign(plan, {
         model: slug, effort, bin: cx.bin, strictSchema: strict(o.schema), home: cx.home, auth: cx.auth, keyFile: cx.keyFile,
         stdin: (body === null ? prompt : body.trim() + '\n\n' + prompt) + '\n\n' + hostSection(lb.kind, t, { heavy: !!hv && channel, fullByWorkflow: !!hv && hv.fullByWorkflow === true }),
-        env: codexEnv(c.env || process.env, cx.home, cx.auth, key),
+        env,
         ...(plan.sharedStand ? { standInstructions: `
 
 Use the installed shared stand client: node "${STAND_CLIENT}" <operation> [requestId] [generation]. Start with status, then take and wait for an issued generation. Use that generation for deploy, reset and release. A pending reply keeps its request ID for retry. Record operation outcomes and verified SHA. Never bring the stand up or down. Keep channel addresses and private replies out of evidence.` } : {}),

@@ -127,6 +127,18 @@ coordinator actions in the same turn. The report grants no approval, retry, reso
 resume or merge. Keep the existing limits and effect receipts. Treat stale notices as read-only and
 do not process a duplicate report. Escalate missing evidence or a changed HEAD explicitly.
 
+## Cleanup after a Codex task
+
+At handoff, check the temporary paths in the role reports. Keep evidence and resources needed for a
+restart until the next role has finished with them. Once their consumers have exited, clean up the
+disposable fixtures and mutation copies that this task created. Record any remaining path and its
+reason on the task board. An interrupted role may leave its last temporary directory behind.
+
+After the train merges a task, account for its worktree in the same board update. For a worktree
+still in use, record the consumer. For a retired worktree, use the existing worktree removal check,
+show the owner the exact path, ignored data, changes and incoming references, and request approval
+for that list. Apply the same rule to coordinator-created worktrees.
+
 ## Before an arc
 
 An arc (a set of tasks over one surface) gets a specification agreed with the owner before its first task: use cases,
