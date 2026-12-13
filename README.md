@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.83-informational" alt="Version 0.4.83"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.84-informational" alt="Version 0.4.84"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -245,7 +245,7 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
-├── scripts/      69 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+├── scripts/      70 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
 └── tests/        234 test files of the plugin itself (npm test)

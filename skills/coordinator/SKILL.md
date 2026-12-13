@@ -218,6 +218,20 @@ background task ends; the session keeps it alive, so do not end the session whil
 
 #### On Codex
 
+For a standalone `train.js ride`, the originating coordinator owns the result until it is routed.
+Keep this turn waiting on the ride or the delegated watcher through completion. A watcher that reports
+to a finished turn cannot guarantee that the coordinator acts. Only hand off background waiting when
+a verified wake for that particular result can start the originating chat. The orphan watch described
+below covers a verdict without a waiter; a live ride can claim its verdict before an orphan exists.
+
+Read the final result for the task and HEAD and its attribution log. Route every outcome in this turn:
+on green continue the approved dependent task; on red give all attributed findings to the programmer
+and send the corrected SHA through review and the train. If a delegated watcher was told to report
+unexpected findings, its report transfers this work back to the coordinator. Apply the existing
+two-refusal limit and owner decision rules before continuing. On a service stop diagnose it using
+the existing recovery rules. On coordinator restart, reconcile the expected task and HEAD against
+the stored train result and any successor before launching further work.
+
 Start `node <plugin>/scripts/train.js watch --detach --notify` in the originating Codex chat. The command runs
 under the train rule, outside the sandbox, and returns `{pid, log, notification}`. `subscribed` confirms the
 watch acknowledged publication after receiving permission for its launch UUID and will observe from the
@@ -325,7 +339,10 @@ Never retry automatically. Read the verdict, reports and worktree. Record diagno
 next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
 A closed route ends work. For a coordinator route, start a new chain on the same key, branch,
 worktree and HEAD using the confirmed restart handoff. Copy the last result's complete `counts`
-into `prior` unchanged. Put the concrete correction, remaining checks and evidence in `start`.
+into `prior` unchanged. For a 0.4.83 early precondition stop without `counts`, copy
+`ledger.restartPrior` from `chain-run.js status --inbox --run <runId> --config <original-config>`
+in the enrolled coordinator home. If the field is absent, investigate the saved evidence before restarting.
+Put the concrete correction, remaining checks and evidence in `start`.
 Keep the ledger count across runs. Its blocked state stops blind retries. The count alone requires
 no owner approval. A changed diagnosis requires a checked analysis. After a technical stop,
 reuse an authenticated report only on unchanged HEAD with unchanged evidence and scope.

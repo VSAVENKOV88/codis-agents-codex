@@ -23,7 +23,8 @@ function actions(dir, req, state) {
     const report = path.join(dir, 'analysis-' + token + '.json');
     const saved = readLock(report).data;
     const complete = saved?.token === token && valid(saved);
-    const ledger = task && require('./codex-review').disposition(req, task, id, path.dirname(path.dirname(dir)));
+    const ledger = task && require('./codex-review').disposition(req, task, id, path.dirname(path.dirname(dir)),
+      done && result?.why === 'preconditions' && !Object.hasOwn(result, 'counts') ? state : null);
     const ids = result?.hostMutations;
     const mutations = Array.isArray(ids) && ids.length && ids.length <= 128 &&
       ids.every(x => typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(x));

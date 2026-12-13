@@ -5,6 +5,7 @@ const path = require('path');
 const { createHash } = require('crypto');
 const { isDeepStrictEqual: same } = require('util');
 const { readText, writeAtomic } = require('./chain-journal');
+const { legacyPreconditionPrior } = require('./codex-precondition-prior');
 const fail = message => { throw new Error('review policy: ' + message); };
 
 function profile(required) {
@@ -64,7 +65,7 @@ function project(dir, cfg, inspect = false) {
 }
 
 // Read the same atomically published ledger as admission. Never create a lock or update it from status.
-function disposition(req, key, run, root) {
+function disposition(req, key, run, root, finished) {
   if (!req.profile) return null;
   try {
     const dir = profile(true);
@@ -73,7 +74,10 @@ function disposition(req, key, run, root) {
     return project(dir, req.args.config, true)(({ tasks }) => {
       const row = tasks.find(x => x.key === key);
       if (!row) return { state: 'unregistered', approvalRequired: null };
+      const restartPrior = finished && row.run === run && ['idle', 'blocked'].includes(row.state) &&
+        legacyPreconditionPrior(path.join(root, 'runs', run), key, { ...row, profile: dir }, req, finished);
       return { state: row.state, run: row.run, head: row.head, current: row.run === run,
+        ...(restartPrior ? { restartPrior } : {}),
         approvalRequired: !req.coordinatorVersion && row.state === 'blocked',
         ...(req.coordinatorVersion && row.state === 'blocked' ? { coordinatorRequired: true } : {}), count: row.count,
         ownerAnswer: row.ownerAnswers?.find(answer => answer.run === run && answer.head === row.head && row.run === run)?.reportHash,
@@ -463,7 +467,9 @@ function coordinatorReturn(r, config, t, head) {
   const record = JSON.parse(readText(action.report));
   if (record.token !== action.token || record.head !== head || record.runId !== r.run ||
       record.task !== r.key || !(record.route === 'coordinator' || (record.route === 'owner' && action.ownerAnswered))) fail('stale coordinator report');
-  exactRestart(t, row.counts);
+  const counts = Object.hasOwn(row, 'counts') ? row.counts :
+    legacyPreconditionPrior(dir, r.key, { ...r, profile: req.profile }, req, done);
+  exactRestart(t, counts);
   return record;
 }
 
@@ -486,6 +492,8 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
   const row = done.results.find(x => x.task === key);
   const task = req.args.tasks.find(x => x.key === key);
   const registration = json(path.join(src.runDir, 'tasks', key + '.json'));
+  const counts = (row && Object.hasOwn(row, 'counts')) ? row.counts : routed &&
+    legacyPreconditionPrior(src.runDir, key, { ...r, profile: profile(true) }, req, done);
   const legacyMechanism = row?.decisionRequired === undefined && row?.counts?.mechanism === true &&
     typeof row.mechanism === 'string' && row.mechanism.trim() && !row.infrastructureStage && !row.signal &&
     !r.continuation && row.why === row.fail && typeof row.why === 'string' &&
@@ -495,7 +503,7 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
       done.admission?.tasks?.[key] !== 'held' || registration?.state !== 'ended' ||
       !same(row, registration.result) || row?.status !== 'stopped' || row.stopHead !== r.head ||
       (r.analysisHandoff && (!row.analysisHandoff || !row.decisionRequired || advanced)) ||
-      (!advanced && !routed && !row.decisionRequired && !legacyMechanism) || !row.counts || task.branch !== r.branch ||
+      (!advanced && !routed && !row.decisionRequired && !legacyMechanism) || !counts || task.branch !== r.branch ||
       fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt) fail('invalid stopped task');
   let advance;
   if (advanced) {
@@ -536,10 +544,10 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
   const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
   if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
       candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||
-      candidate.mode === 'light' || !same(candidate.prior, row.counts) ||
+      candidate.mode === 'light' || !same(candidate.prior, counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
   const files = [task.useCases, ...[task.spec || []].flat()].filter(Boolean);
-  const point = { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts: row.counts, check: records.at(-1).digest,
+  const point = { ...(advance ? { advance } : {}), ...(legacyMechanism ? { stop: hash(JSON.stringify(row)) } : {}), analysis, sha, brief, count: r.count, counts, check: records.at(-1).digest,
     evidence: hash(JSON.stringify([records, report, fields.map(k => task[k]), files.map(readText)])) };
   if (reuse) {
     const source = { ...r, run: sourceRun };
