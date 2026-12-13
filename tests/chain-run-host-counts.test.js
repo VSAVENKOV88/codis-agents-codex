@@ -219,7 +219,7 @@ try {
   ok('no role ran across new precondition stops', !traces().some(e => e.ev === 'start'));
   command(cli, 'publish-briefs', path.join(earlyRun.runDir, 'start-reply.json'));
 
-  // В изолированной копии воспроизвести записи 0.4.83, включая производный снимок.
+  // Reproduce the 0.4.83 records and derived snapshot in an isolated copy.
   const earlyFiles = (t, name) => path.join(earlyRun.runDir, name.replace('@task', t.key));
   for (const t of [oldFresh, oldSeeded]) {
     const row = earlyResult.results.find(r => r.task === t.key);

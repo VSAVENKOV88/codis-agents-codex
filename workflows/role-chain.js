@@ -1202,8 +1202,8 @@ async function reviewLoop(t, st, tag) {
 // After the preconditions every outcome passes the leftovers post-check; removed leftovers are named in the result.
 // The analysis marker is checked before any agent; from then on every result carries it (analysis).
 async function chain(t0) {
-  // До первого шага Codex сохраняет форму исходного prior, в том числе явные нули.
-  // Порядок проверок сохраняет исходную причину остановки.
+  // Before the first step, Codex preserves the original prior, including explicit zeros.
+  // Keep the check order so the caller sees the original stop reason.
   const codexPrior = CODEX_COORDINATOR ? priorOf(t0, t0.mode === 'light') : null
   let seed = codexPrior?.prior
   const refuse = (e, kind) => stop(t0, 'preconditions', {

@@ -18,8 +18,8 @@ function zeroStepEnd(journal, runId) {
     journal.state.ended?.status === 'stopped' && journal.state.ended.counts === undefined;
 }
 
-// В 0.4.83 ранний отказ записывал end без counts. Восстанавливаем prior из исходного запроса
-// только для этого формата и только если журнал доказывает, что цепочка не начала ни одного шага.
+// In 0.4.83 an early stop wrote an end record without counts. Recover prior from the request
+// only for that format and only when the journal proves that no step started.
 function legacyPreconditionPrior(dir, key, expected, req = read(dir, 'request'), done = read(dir, 'results')) {
   const runId = path.basename(dir);
   if (!expected.profile || !expected.head || !CB.validId(runId) || !CB.validId(key) ||
@@ -49,7 +49,7 @@ function legacyPreconditionPrior(dir, key, expected, req = read(dir, 'request'),
         !Object.entries(prior).every(([k, v]) => COUNTERS.includes(k) ? Number.isInteger(v) && v >= 0 :
           k === 'analyst' ? ANALYSTS.includes(v) : k === 'mechanism' && v === true) ||
         (task.mode === 'light' && prior.testerReds > 0)) return null;
-    // При импорте одного прошлого отказа допуск мог дописать rejections после сохранения запроса.
+    // Admission could add rejections after saving the request when importing one prior refusal.
     if (expected.count === 1 && !prior.rejections &&
         !expected.diagnoses?.some(d => d.successor === runId) &&
         !expected.stopDecisions?.some(d => d.successor === runId)) return null;
