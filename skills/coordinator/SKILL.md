@@ -218,6 +218,20 @@ background task ends; the session keeps it alive, so do not end the session whil
 
 #### On Codex
 
+For a standalone `train.js ride`, the originating coordinator owns the result until it is routed.
+Keep this turn waiting on the ride or the delegated watcher through completion. A watcher that reports
+to a finished turn cannot guarantee that the coordinator acts. Only hand off background waiting when
+a verified wake for that particular result can start the originating chat. The orphan watch described
+below covers a verdict without a waiter; a live ride can claim its verdict before an orphan exists.
+
+Read the final result for the task and HEAD and its attribution log. Route every outcome in this turn:
+on green continue the approved dependent task; on red give all attributed findings to the programmer
+and send the corrected SHA through review and the train. If a delegated watcher was told to report
+unexpected findings, its report transfers this work back to the coordinator. Apply the existing
+two-refusal limit and owner decision rules before continuing. On a service stop diagnose it using
+the existing recovery rules. On coordinator restart, reconcile the expected task and HEAD against
+the stored train result and any successor before launching further work.
+
 Start `node <plugin>/scripts/train.js watch --detach --notify` in the originating Codex chat. The command runs
 under the train rule, outside the sandbox, and returns `{pid, log, notification}`. `subscribed` confirms the
 watch acknowledged publication after receiving permission for its launch UUID and will observe from the
