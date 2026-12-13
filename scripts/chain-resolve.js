@@ -451,7 +451,7 @@ const COUNT_KEYS = ['testerReds', 'trainReds', 'rejections', 'analyst', 'mechani
 const normCounts = (c) => (isPlain(c) ? Object.fromEntries(COUNT_KEYS.filter((k) => c[k] !== undefined && c[k] !== 0 && c[k] !== '' && c[k] !== false && c[k] !== null).map((k) => [k, c[k]])) : {});
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // {ok, resumeSince, priorNote} | {why}. t: the task of the start; ctx {wt}.
-function startCheck(runsDir, key, t, ownRunId, ctx) {
+function startCheck(runsDir, key, t, ownRunId, ctx, codexProfile) {
   const cr = CR();
   let ids = [];
   try { ids = fs.readdirSync(runsDir).filter((n) => !n.startsWith('.') && n !== ownRunId).sort(); } catch { /* none */ }
@@ -491,7 +491,15 @@ function startCheck(runsDir, key, t, ownRunId, ctx) {
   let expected = nx ? nx.counts : null;
   if (!nx && rd) {
     const jr = CJ.readJournal(rd, key);
-    if (jr.state) expected = normCounts(jr.state.ended ? jr.state.ended.counts : jr.state.counts);
+    if (jr.state) {
+      let counts = jr.state.ended ? jr.state.ended.counts : jr.state.counts;
+      if (codexProfile && counts === undefined && t.restartOf === runId) {
+        const { zeroStepEnd, legacyPreconditionPrior } = require('./codex-precondition-prior');
+        if (zeroStepEnd(jr, runId))
+          counts = legacyPreconditionPrior(rd, key, { profile: codexProfile, head: headOf(ctx.wt), wt: ctx.wt, branch: t.branch });
+      }
+      expected = normCounts(counts);
+    }
   }
   let priorNote = null;
   if (expected && !sameJson(given, expected)) {

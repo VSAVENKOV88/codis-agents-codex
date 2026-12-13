@@ -1202,26 +1202,31 @@ async function reviewLoop(t, st, tag) {
 // After the preconditions every outcome passes the leftovers post-check; removed leftovers are named in the result.
 // The analysis marker is checked before any agent; from then on every result carries it (analysis).
 async function chain(t0) {
-  if (TESTER_WRITABLE_MISSING) return stop(t0, 'preconditions', { problems: [TESTER_WRITABLE_MISSING], questions: [TESTER_WRITABLE_MISSING] })
+  // Before the first step, Codex preserves the original prior, including explicit zeros.
+  // Keep the check order so the caller sees the original stop reason.
+  const codexPrior = CODEX_COORDINATOR ? priorOf(t0, t0.mode === 'light') : null
+  let seed = codexPrior?.prior
+  const refuse = (e, kind) => stop(t0, 'preconditions', {
+    problems: [e], questions: [e], ...(kind ? { kind } : {}), ...(seed ? { counts: seed } : {}),
+  })
+  if (TESTER_WRITABLE_MISSING) return refuse(TESTER_WRITABLE_MISSING)
   const kd = kindOf(t0)
-  if (kd.error) return stop(t0, 'preconditions', { problems: [kd.error], questions: [kd.error] })
-  // A refusal after a valid prior carries it as counts (nothing ran, so the next run's prior is the same seed).
-  let seed = null
-  const refuse = (e) => Object.assign(stop(t0, 'preconditions', { problems: [e], questions: [e] }), { kind: kd.kind }, seed ? { counts: seed } : {})
+  if (kd.error) return refuse(kd.error)
+  const refuseTask = (e) => refuse(e, kd.kind)
   const an = analysisOf(t0)
-  if (an.error) return refuse(an.error)
+  if (an.error) return refuseTask(an.error)
   const uc = useCasesOf(t0)
-  if (uc.error) return refuse(uc.error)
-  if (kd.kind === 'feature' && !uc.path) return refuse(NO_UC_ERR)
+  if (uc.error) return refuseTask(uc.error)
+  if (kd.kind === 'feature' && !uc.path) return refuseTask(NO_UC_ERR)
   const md = modeOf(t0)
-  if (md.error) return refuse(md.error)
-  const pr = priorOf(t0, md.light)
-  if (pr.error) return refuse(pr.error)
-  if (t0.prior !== undefined) seed = countsOf({ reds: pr.prior.testerReds, trainReds: pr.prior.trainReds, rejections: pr.prior.rejections, analyst: pr.prior.analyst, mechanism: pr.prior.mechanism })
+  if (md.error) return refuseTask(md.error)
+  const pr = codexPrior || priorOf(t0, md.light)
+  if (pr.error) return refuseTask(pr.error)
+  if (!CODEX_COORDINATOR && t0.prior !== undefined) seed = countsOf({ reds: pr.prior.testerReds, trainReds: pr.prior.trainReds, rejections: pr.prior.rejections, analyst: pr.prior.analyst, mechanism: pr.prior.mechanism })
   const bs = baseOf(t0)
-  if (bs) return refuse(bs)
+  if (bs) return refuseTask(bs)
   const rs = resumeOf(t0, md.light)
-  if (rs.error) return refuse(rs.error)
+  if (rs.error) return refuseTask(rs.error)
   const t = Object.assign({}, t0, { kind: kd.kind, an, uc: uc.first ? '' : uc.path || '', ucFirst: uc.first ? uc.path : '', light: md.light, resume: rs.resume })
   const withAn = (r) => Object.assign({}, r, { kind: kd.kind, analysis: an, counts: countsOf(st) }, nonBlank(t0.feature) ? { feature: t0.feature.trim() } : {}, md.light ? { mode: 'light' } : {},
     uc.path && !r.useCases ? { useCases: uc.path } : {})

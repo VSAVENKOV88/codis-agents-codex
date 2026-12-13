@@ -81,14 +81,18 @@ try {
   for (const dir of [repo, trees, shared, coord, tmp, fake, bin]) fs.mkdirSync(dir);
   // The host-stop assertions do not depend on OS process identities. A role sandbox can deny ps.
   if (process.env.CODIS_TEST_REAL_PS !== '1' && spawnSync('ps', ['-o', 'lstart=', '-p', String(process.pid)]).status !== 0) {
-    fs.writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\n[ "$1 $2 $3" = "-o lstart= -p" ] && kill -0 "$4" 2>/dev/null || exit 1\necho "Mon Dec  8 12:00:00 2025"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'ps'), [
+      '#!/bin/sh', 'kill -0 "$4" 2>/dev/null || exit 1',
+      'case "$1 $2 $3" in', '  "-o lstart= -p") echo "Mon Dec 8 12:00:00 2025";;',
+      '  "-o pgid=,lstart= -p") echo "$4 Mon Dec 8 12:00:00 2025";;', '  *) exit 1;;', 'esac', '',
+    ].join('\n'), { mode: 0o755 });
     console.log('  fixture ps supplies process identities');
   }
   git('init', '-q');
   git('commit', '--allow-empty', '-qm', 'Fixture');
   install(coord);
   put(cfg, { repoDir: repo, worktreeRoot: trees, sharedDir: shared, guardCommand: 'true {wt}', testerWritable: ['fixture'],
-    commitAuthor: { name: 'Test', email: 'test@example.com' } });
+    preconditions: { minFreeDiskGB: 0, minSwapGB: 0 }, commitAuthor: { name: 'Test', email: 'test@example.com' } });
   const init = spawnSync(process.execPath, [review, 'init', cfg], { env, encoding: 'utf8' });
   if (init.status !== 0) throw Error(init.stderr);
 
@@ -191,6 +195,143 @@ try {
   ok('Claude stop keeps its existing result shape', claudeResult.exitCode === 3 && claudeResult.results[0].infrastructureStage === 'host', JSON.stringify(claudeResult));
   checkStop(claude, claudeResult.results[0], undefined);
   ok('no role ran across the host-stop fixtures', !traces().some(e => e.ev === 'start'));
+
+  const healthyHome = home('healthy-home');
+  const useCases = t => path.join(shared, t.key, 'use-cases.md');
+  const early = (key, extra) => task(key, { kind: 'feature', useCases: path.join(root, 'outside.md'), ...extra });
+  const sparse = { testerReds: 2, trainReds: 0, analyst: 'train-red', mechanism: true };
+  const earlyFresh = early('early-fresh');
+  const earlySeeded = early('early-seeded', { prior: sparse });
+  const oldFresh = early('old-fresh');
+  const oldSeeded = early('old-seeded', { prior: sparse });
+  const badKind = task('bad-kind', { kind: 'invalid', prior: sparse });
+  const badMode = task('bad-mode', { mode: 'invalid', prior: sparse });
+  const badPrior = early('bad-prior', { prior: { trainReds: -1 } });
+  const earlyRun = start('codex', [earlyFresh, earlySeeded, oldFresh, oldSeeded, badKind, badMode, badPrior],
+    '--codex-home', healthyHome);
+  const earlyResult = result(earlyRun);
+  for (const [t, prior, problem] of [[earlyFresh, {}, /useCases/], [earlySeeded, sparse, /useCases/],
+    [badKind, sparse, /exactly one kind/], [badMode, sparse, /mode must be/], [badPrior, undefined, /useCases/]]) {
+    const row = earlyResult.results.find(r => r.task === t.key);
+    ok(t.key + ': the original early precondition error is reported', problem.test(row.problems?.[0]));
+    checkStop(earlyRun, row, prior);
+  }
+  ok('no role ran across new precondition stops', !traces().some(e => e.ev === 'start'));
+  command(cli, 'publish-briefs', path.join(earlyRun.runDir, 'start-reply.json'));
+
+  // Reproduce the 0.4.83 records and derived snapshot in an isolated copy.
+  const earlyFiles = (t, name) => path.join(earlyRun.runDir, name.replace('@task', t.key));
+  for (const t of [oldFresh, oldSeeded]) {
+    const row = earlyResult.results.find(r => r.task === t.key);
+    delete row.counts;
+    const regFile = earlyFiles(t, 'tasks/@task.json');
+    put(regFile, { ...json(regFile), result: row });
+    const segment = earlyFiles(t, 'journal/@task/seg-000.jsonl');
+    const event = json(segment);
+    delete event.counts;
+    fs.writeFileSync(segment, JSON.stringify(event) + '\n');
+    const { state, seq } = CJ.readJournal(earlyRun.runDir, t.key);
+    put(earlyFiles(t, 'journal/@task/run-state.json'), { v: 1, runId: earlyRun.runId, key: t.key, seq, ...state });
+  }
+  const earlyRequestFile = earlyFiles(earlyFresh, 'request.json');
+  const earlyResultsFile = earlyFiles(earlyFresh, 'results.json');
+  const earlyLaunchFile = earlyFiles(earlyFresh, 'run.json');
+  put(earlyRequestFile, { ...json(earlyRequestFile), pluginVersion: '0.4.83' });
+  put(earlyLaunchFile, { ...json(earlyLaunchFile), pluginVersion: '0.4.83' });
+  put(earlyResultsFile, earlyResult);
+
+  const preKey = 'gp:blockingQuestions,ok,problems';
+  const progKey = 'gp:acceptance,changedFiles,commits,fullRun,head,mutations,questions,status,summary';
+  put(path.join(fake, 'answers.json'), { default: {
+    [preKey]: { ok: true, problems: [], blockingQuestions: [] },
+    [progKey]: { status: 'blocked', acceptance: '', changedFiles: [], commits: [], fullRun: '', head: '$HEAD',
+      mutations: '', questions: ['Fixture product question'], summary: '' },
+  } });
+  const readInbox = () => command(cli, 'status', '--inbox', '--run', earlyRun.runId);
+  const actionFor = t => {
+    const inbox = readInbox();
+    return [...inbox.rows, ...inbox.routed].find(row => row.task === t.key);
+  };
+  const restartFlags = ['--codex-home', healthyHome];
+  for (const [t, prior, legacy] of [[earlyFresh, {}, false], [earlySeeded, sparse, false],
+    [oldFresh, {}, true], [oldSeeded, sparse, true]]) {
+    const action = actionFor(t);
+    ok(t.key + ': status exposes the prior only for eligible historical records',
+      same(action?.ledger?.restartPrior, legacy ? prior : undefined), JSON.stringify(action));
+    const next = 'Correct the use cases path';
+    CO.record(action, { token: action.token, diagnosis: 'Use cases outside the task folder', evidence: 'Checked the saved paths', next, route: 'coordinator' });
+    fs.writeFileSync(useCases(t), 'Fixture use cases\n');
+    const handoff = ['handoff', earlyRun.runId, t.key, '--effect', 'restart'];
+    const grant = command(cli, ...handoff);
+    const confirmed = command(cli, ...handoff, '--confirm', grant.token);
+    const nextTask = { ...t, useCases: useCases(t), start: next, restartOf: earlyRun.runId, restartToken: confirmed.token, prior };
+
+    function reject(label, candidate, why) {
+      const bad = result(start('codex', [candidate], ...restartFlags));
+      ok(t.key + ': ' + label + ' is refused', bad.admission.tasks[t.key] === 'refused' && why.test(bad.results[0].why),
+        JSON.stringify(bad.results[0]));
+    }
+
+    if (t === earlySeeded || t === oldSeeded) {
+      const { prior: unused, ...withoutPrior } = nextTask;
+      reject('missing prior', withoutPrior, /exact prior|differs from the counts/);
+      reject('missing explicit zero', { ...nextTask, prior: { testerReds: 2, analyst: 'train-red', mechanism: true } }, /exact prior/);
+    }
+
+    if (t === oldFresh) {
+      reject('grant token without confirmation proof', { ...nextTask, restartToken: grant.token }, /confirmation mismatch/);
+      const seg = earlyFiles(t, 'journal/@task/seg-000.jsonl');
+      const snapshot = earlyFiles(t, 'journal/@task/run-state.json');
+      const registration = earlyFiles(t, 'tasks/@task.json');
+      const key = t.key;
+      const changeFile = (file, replacement, label, why = /exact prior/) => {
+        const original = fs.readFileSync(file);
+        try {
+          fs.writeFileSync(file, replacement);
+          reject(label, nextTask, why);
+          ok(key + ': no prior is exposed with ' + label, actionFor(t)?.ledger?.restartPrior === undefined);
+        } finally {
+          fs.writeFileSync(file, original);
+        }
+      };
+      const end = json(seg);
+      const startStep = { v: 1, runId: earlyRun.runId, key, seq: 1, type: 'intent', stepId: 'old-step', effect: 'none' };
+      const launched = { ...startStep, seq: 2, type: 'launch', started: true };
+      const completed = { ...startStep, seq: 3, type: 'result', outcome: 'ok' };
+      changeFile(seg, [startStep, launched, completed, { ...end, seq: 4 }].map(JSON.stringify).join('\n') + '\n',
+        'evidence of a launched step');
+      changeFile(seg, JSON.stringify(end) + '\n{"v":1', 'torn journal');
+      changeFile(snapshot, JSON.stringify({ ...json(snapshot), open: { forgotten: { stepId: 'old-step' } } }),
+        'contradictory snapshot');
+      const saved = json(registration);
+      changeFile(registration, JSON.stringify({ ...saved, result: { ...saved.result, stopHead: 'f'.repeat(40) } }),
+        'contradictory registration HEAD', /diagnosis required/);
+      for (const [label, patch] of [['wrong task worktree', { wt: earlySeeded.wt }],
+        ['wrong task branch at same SHA', { branch: earlySeeded.branch }], ['null historical prior', { prior: null }]]) {
+        const request = json(earlyRequestFile);
+        Object.assign(request.args.tasks.find(row => row.key === key), patch);
+        changeFile(earlyRequestFile, JSON.stringify(request), label);
+      }
+      changeFile(earlyRequestFile, JSON.stringify({ ...json(earlyRequestFile), pluginVersion: '0.4.82' }), 'other plugin version');
+      const ledgerDir = path.join(coord, 'codis-review');
+      const ledger = path.join(ledgerDir, fs.readdirSync(ledgerDir).find(name => name.endsWith('.json')));
+      const withImportedRefusal = json(ledger);
+      withImportedRefusal.tasks.find(row => row.key === key).count = 1;
+      changeFile(ledger, JSON.stringify(withImportedRefusal), 'an imported review refusal absent from the request');
+    }
+
+    const receipt = start('codex', [nextTask], ...restartFlags);
+    const stop = result(receipt);
+    const programmer = traces().some(event => event.ev === 'start' && event.key === progKey && event.cwd === path.join(trees, t.key));
+    ok(t.key + ': confirmed restart reached the programmer and kept the ordinary product stop',
+      stop.admission.tasks[t.key] === 'held' && programmer && stop.results[0].why === 'programmer: an answer is needed' &&
+      stop.results[0].questions.includes('Fixture product question') &&
+      same(stop.results[0].counts, { testerReds: 0, trainReds: 0, rejections: 0, ...prior }),
+      JSON.stringify(stop));
+    ok(t.key + ': normal product stop exposes no recovered prior',
+      command(cli, 'status', '--inbox', '--run', receipt.runId).rows[0]?.ledger?.restartPrior === undefined);
+    if (t === oldFresh) reject('used restart proof', nextTask, /expected restart|stale restart/);
+  }
 } catch (e) {
   ok('host-counts fixture completed', false, e.stack);
 } finally {

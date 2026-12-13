@@ -325,7 +325,10 @@ Never retry automatically. Read the verdict, reports and worktree. Record diagno
 next action for this exact stop. Route genuine product, risk and protected decisions to the owner.
 A closed route ends work. For a coordinator route, start a new chain on the same key, branch,
 worktree and HEAD using the confirmed restart handoff. Copy the last result's complete `counts`
-into `prior` unchanged. Put the concrete correction, remaining checks and evidence in `start`.
+into `prior` unchanged. For a 0.4.83 early precondition stop without `counts`, copy
+`ledger.restartPrior` from `chain-run.js status --inbox --run <runId> --config <original-config>`
+in the enrolled coordinator home. If the field is absent, investigate the saved evidence before restarting.
+Put the concrete correction, remaining checks and evidence in `start`.
 Keep the ledger count across runs. Its blocked state stops blind retries. The count alone requires
 no owner approval. A changed diagnosis requires a checked analysis. After a technical stop,
 reuse an authenticated report only on unchanged HEAD with unchanged evidence and scope.
