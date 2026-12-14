@@ -137,7 +137,7 @@ function predecessors(runs, runId, key) {
   return { ...proof, checksum: snapshotChecksum(proof) };
 }
 
-// Снимок нужен только при совмещении сценариев с брифом, куда публикуется квитанция.
+// Freeze use cases when their source also receives the run receipt.
 function snapshotUseCases(task, dir, stepDir) {
   const source = typeof task.useCases === 'string' && task.useCases.trim();
   const brief = path.join(dir, 'BRIEF.md');
