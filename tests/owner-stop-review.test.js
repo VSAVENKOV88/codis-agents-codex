@@ -19,7 +19,7 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
-function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false } = {}) {
+function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false, preconditions = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(homeRoot, 'fixture-'));
   const repo = path.join(tmp, 'repo');
   const sharedDir = path.join(tmp, 'shared');
@@ -58,6 +58,10 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
   const counts = testerReturn ? { rejections: 0, testerReds: 2, trainReds: 0, analyst: 'tester-red' } : { rejections: count, testerReds: 0, trainReds: 0 };
   const stopped = { task: task.key, status: 'stopped', why: 'Programmer returned no result', stopHead: head, counts,
     adapter: [{ outcome: 'crashed', label: 'prog:stop#1', error: cyber ? 'turn.failed: This content was flagged for possible cybersecurity risk.' : 'turn.failed: unexpected status 503' }] };
+  if (preconditions) {
+    stopped.why = 'preconditions';
+    delete stopped.adapter;
+  }
   const gate = run => policy.open(profile, config, run, owner);
   gate(source).begin(task, ctx, head);
   for (let i = 0; i < count; i++) assert.equal(gate(source).reject(task.key), i >= 2);
@@ -70,6 +74,7 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
       request: path.join(origin, 'request.json'), results: path.join(origin, 'results.json'),
       registration: path.join(origin, 'tasks', task.key + '.json'),
       claim: path.join(origin, 'handoff.restart-' + task.key + '.json'),
+      confirming: path.join(origin, 'handoff.restart.confirming-' + task.key + '.json'),
       confirmation: path.join(origin, 'handoff.restart.confirmed-' + task.key + '.json'),
     };
     const req = { host: 'codex', profile, coordinatorVersion: 1, runId: run, args: { config, tasks: [task] } };
@@ -80,6 +85,7 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
     write(files.results, done);
     write(files.registration, { state: 'ended', endedAt, result });
     write(files.claim, claim);
+    write(files.confirming, claim);
     write(files.confirmation, { ...claim, digest: hash(proof) });
     fs.writeFileSync(brief, '# Test task\nrun: ' + run + ' ' + origin + ' pid 123 host codex 2026-12-08\n');
     const [action] = coordinator.actions(origin, req, { ...done, state: 'finished' });
@@ -99,7 +105,7 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
     return next;
   };
   return { state, source, task, ctx, head, evidence, candidate, begin, inspect, approve, gate,
-    stopped, counts, publish, proof, config, file, tmp, brief, profile, ledger };
+    stopped, counts, publish, proof, config, file, tmp, brief, profile, ledger, admin };
 }
 
 function accepted(command, label) {
@@ -429,8 +435,92 @@ function testRegistration(tmp) {
   console.log('A6: real registration restores only a provable refusal under the task lock');
 }
 
+function testReissue(tmp) {
+  const f = fixture(tmp, { cyber: false, route: 'coordinator', preconditions: true });
+  const operation = (name = 'reissue-restart', branch = f.task.branch) => f.admin(name, f.file, f.task.key,
+    f.source, f.head, branch, 'Coordinator checked the owner decision');
+  const reissue = () => {
+    const result = operation();
+    accepted(result, 'reissue confirmed coordinator stop');
+    assert.deepEqual(JSON.parse(result.stdout), { state: 'reissued', runId: f.source, task: f.task.key });
+  };
+  const receiptFiles = () => fs.readdirSync(f.profile).filter(name => name.startsWith('restart-'));
+  const initial = f.state();
+  replaceFile(f.evidence.confirmation, () => fs.unlinkSync(f.evidence.confirmation), () => {
+    noChange(f, () => refused(operation(), 'incomplete confirmation'));
+    assert.deepEqual(receiptFiles(), []);
+  });
+  noChange(f, () => refused(operation('reissue-restart', 'wrong-branch'), 'different branch'));
+  const confirmation = fs.readFileSync(f.evidence.confirmation);
+  reissue();
+  const [name] = receiptFiles();
+  const receiptFile = path.join(f.profile, name);
+  const bytes = fs.readFileSync(receiptFile);
+  const { token } = read(receiptFile);
+  assert.match(token, /^[a-f0-9]{32}$/);
+  assert.equal(fs.statSync(receiptFile).mode & 0o777, 0o600);
+  reissue();
+  assert.deepEqual(receiptFiles(), [name]);
+  assert.deepEqual(fs.readFileSync(receiptFile), bytes);
+  assert.deepEqual(fs.readFileSync(f.evidence.confirmation), confirmation);
+  const { restartReissues, ...row } = f.state();
+  assert.deepEqual(row, initial);
+  assert.equal(restartReissues.length, 1);
+  assert.throws(() => f.begin(), /restart confirmation mismatch/);
+
+  const tasksFile = path.join(f.tmp, 'tasks.json');
+  const launch = (fault, fields = {}) => {
+    const candidate = f.candidate({ restartToken: undefined, restartReceipt: true, ...fields });
+    delete candidate.codexFacts;
+    write(tasksFile, [candidate]);
+    const preload = path.join(root, 'tests', 'fixtures', 'chain-run', 'restart-reissue.js');
+    const start = spawnSync(process.execPath, ['--require', preload, script('chain-run'), 'codex-start',
+      '--host', 'codex', '--config', f.file, '--tasks', tasksFile], {
+      encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault }) },
+    });
+    assert.ifError(start.error);
+    return start;
+  };
+  const ambiguous = launch(null, { restartToken: f.proof });
+  assert.notEqual(ambiguous.status, 0);
+  assert.match(ambiguous.stderr, /restartToken/);
+  const lost = launch('disconnect');
+  assert.notEqual(lost.status, 0);
+  assert.deepEqual(fs.readFileSync(receiptFile), bytes);
+  const absent = launch('absent');
+  accepted(absent, 'start with failure before registration rename');
+  const failed = JSON.parse(absent.stdout);
+  assert.match(failed.tasks[f.task.key], /Injected before registration rename/);
+  assert.equal(read(path.join(failed.runDir, 'results.json')).admission.tasks[f.task.key], 'refused');
+  assert.deepEqual(fs.readFileSync(receiptFile), bytes);
+  assert.deepEqual(f.state().successors, initial.successors);
+  const started = launch();
+  accepted(started, 'retry recorded receipt after proven refusal');
+  const reply = JSON.parse(started.stdout);
+  assert.equal(reply.tasks[f.task.key], 'held');
+  assert.deepEqual(receiptFiles(), [], 'receipt must be erased by registration itself');
+  const registration = read(path.join(reply.runDir, 'tasks', f.task.key + '.json'));
+  assert.deepEqual(registration.result.counts, f.counts);
+  assert.equal(registration.reconcile.restartOf, f.source);
+  for (const file of ['request.json', 'run.json', 'log.txt', 'start-reply.json', 'results.json']) {
+    assert.ok(!fs.readFileSync(path.join(reply.runDir, file), 'utf8').includes(token), file);
+  }
+  for (const output of [started.stdout, started.stderr, fs.readFileSync(tasksFile, 'utf8')]) assert.ok(!output.includes(token));
+  fs.appendFileSync(f.brief, 'run: ' + reply.runId + ' ' + reply.runDir + ' pid ' + reply.pid + ' host codex 2026-12-08\n');
+  const repeat = operation();
+  accepted(repeat, 'reissue with a registered successor');
+  assert.deepEqual(JSON.parse(repeat.stdout), { state: 'registered', runId: reply.runId, task: f.task.key });
+  assert.deepEqual(receiptFiles(), []);
+  console.log('Reissue: completed confirm, retry after lost delivery and absent registration, cleanup at registration');
+}
+
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
 try {
+  if (process.argv.includes('--reissue')) {
+    testReissue(tmp);
+    process.exitCode = 0;
+  } else {
   {
     const f = fixture(tmp, { cyber: false, testerReturn: true });
     const answer = (run, token) => spawnSync(process.execPath, [script('codex-review'), 'answer-owner',
@@ -450,6 +540,8 @@ try {
   testOwnerRefusalLimit(tmp);
   testCurrentSource(tmp);
   testRegistration(tmp);
+  testReissue(tmp);
+  }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
