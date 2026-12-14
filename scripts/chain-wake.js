@@ -6,7 +6,6 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { createHash } = require('crypto');
 const { isDeepStrictEqual } = require('util');
-const { performance } = require('perf_hooks');
 const CJ = require('./chain-journal');
 const CB = require('./chain-brief');
 const CO = require('./chain-coordinator');
@@ -139,22 +138,6 @@ function evidence(dir, target, req, result) {
   return { reason: 'stop reported', ...(next ? { successor: next } : {}) };
 }
 
-async function handled(dir, target, req, result, task, pause = ms => new Promise(resolve => setTimeout(resolve, ms))) {
-  // Early events, mixed outcomes and incomplete publication go straight to the queue.
-  if (task || !eligible(dir, req, result)) return;
-  const lease = read(dir, 'watch.json');
-  const watched = lease?.thread === target.thread && Number.isSafeInteger(lease.until) && lease.until > Date.now();
-  const steps = watched ? 60 : 30;
-  const deadline = performance.now() + steps * 2000;
-  const current = () => isDeepStrictEqual(req, read(dir, 'request.json')) &&
-    isDeepStrictEqual(result, read(dir, 'results.json')) && isDeepStrictEqual(target, readTarget(dir));
-  for (let i = 0; current(); i++) {
-    const proof = evidence(dir, target, req, result);
-    if (proof) return current() ? proof : undefined;
-    if (i >= steps || performance.now() >= deadline) return;
-    await pause(2000);
-  }
-}
 function view(dir) {
   const rec = CJ.readJsonSafe(recordFile(dir));
   if (rec) return { ...rec, state: rec.suppressed ? 'suppressed' : rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
@@ -207,10 +190,6 @@ async function send(dir, exitCode, task) {
     const req = read(dir, 'request.json'), result = read(dir, 'results.json');
     const initial = { req, result, target };
     const codex = req?.host === 'codex';
-    if (codex && validTarget(target)) {
-      try { await handled(dir, target, req, result, task); }
-      catch { /* Always notify on uncertain evidence. */ }
-    }
     const id = path.basename(dir);
     const keys = requestKeys(req, id);
     const sameRequest = ({ req }) => keys && isDeepStrictEqual(keys, requestKeys(req, id));
@@ -258,4 +237,4 @@ async function send(dir, exitCode, task) {
     CJ.writeAtomic(file, { ...rec, ...outcome, completedAt: new Date().toISOString(), stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { watch, handled, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };
+module.exports = { watch, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };

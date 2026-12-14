@@ -418,7 +418,7 @@ function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity
       task.branch !== branch || fs.realpathSync(path.resolve(config.worktreeRoot, task.wt)) !== wt ||
       fs.realpathSync(path.resolve(req.args.config.worktreeRoot, task.wt)) !== wt ||
       !counts || typeof counts !== 'object' || Array.isArray(counts) || !Number.isSafeInteger(rejections) ||
-      rejections < 0 || count !== rejections + (counts.analyst === 'rejection' ? 2 : 0))
+      rejections < 0 || (kind !== 'ordinary' && count !== rejections + (counts.analyst === 'rejection' ? 2 : 0)))
     fail('invalid owner stop evidence');
 
   const decision = r.stopDecisions?.find(d => d.run === run);

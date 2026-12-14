@@ -26,21 +26,22 @@ require('fs').writeFileSync(${JSON.stringify(alternateBin + '.ran')}, '');
 `, { mode: 0o755 });
 const target = { thread: 'original', codexHome: home, bin };
 const preload = path.join(root, 'clock.js');
-// Only detached delivery timers are accelerated. Hold the first tick for actions performed by the test.
+// Pause only the fixture process between the initial publication and its verification.
 fs.writeFileSync(preload, `
 const fs = require('fs'), path = require('path');
 if (process.argv[2] === 'wake' || process.argv[2] === 'observe') {
-  const timeout = global.setTimeout, dir = process.argv[3];
-  let step = 0;
-  global.setTimeout = (fn, ms, ...args) => {
-    if (ms !== 2000) return timeout(fn, ms, ...args);
-    fs.appendFileSync(path.join(dir, 'ticks'), process.argv[2] + '\\n');
-    if (++step > 1) return timeout(fn, 0, ...args);
-    const gate = setInterval(() => {
-      if (!fs.existsSync(path.join(dir, 'advance'))) return;
-      clearInterval(gate);
-      fn(...args);
-    }, 5);
+  const journal = require(${JSON.stringify(require.resolve('../scripts/chain-journal'))});
+  const dir = process.argv[3], original = journal.readJsonSafe;
+  let captured = false;
+  journal.readJsonSafe = function(file, ...args) {
+    const data = original.call(this, file, ...args);
+    if (!captured && file === path.join(dir, 'results.json')) {
+      captured = true;
+      fs.writeFileSync(path.join(dir, 'ticks'), '');
+      const lock = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(path.join(dir, 'advance'))) Atomics.wait(lock, 0, 0, 5);
+    }
+    return data;
   };
 }
 `);
@@ -90,7 +91,7 @@ async function until(read, description) {
   }
   assert.fail(description);
 }
-const tick = dir => until(() => fs.existsSync(path.join(dir, 'ticks')), 'sender did not enter the grace period');
+const tick = dir => until(() => fs.existsSync(path.join(dir, 'ticks')), 'sender did not capture the publication');
 const finish = async (dir) => {
   fs.writeFileSync(path.join(dir, 'advance'), '');
   const record = await until(() => {
@@ -293,7 +294,7 @@ async function check(group) {
   try {
     for (const group of process.argv[2] ? [process.argv[2]] :
       ['stop', 'success', 'stale-ack', 'current-ack', 'successor-proof', 'fresh', 'foreign']) await check(group);
-    console.log('PASS detached wake grace, evidence, recipient freshness and exclusive delivery');
+    console.log('PASS immediate detached wake, evidence, recipient freshness and exclusive delivery');
   } finally {
     // Release any child held at a test tick even if an assertion fails.
     if (fs.existsSync(runs)) for (const name of fs.readdirSync(runs)) {
