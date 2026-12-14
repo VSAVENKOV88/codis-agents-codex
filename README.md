@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.84-informational" alt="Version 0.4.84"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.85-informational" alt="Version 0.4.85"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -1984,8 +1984,7 @@ Use `chain-run.js status <runId> --watch 120 --config <file>` for a bounded wait
 for pending stops, including while peers run. Repeat while monitoring. Ordinary status and `--wait` are read-only.
 
 For an eligible subscribed single-task Codex result (`3/stopped` or `0/done`), the detached sender checks
-every two seconds for up to 60 seconds, or 120 seconds with an active watch from the subscribed chat.
-A matching diagnosis for a stop or an explicit acknowledgment for a success can end the wait early.
+for a matching diagnosis or acknowledgment immediately before queueing delivery.
 After processing a successful result, run `chain-run.js status <runId> --ack <digest> --config <file>`
 from the subscribed chat, using the current `wakeAckDigest` from status. The acknowledgment applies to that
 published result and recipient. A registered successor can be included in the stop receipt alongside

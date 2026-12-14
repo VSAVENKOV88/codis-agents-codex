@@ -19,7 +19,7 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
-function fixture(homeRoot, { count = 1, cyber = true, route = 'owner' } = {}) {
+function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(homeRoot, 'fixture-'));
   const repo = path.join(tmp, 'repo');
   const sharedDir = path.join(tmp, 'shared');
@@ -55,7 +55,7 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner' } = {}) {
   const proof = 'f'.repeat(32);
   const brief = path.join(dir, 'BRIEF.md');
   fs.writeFileSync(brief, '# Test task\n');
-  const counts = { rejections: count, testerReds: 0, trainReds: 0 };
+  const counts = testerReturn ? { rejections: 0, testerReds: 2, trainReds: 0, analyst: 'tester-red' } : { rejections: count, testerReds: 0, trainReds: 0 };
   const stopped = { task: task.key, status: 'stopped', why: 'Programmer returned no result', stopHead: head, counts,
     adapter: [{ outcome: 'crashed', label: 'prog:stop#1', error: cyber ? 'turn.failed: This content was flagged for possible cybersecurity risk.' : 'turn.failed: unexpected status 503' }] };
   const gate = run => policy.open(profile, config, run, owner);
@@ -432,7 +432,7 @@ function testRegistration(tmp) {
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
 try {
   {
-    const f = fixture(tmp, { cyber: false });
+    const f = fixture(tmp, { cyber: false, testerReturn: true });
     const answer = (run, token) => spawnSync(process.execPath, [script('codex-review'), 'answer-owner',
       f.file, f.task.key, run, f.head, 'Use the approved host profile', token], { encoding: 'utf8' });
     refused(answer(retry, f.evidence.token), 'stale stop');
@@ -440,7 +440,8 @@ try {
     accepted(answer(f.source, f.evidence.token), 'owner answer');
     refused(answer(f.source, f.evidence.token), 'duplicate answer');
     assert.equal(read(f.evidence.report).route, 'owner');
-    f.begin();
+    assert.deepEqual(f.begin().prior, f.counts);
+    assert.equal(f.state().count, 1);
     noChange(f, () => assert.throws(() => f.begin({}, retry)));
   }
   testOneRestart(tmp);

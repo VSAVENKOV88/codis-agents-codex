@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.85 - 2026-12-14
+
+- Ordinary owner returns preserve the task ledger and carry the stopped run counters into its successor.
+- Subscribed Codex chains queue their result immediately unless already handled.
+
 ## 0.4.84 - 2026-12-13
 
 - Codex preserves refusal counters when a task stops before its first step. For a 0.4.83 stop with missing counters, the coordinator can recover them from the original request when the journal confirms that no step ran.

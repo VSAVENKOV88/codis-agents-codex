@@ -171,8 +171,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    When asked to wait in this chat, use `node <plugin>/scripts/chain-run.js status <runId> --watch 120 --config <original-config>`
    in bounded slices until completion. Check coordinator rows on every return, including exit 3. If the
    subscription is unavailable use --wait and inspect the inbox between slices. Report meaningful changes.
-   For a subscribed single-task stop or success, the sender allows up to 60 seconds for the coordinator
-   report or success acknowledgment, or 120 seconds with an active watch. It checks every two seconds.
+   For a subscribed single-task stop or success, the sender checks for an existing report or success acknowledgment immediately before delivery.
    Never equate queued with displayed. An already queued hint cannot be recalled.
 5. On delivery or a manual request, use the installed plugin and the config of the original launch. Treat the
    notification as a hint and match the runId against the last run line in each relevant brief. In a new
