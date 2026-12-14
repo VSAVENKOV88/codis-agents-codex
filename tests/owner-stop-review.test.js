@@ -8,7 +8,7 @@ const { spawnSync, execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const root = path.resolve(__dirname, '..');
 const script = name => path.join(root, 'scripts', name + '.js');
-require('./lib');
+if (require.main === module) require('./lib');
 const policy = require(script('codex-review'));
 const coordinator = require(script('chain-coordinator'));
 
@@ -19,7 +19,8 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
-function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false, preconditions = false } = {}) {
+function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false, preconditions = false,
+  checkpoint = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(homeRoot, 'fixture-'));
   const repo = path.join(tmp, 'repo');
   const sharedDir = path.join(tmp, 'shared');
@@ -63,9 +64,15 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
     delete stopped.adapter;
   }
   const gate = run => policy.open(profile, config, run, owner);
-  gate(source).begin(task, ctx, head);
-  for (let i = 0; i < count; i++) assert.equal(gate(source).reject(task.key), i >= 2);
-  gate(source).finish(task.key, stopped, head);
+  const first = gate(source);
+  if (checkpoint) {
+    assert.equal(count, 0);
+    for (const role of ['prog', 'test']) fs.writeFileSync(path.join(dir, role + '.md'), '# Fixture checkpoint\n');
+    Object.assign(stopped, { confirmedHead: head, infrastructureStage: 'tester' });
+  }
+  first.begin(checkpoint ? { ...task, codexFacts: {} } : task, ctx, head);
+  for (let i = 0; i < count; i++) assert.equal(first.reject(task.key), i >= 2);
+  first.finish(task.key, stopped, head);
 
   function publish(run, result, route = 'owner', endedAt = '2026-12-08T01:00:00.000Z') {
     const origin = path.join(runs, run);
@@ -723,26 +730,30 @@ function testOwnerAnswer(tmp) {
   noChange(f, () => assert.throws(() => f.begin({}, retry)));
 }
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
-try {
-  if (process.argv.includes('--reissue-boundaries')) {
-    testReissueCliBoundaries(tmp);
-  } else {
-    if (!process.argv.includes('--reissue')) {
-      testOwnerAnswer(tmp);
-      testOneRestart(tmp);
-      testEvidence(tmp);
-      testOtherStops(tmp);
-      testOwnerRefusalLimit(tmp);
-      testCurrentSource(tmp);
-      testRegistration(tmp);
+module.exports = { fixture, git, hash, read, script, write };
+
+if (require.main === module) {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
+  try {
+    if (process.argv.includes('--reissue-boundaries')) {
+      testReissueCliBoundaries(tmp);
+    } else {
+      if (!process.argv.includes('--reissue')) {
+        testOwnerAnswer(tmp);
+        testOneRestart(tmp);
+        testEvidence(tmp);
+        testOtherStops(tmp);
+        testOwnerRefusalLimit(tmp);
+        testCurrentSource(tmp);
+        testRegistration(tmp);
+      }
+      testReissue(tmp);
+      testReissueFailures(tmp);
+      testReissueRecovery(tmp);
+      testReissueAnalysisRequirement(tmp);
+      testReissueCliBoundaries(tmp);
     }
-    testReissue(tmp);
-    testReissueFailures(tmp);
-    testReissueRecovery(tmp);
-    testReissueAnalysisRequirement(tmp);
-    testReissueCliBoundaries(tmp);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
-} finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
 }

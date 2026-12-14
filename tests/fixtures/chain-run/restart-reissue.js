@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const child = require('node:child_process');
 const root = path.resolve(__dirname, '../../..');
-const { key, ledger, fault } = JSON.parse(process.env.CODIS_REISSUE_FIXTURE);
+const { key, ledger, fault, native, adminArgs, originalStart } = JSON.parse(process.env.CODIS_REISSUE_FIXTURE);
 const realSpawn = child.spawn;
 const realSpawnSync = child.spawnSync;
 
@@ -25,12 +25,12 @@ if (process.argv[2] === 'run' && process.send) {
 
 const roots = require(path.join(root, 'scripts', 'role-roots'));
 const roleRoots = roots.roleRoots;
-roots.roleRoots = input => {
+if (!native) roots.roleRoots = input => {
   const result = roleRoots(input);
   return { ...result, reach: result.check };
 };
 child.spawnSync = function (bin, argv, options) {
-  if (bin === 'ps' && argv[0] === '-o' && argv[1] === 'lstart=')
+  if (!native && bin === 'ps' && argv[0] === '-o' && argv[1] === 'lstart=')
     return { status: 0, stdout: 'Mon Dec  8 12:00:00 2025\n', stderr: '' };
   if (bin === process.execPath && path.basename(argv?.[0] || '') === 'role-exec.js' && argv[1] === 'check')
     return { status: 1, stderr: '', stdout: JSON.stringify({ ok: false, problems: ['Fixture stops before roles'] }) };
@@ -56,13 +56,22 @@ child.spawn = function (bin, argv, options) {
 };
 
 const ioError = message => Object.assign(Error(message), { code: 'EIO' });
-if (process.argv[2] === 'run' && ['absent', 'visible', 'unknown'].includes(fault)) {
+if (process.argv[2] === 'run' && ['absent', 'visible', 'unknown', 'reserved-first', 'registration-killed'].includes(fault)) {
   const registration = path.join(process.argv[3], 'tasks', key + '.json');
   const rename = fs.renameSync;
   const stat = fs.lstatSync;
   let failed = false;
   fs.renameSync = (from, to) => {
     if (to === registration) {
+      if (fault === 'reserved-first') {
+        const probe = realSpawnSync(process.execPath, adminArgs, { encoding: 'utf8', timeout: 5000 });
+        assert.ifError(probe.error);
+        assert.equal(probe.status, 0, probe.stderr);
+        assert.equal(JSON.parse(probe.stdout).state, 'busy');
+        fs.writeFileSync(path.join(process.argv[3], 'fixture-reserved-first.json'), probe.stdout);
+        return rename(from, to);
+      }
+      if (fault === 'registration-killed') process.kill(process.pid, 'SIGKILL');
       failed = true;
       if (fault === 'visible') {
         rename(from, to);
@@ -85,4 +94,19 @@ if (process.argv[2] === 'reissue-restart') {
     if (fault === 'locked' && to === ledger) process.kill(process.pid, 'SIGKILL');
     return rename(from, to);
   };
+  if (fault === 'rotation-first') {
+    const log = console.log;
+    console.log = value => {
+      // Start the competing launcher after the digest is durable and before delivery of the administrative reply.
+      const start = realSpawnSync(process.execPath, originalStart, {
+        encoding: 'utf8', timeout: 7000,
+        env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key, ledger, native }) },
+      });
+      assert.ifError(start.error);
+      assert.equal(start.status, 0, start.stderr);
+      const reply = JSON.parse(start.stdout);
+      assert.match(reply.tasks[key], /restart confirmation mismatch/);
+      log(value);
+    };
+  }
 }
