@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.86 - 2026-12-14
+
+- Codex snapshots use cases shared with the task brief so publication of a run receipt preserves verified inputs. Changes to requirements still invalidate the check.
+- Preconditions distinguish inputs for analyst-first tasks from evidence due later. Coordinator and consultation rules now cover role capabilities, evidence and dependent acceptance criteria after a mechanism change.
+
 ## 0.4.85 - 2026-12-14
 
 - Ordinary owner returns preserve the task ledger and carry the stopped run counters into its successor.
