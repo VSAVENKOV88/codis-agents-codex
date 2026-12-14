@@ -43,9 +43,14 @@ child.spawn = function (bin, argv, options) {
   // Keep the launcher alive until the conductor finishes so fixture removal cannot race it.
   conductor.unref = () => {};
   if (fault === 'disconnect') conductor.disconnect();
-  if (fault === 'binding') {
+  if (['binding', 'binding-key', 'binding-source'].includes(fault)) {
     const send = conductor.send.bind(conductor);
-    conductor.send = (message, callback) => send({ ...message, runId: 'other-run' }, callback);
+    conductor.send = (message, callback) => {
+      if (fault === 'binding') return send({ ...message, runId: 'other-run' }, callback);
+      const field = fault === 'binding-key' ? 'key' : 'source';
+      const entries = [{ ...message.entries[0], [field]: 'other' }, ...message.entries.slice(1)];
+      return send({ ...message, entries }, callback);
+    };
   }
   return conductor;
 };

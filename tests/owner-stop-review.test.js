@@ -645,6 +645,71 @@ function testReissueAnalysisRequirement(tmp) {
   console.log('Reissue: receipt preserves the fresh-analysis threshold');
 }
 
+function testReissueCliBoundaries(tmp) {
+  const missing = reissueFixture(tmp);
+  missing.reissue();
+  const tokenFile = missing.receiptPath();
+  const before = missing.state();
+  const bytes = fs.readFileSync(tokenFile);
+  const assertBeforeReservation = () => {
+    assert.deepEqual(missing.state(), before);
+    assert.deepEqual(fs.readdirSync(path.join(missing.config.sharedDir, 'runs')), [missing.source]);
+  };
+  fs.unlinkSync(tokenFile);
+  const noProof = missing.launch();
+  assert.equal(noProof.status, 64);
+  assert.match(noProof.stderr, /restart receipt is missing or changed/);
+  assertBeforeReservation();
+  fs.writeFileSync(tokenFile, bytes, { mode: 0o600 });
+
+  assert.equal(fs.statSync(missing.profile).mode & 0o777, 0o700);
+  fs.chmodSync(missing.profile, 0o755);
+  try {
+    assert.match(missing.launch().stderr, /requires a private coordinator profile directory/);
+    assertBeforeReservation();
+  } finally {
+    fs.chmodSync(missing.profile, 0o700);
+  }
+  const old = missing.launch(null, { restartReceipt: undefined, restartToken: missing.proof });
+  accepted(old, 'start using superseded proof');
+  const refusedStart = JSON.parse(old.stdout);
+  assert.match(refusedStart.tasks[missing.task.key], /restart confirmation mismatch/);
+  assert.ok(!fs.existsSync(path.join(refusedStart.runDir, 'tasks', missing.task.key + '.json')));
+  assert.deepEqual(missing.state(), before);
+  assert.deepEqual(fs.readFileSync(tokenFile), bytes);
+  console.log('T3/T8: missing or superseded proof and nonprivate profile refuse before registration');
+
+  for (const fault of ['binding-key', 'binding-source']) {
+    const wrong = missing.launch(fault);
+    assert.equal(wrong.status, 70);
+    assert.match(wrong.stderr, /invalid restart receipt IPC binding/);
+    assert.deepEqual(missing.state(), before);
+    assert.deepEqual(fs.readFileSync(tokenFile), bytes);
+  }
+  console.log('T4: IPC bound to a different task or source refuses before reservation');
+
+  const { inputs } = require(script('codex-continuation'));
+  const plain = { ...missing.task, codexFacts: {} };
+  const checkpoint = candidate => inputs(candidate, missing.ctx, missing.config, git);
+  assert.ok(checkpoint(plain));
+  assert.deepEqual(checkpoint(missing.candidate({ restartToken: undefined, restartReceipt: true })), checkpoint(plain));
+  console.log('T5: receipt selection does not enter continuation identity');
+
+  const legacy = reissueFixture(tmp);
+  const request = read(legacy.evidence.request);
+  const proof = legacy.candidate();
+  delete proof.codexFacts;
+  const dir = path.join(legacy.config.sharedDir, 'runs', successor);
+  fs.mkdirSync(dir);
+  write(path.join(dir, 'request.json'), { ...request, runId: successor, adapter: {},
+    args: { ...request.args, owner: 'Fixture owner', tasks: [proof] } });
+  const archived = legacy.cli('chain-run', null, 'run', dir);
+  assert.equal(archived.status, 3, archived.stderr);
+  assert.equal(read(path.join(dir, 'results.json')).admission.tasks[legacy.task.key], 'held');
+  assert.deepEqual(legacy.receiptFiles(), []);
+  console.log('T1: archived request registers without a receipt IPC packet');
+}
+
 function testOwnerAnswer(tmp) {
   const f = fixture(tmp, { cyber: false, testerReturn: true });
   const answer = (run, token) => f.admin('answer-owner', f.file, f.task.key, run, f.head, 'Use the approved host profile', token);
@@ -660,19 +725,24 @@ function testOwnerAnswer(tmp) {
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
 try {
-  if (!process.argv.includes('--reissue')) {
-    testOwnerAnswer(tmp);
-    testOneRestart(tmp);
-    testEvidence(tmp);
-    testOtherStops(tmp);
-    testOwnerRefusalLimit(tmp);
-    testCurrentSource(tmp);
-    testRegistration(tmp);
+  if (process.argv.includes('--reissue-boundaries')) {
+    testReissueCliBoundaries(tmp);
+  } else {
+    if (!process.argv.includes('--reissue')) {
+      testOwnerAnswer(tmp);
+      testOneRestart(tmp);
+      testEvidence(tmp);
+      testOtherStops(tmp);
+      testOwnerRefusalLimit(tmp);
+      testCurrentSource(tmp);
+      testRegistration(tmp);
+    }
+    testReissue(tmp);
+    testReissueFailures(tmp);
+    testReissueRecovery(tmp);
+    testReissueAnalysisRequirement(tmp);
+    testReissueCliBoundaries(tmp);
   }
-  testReissue(tmp);
-  testReissueFailures(tmp);
-  testReissueRecovery(tmp);
-  testReissueAnalysisRequirement(tmp);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
