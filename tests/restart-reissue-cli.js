@@ -96,6 +96,7 @@ function capturePublicAudit(receiptFile) {
       assert.ok(!stream.includes(secret), 'replacement secret in CLI output');
     }
     for (const file of [argsFile, runDir, ...roleReports, ...(continuationRequest ? [continuationRequest] : [])]) {
+      assert.ok(!fs.lstatSync(file).isSymbolicLink(), 'expected an original artifact: ' + file);
       scan(file, secret);
     }
     return { roleReports: roleReports.length, continuationRequest: Boolean(continuationRequest) };
@@ -302,7 +303,7 @@ const cases = {
       compareBytes(outside, bytes);
       assert.deepEqual(f.state(), before);
     } finally {
-      fs.unlinkSync(file);
+      fs.rmSync(file, { force: true });
       fs.renameSync(outside, file);
     }
     fs.chmodSync(f.profile, 0o755);

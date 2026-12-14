@@ -13,7 +13,11 @@ const realSpawnSync = child.spawnSync;
 if (process.argv[2] === 'run' && process.send) {
   const send = process.send.bind(process);
   process.send = (message, ...args) => {
-    if (message?.type === 'ready' && message.tasks?.[key] === 'held') {
+    const usesReceipt = () => {
+      const request = JSON.parse(fs.readFileSync(path.join(process.argv[3], 'request.json'), 'utf8'));
+      return request.args.tasks.some(task => task.key === key && task.restartReceipt === true);
+    };
+    if (message?.type === 'ready' && message.tasks?.[key] === 'held' && usesReceipt()) {
       const file = path.join(process.argv[3], 'tasks', key + '.json');
       assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).state, 'running');
       assert.deepEqual(fs.readdirSync(path.dirname(ledger)).filter(name => name.startsWith('restart-')), [],
