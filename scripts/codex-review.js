@@ -1,5 +1,5 @@
 'use strict';
-// Only the owner runs this file as a command. Keep the commands out of the conductor allowlist.
+// These commands administer the coordinator's review profile. Keep them out of the conductor allowlist.
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
