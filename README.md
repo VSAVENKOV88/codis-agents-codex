@@ -245,7 +245,7 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
-├── scripts/      70 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+├── scripts/      71 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
 └── tests/        234 test files of the plugin itself (npm test)
@@ -1076,6 +1076,20 @@ or the saved registration and start reply. Escalate an unknown outcome to the ow
 record. Before an effect, follow the board and relaunch checks in “After the run” of the role-chain skill. If an admission already
 exists without a receipt, check the artifacts for the actual outcome. If it remains unknown, ask the owner before
 repeating the action.
+
+For a diagnosed Codex preconditions stop routed to the coordinator, a lost confirmed restart reply can be recovered
+from the enrolled coordinator profile. Verify the owner's decision, project, branch and stopped HEAD, then run
+`node scripts/codex-review.js reissue-restart CONFIG KEY RUN HEAD BRANCH REASON`. Run this command from the
+coordinator profile. It returns `reissued`, `registered` with the successor run ID, `busy` when registration
+cannot be resolved, or `revoked`. Repeat the same operation after a lost reply. The original confirmation
+is retained as history and its proof ceases to authorize a start when the replacement is activated.
+
+For `reissued`, keep the ordinary restart fields and checks, including the exact prior counts and any required
+checked analysis. Set `restartOf` to the stopped run and `restartReceipt: true` on that task for `codex-start --host codex`.
+Omit `restartToken`. The launcher passes the proof directly to its conductor. The private receipt is removed
+when the successor is registered, before the launcher acknowledges it. A proven refusal before registration
+allows the same receipt to be used on retry. For a busy outcome or a retained lock, inspect the recorded cause
+before retrying. To revoke a replacement, run `node scripts/codex-review.js revoke-restart CONFIG KEY RUN HEAD BRANCH REASON`.
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only

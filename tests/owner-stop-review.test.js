@@ -435,26 +435,60 @@ function testRegistration(tmp) {
   console.log('A6: real registration restores only a provable refusal under the task lock');
 }
 
-function testReissue(tmp) {
-  const f = fixture(tmp, { cyber: false, route: 'coordinator', preconditions: true });
-  const operation = (name = 'reissue-restart', branch = f.task.branch) => f.admin(name, f.file, f.task.key,
-    f.source, f.head, branch, 'Coordinator checked the owner decision');
+function reissueFixture(tmp, options) {
+  const f = fixture(tmp, { cyber: false, route: 'coordinator', preconditions: true, ...options });
+  const preload = path.join(root, 'tests', 'fixtures', 'chain-run', 'restart-reissue.js');
+  const cli = (scriptName, fault, ...args) => spawnSync(process.execPath, ['--require', preload, script(scriptName), ...args], {
+    encoding: 'utf8', timeout: 10000,
+    env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault }) },
+  });
+  const operation = (name = 'reissue-restart', fault, input = {}) => cli('codex-review', fault, name,
+    input.file ?? f.file, input.key ?? f.task.key, input.run ?? f.source, input.head ?? f.head,
+    input.branch ?? f.task.branch, 'Coordinator checked the owner decision');
   const reissue = () => {
     const result = operation();
     accepted(result, 'reissue confirmed coordinator stop');
     assert.deepEqual(JSON.parse(result.stdout), { state: 'reissued', runId: f.source, task: f.task.key });
   };
   const receiptFiles = () => fs.readdirSync(f.profile).filter(name => name.startsWith('restart-'));
+  const receiptPath = () => path.join(f.profile, receiptFiles()[0]);
+  const tasksFile = path.join(f.tmp, 'tasks.json');
+  const launch = (fault, fields = {}, more = []) => {
+    const candidate = f.candidate({ restartToken: undefined, restartReceipt: true, ...fields });
+    delete candidate.codexFacts;
+    write(tasksFile, [candidate, ...more]);
+    const start = cli('chain-run', fault, 'codex-start', '--host', 'codex',
+      '--codex-home', path.join(f.tmp, 'run-home'), '--config', f.file, '--tasks', tasksFile);
+    assert.ifError(start.error);
+    return start;
+  };
+  return { ...f, cli, operation, reissue, receiptFiles, receiptPath, tasksFile, launch };
+}
+
+function testReissue(tmp) {
+  const f = reissueFixture(tmp);
+  const { operation, reissue, receiptFiles, receiptPath, launch } = f;
   const initial = f.state();
-  replaceFile(f.evidence.confirmation, () => fs.unlinkSync(f.evidence.confirmation), () => {
-    noChange(f, () => refused(operation(), 'incomplete confirmation'));
-    assert.deepEqual(receiptFiles(), []);
+  for (const file of [f.evidence.confirmation, f.evidence.confirming]) {
+    replaceFile(file, () => fs.unlinkSync(file), () => {
+      noChange(f, () => refused(operation(), 'incomplete confirmation'));
+      assert.deepEqual(receiptFiles(), []);
+    });
+  }
+  for (const input of [{ branch: 'wrong-branch' }, { head: '0'.repeat(40) }, { key: 'other' }, { run: 'other' }])
+    noChange(f, () => refused(operation(undefined, undefined, input), 'different identity'));
+  alterJson(f.evidence.request, request => ({ ...request, profile: path.join(f.tmp, 'other-profile') }), () => {
+    noChange(f, () => refused(operation(), 'different profile'));
   });
-  noChange(f, () => refused(operation('reissue-restart', 'wrong-branch'), 'different branch'));
+  const foreignShared = path.join(f.tmp, 'foreign-shared');
+  const foreignConfig = path.join(f.tmp, 'foreign-config.json');
+  fs.mkdirSync(foreignShared);
+  write(foreignConfig, { ...read(f.file), sharedDir: foreignShared });
+  noChange(f, () => refused(operation(undefined, undefined, { file: foreignConfig }), 'different project'));
   const confirmation = fs.readFileSync(f.evidence.confirmation);
   reissue();
   const [name] = receiptFiles();
-  const receiptFile = path.join(f.profile, name);
+  const receiptFile = receiptPath();
   const bytes = fs.readFileSync(receiptFile);
   const { token } = read(receiptFile);
   assert.match(token, /^[a-f0-9]{32}$/);
@@ -468,25 +502,14 @@ function testReissue(tmp) {
   assert.equal(restartReissues.length, 1);
   assert.throws(() => f.begin(), /restart confirmation mismatch/);
 
-  const tasksFile = path.join(f.tmp, 'tasks.json');
-  const launch = (fault, fields = {}) => {
-    const candidate = f.candidate({ restartToken: undefined, restartReceipt: true, ...fields });
-    delete candidate.codexFacts;
-    write(tasksFile, [candidate]);
-    const preload = path.join(root, 'tests', 'fixtures', 'chain-run', 'restart-reissue.js');
-    const start = spawnSync(process.execPath, ['--require', preload, script('chain-run'), 'codex-start',
-      '--host', 'codex', '--config', f.file, '--tasks', tasksFile], {
-      encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault }) },
-    });
-    assert.ifError(start.error);
-    return start;
-  };
   const ambiguous = launch(null, { restartToken: f.proof });
   assert.notEqual(ambiguous.status, 0);
   assert.match(ambiguous.stderr, /restartToken/);
   const lost = launch('disconnect');
   assert.notEqual(lost.status, 0);
+  const wrong = launch('binding');
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /invalid restart receipt IPC binding/);
   assert.deepEqual(fs.readFileSync(receiptFile), bytes);
   const absent = launch('absent');
   accepted(absent, 'start with failure before registration rename');
@@ -495,10 +518,24 @@ function testReissue(tmp) {
   assert.equal(read(path.join(failed.runDir, 'results.json')).admission.tasks[f.task.key], 'refused');
   assert.deepEqual(fs.readFileSync(receiptFile), bytes);
   assert.deepEqual(f.state().successors, initial.successors);
-  const started = launch();
+  const copy = path.join(f.tmp, 'copied-request');
+  fs.mkdirSync(copy);
+  fs.copyFileSync(path.join(failed.runDir, 'request.json'), path.join(copy, 'request.json'));
+  const direct = f.cli('chain-run', null, 'run', copy);
+  assert.notEqual(direct.status, 0);
+  assert.match(direct.stderr, /connected codex-start launcher/);
+  assert.deepEqual(fs.readdirSync(copy), ['request.json']);
+
+  const neighbor = { ...f.task, key: 'normal', branch: 'normal', dir: path.join(f.config.sharedDir, 'normal'),
+    wt: path.join(f.config.worktreeRoot, 'normal') };
+  git(f.config.repoDir, 'worktree', 'add', '-qb', neighbor.branch, neighbor.wt, f.head);
+  fs.mkdirSync(neighbor.dir);
+  fs.writeFileSync(path.join(neighbor.dir, 'BRIEF.md'), '# Normal task\n');
+  const started = launch(null, {}, [neighbor]);
   accepted(started, 'retry recorded receipt after proven refusal');
   const reply = JSON.parse(started.stdout);
   assert.equal(reply.tasks[f.task.key], 'held');
+  assert.equal(reply.tasks[neighbor.key], 'held');
   assert.deepEqual(receiptFiles(), [], 'receipt must be erased by registration itself');
   const registration = read(path.join(reply.runDir, 'tasks', f.task.key + '.json'));
   assert.deepEqual(registration.result.counts, f.counts);
@@ -506,7 +543,7 @@ function testReissue(tmp) {
   for (const file of ['request.json', 'run.json', 'log.txt', 'start-reply.json', 'results.json']) {
     assert.ok(!fs.readFileSync(path.join(reply.runDir, file), 'utf8').includes(token), file);
   }
-  for (const output of [started.stdout, started.stderr, fs.readFileSync(tasksFile, 'utf8')]) assert.ok(!output.includes(token));
+  for (const output of [started.stdout, started.stderr, fs.readFileSync(f.tasksFile, 'utf8')]) assert.ok(!output.includes(token));
   fs.appendFileSync(f.brief, 'run: ' + reply.runId + ' ' + reply.runDir + ' pid ' + reply.pid + ' host codex 2026-12-08\n');
   const repeat = operation();
   accepted(repeat, 'reissue with a registered successor');
@@ -515,33 +552,127 @@ function testReissue(tmp) {
   console.log('Reissue: completed confirm, retry after lost delivery and absent registration, cleanup at registration');
 }
 
+function testReissueFailures(tmp) {
+  for (const fault of ['visible', 'unknown']) {
+    const f = reissueFixture(tmp);
+    f.reissue();
+    const bytes = fs.readFileSync(f.receiptPath());
+    const attempt = f.launch(fault);
+    accepted(attempt, 'unresolved registration');
+    const reply = JSON.parse(attempt.stdout);
+    assert.match(reply.tasks[f.task.key], /busy.*unknown/);
+    assert.equal(read(path.join(reply.runDir, 'results.json')).admission.tasks[f.task.key], 'unknown');
+    const repeat = f.operation();
+    accepted(repeat, 'reconcile uncertain registration');
+    assert.equal(JSON.parse(repeat.stdout).state, 'busy');
+    assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+    assert.match(f.launch().stderr, /busy/);
+    assert.deepEqual(f.state().successors, [{ source: f.source, run: reply.runId }]);
+  }
+  const reserved = reissueFixture(tmp);
+  reserved.begin();
+  const busy = reserved.operation();
+  accepted(busy, 'older proof reserved first');
+  assert.equal(JSON.parse(busy.stdout).state, 'busy');
+  assert.deepEqual(reserved.receiptFiles(), []);
+
+  const locked = reissueFixture(tmp);
+  assert.equal(locked.operation(undefined, 'locked').signal, 'SIGKILL');
+  const saved = fs.readFileSync(locked.receiptPath());
+  const refusal = locked.operation();
+  refused(refusal, 'retained admission lock');
+  assert.match(refusal.stderr, /cannot acquire .*\.lock/);
+  assert.deepEqual(fs.readFileSync(locked.receiptPath()), saved);
+  assert.equal(locked.state().restartReissues, undefined);
+  console.log('Reissue: existing reservation, uncertainty, and retained lock preserve admission');
+}
+
+function testReissueRecovery(tmp) {
+  const f = reissueFixture(tmp);
+  const initial = f.state();
+  assert.match(f.operation(undefined, 'receipt').stderr, /Injected receipt write failure/);
+  assert.deepEqual(f.receiptFiles(), []);
+  assert.deepEqual(f.state(), initial);
+  assert.match(f.operation(undefined, 'activate').stderr, /Injected activation write failure/);
+  assert.deepEqual(f.state(), initial);
+  const file = f.receiptPath();
+  const bytes = fs.readFileSync(file);
+  f.reissue();
+  assert.deepEqual(fs.readFileSync(file), bytes);
+
+  git(f.ctx.wt, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'Moved HEAD');
+  const changedHead = f.launch();
+  assert.notEqual(changedHead.status, 0);
+  assert.match(changedHead.stderr, /stop worktree/);
+  git(f.ctx.wt, 'switch', '--detach', f.head);
+  git(f.ctx.wt, 'branch', '-f', f.task.branch, f.head);
+  git(f.ctx.wt, 'switch', f.task.branch);
+
+  const outside = path.join(f.tmp, 'outside');
+  fs.renameSync(file, outside);
+  fs.symlinkSync(outside, file);
+  assert.notEqual(f.launch().status, 0);
+  assert.notEqual(f.operation().status, 0);
+  assert.deepEqual(fs.readFileSync(outside), bytes);
+  fs.unlinkSync(file);
+  fs.renameSync(outside, file);
+
+  const revoke = f.operation('revoke-restart');
+  accepted(revoke, 'revoke the replacement');
+  assert.equal(JSON.parse(revoke.stdout).state, 'revoked');
+  assert.deepEqual(f.receiptFiles(), []);
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  assert.notEqual(f.launch().status, 0);
+  const repeat = f.operation();
+  accepted(repeat, 'reconcile a revoked replacement');
+  assert.equal(JSON.parse(repeat.stdout).state, 'revoked');
+  assert.deepEqual(f.receiptFiles(), []);
+  assert.throws(() => f.begin(), /restart confirmation mismatch/);
+  console.log('Reissue: failed receipt write, activation replay, unsafe path, and durable revocation');
+}
+
+function testReissueAnalysisRequirement(tmp) {
+  const f = reissueFixture(tmp, { count: 2 });
+  f.reissue();
+  const wrong = f.launch();
+  accepted(wrong, 'missing analysis refused by admission');
+  assert.match(JSON.parse(wrong.stdout).tasks[f.task.key], /fresh analyst required/);
+  assert.equal(f.receiptFiles().length, 1);
+  const valid = f.launch(null, { analystFirst: true, noAnalysis: undefined });
+  accepted(valid, 'restart with analysis required');
+  assert.equal(JSON.parse(valid.stdout).tasks[f.task.key], 'held');
+  assert.deepEqual(f.receiptFiles(), []);
+  console.log('Reissue: receipt preserves the fresh-analysis threshold');
+}
+
+function testOwnerAnswer(tmp) {
+  const f = fixture(tmp, { cyber: false, testerReturn: true });
+  const answer = (run, token) => f.admin('answer-owner', f.file, f.task.key, run, f.head, 'Use the approved host profile', token);
+  refused(answer(retry, f.evidence.token), 'stale stop');
+  refused(answer(f.source, 'obsolete'), 'wrong token');
+  accepted(answer(f.source, f.evidence.token), 'owner answer');
+  refused(answer(f.source, f.evidence.token), 'duplicate answer');
+  assert.equal(read(f.evidence.report).route, 'owner');
+  assert.deepEqual(f.begin().prior, f.counts);
+  assert.equal(f.state().count, 1);
+  noChange(f, () => assert.throws(() => f.begin({}, retry)));
+}
+
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
 try {
-  if (process.argv.includes('--reissue')) {
-    testReissue(tmp);
-    process.exitCode = 0;
-  } else {
-  {
-    const f = fixture(tmp, { cyber: false, testerReturn: true });
-    const answer = (run, token) => spawnSync(process.execPath, [script('codex-review'), 'answer-owner',
-      f.file, f.task.key, run, f.head, 'Use the approved host profile', token], { encoding: 'utf8' });
-    refused(answer(retry, f.evidence.token), 'stale stop');
-    refused(answer(f.source, 'obsolete'), 'wrong token');
-    accepted(answer(f.source, f.evidence.token), 'owner answer');
-    refused(answer(f.source, f.evidence.token), 'duplicate answer');
-    assert.equal(read(f.evidence.report).route, 'owner');
-    assert.deepEqual(f.begin().prior, f.counts);
-    assert.equal(f.state().count, 1);
-    noChange(f, () => assert.throws(() => f.begin({}, retry)));
+  if (!process.argv.includes('--reissue')) {
+    testOwnerAnswer(tmp);
+    testOneRestart(tmp);
+    testEvidence(tmp);
+    testOtherStops(tmp);
+    testOwnerRefusalLimit(tmp);
+    testCurrentSource(tmp);
+    testRegistration(tmp);
   }
-  testOneRestart(tmp);
-  testEvidence(tmp);
-  testOtherStops(tmp);
-  testOwnerRefusalLimit(tmp);
-  testCurrentSource(tmp);
-  testRegistration(tmp);
   testReissue(tmp);
-  }
+  testReissueFailures(tmp);
+  testReissueRecovery(tmp);
+  testReissueAnalysisRequirement(tmp);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

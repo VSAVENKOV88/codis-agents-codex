@@ -239,9 +239,15 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   in that task. Preserve its key, worktree, branch, brief directory and prior counts. Under the task lock the
   conductor checks the predecessor and stores the link in the new registration before ready. A recovered reservation
   with a separate one-use owner approval may have no published predecessor. Never use recovery to renew a spent claim.
+  If the confirmed reply for a diagnosed preconditions stop routed to the coordinator was lost, verify the owner
+  decision, project, branch and stopped HEAD. In the enrolled coordinator profile run
+  `node <plugin>/scripts/codex-review.js reissue-restart CONFIG KEY RUN HEAD BRANCH REASON`.
+  For `reissued`, set `restartReceipt: true` on that task for `codex-start --host codex` and omit `restartToken`.
+  Keep the original `restartOf`, exact prior counts and ordinary launch checks. For `registered`, use the returned
+  successor ID. For `busy` or a retained lock, inspect the outcome before retrying.
   On Codex check ledger.state, ledger.current and approvalRequired in status first. Unknown requires
   verification in the enrolled home. Follow the coordinator procedure for checkpoints. Include hostMutations evidence from test.md in
-  the handoff. Use only the confirmed restart token. Never set resumeAt or head for a checkpoint.
+  the handoff. Never set resumeAt or head for a checkpoint.
   Codex 0.4.58+. After a tester environment stop, a missing first review verdict or a train environment
   stop, repair the cause and use the ordinary confirmed restart above. Keep the accepted inputs unchanged.
   Refer to a completed first analysis with `analysis` pointing at the task's analyst.md. Put new log paths
