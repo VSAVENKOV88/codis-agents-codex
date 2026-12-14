@@ -137,6 +137,26 @@ function predecessors(runs, runId, key) {
   return { ...proof, checksum: snapshotChecksum(proof) };
 }
 
+// Снимок нужен только при совмещении сценариев с брифом, куда публикуется квитанция.
+function snapshotUseCases(task, dir, stepDir) {
+  const source = typeof task.useCases === 'string' && task.useCases.trim();
+  const brief = path.join(dir, 'BRIEF.md');
+  if (!source || !path.isAbsolute(source) || path.normalize(source) !== source ||
+      !fs.existsSync(source) || canonical(source) !== canonical(brief)) return null;
+  const snapshot = path.join(stepDir, 'use-cases.md');
+  fs.writeFileSync(snapshot, readText(source), { flag: 'wx', mode: 0o400 });
+  return snapshot;
+}
+
+function matchesUseCasesSnapshot(snapshot, current) {
+  const saved = readText(snapshot);
+  if (saved === current) return true;
+  const runDir = path.dirname(path.dirname(path.dirname(snapshot)));
+  const prefix = saved && !saved.endsWith('\n') ? saved + '\n' : saved;
+  const receipt = prefix + 'run: ' + path.basename(runDir) + ' ' + runDir + ' pid ';
+  return current.startsWith(receipt) && /^\d+ host codex \d{4}-\d{2}-\d{2}\n$/.test(current.slice(receipt.length));
+}
+
 function pointer(brief) {
   const bytes = readBrief(brief);
   const last = bytes?.toString('utf8').split(/\r?\n/).findLast(line => line.startsWith('run:'));
@@ -252,4 +272,4 @@ function publish(runs, receipt, lockOf) {
   return result;
 }
 
-module.exports = { registered, admission, evidence, pointsTo, pointer, predecessors, publish, registration, requestAddress, validId };
+module.exports = { snapshotUseCases, matchesUseCasesSnapshot, registered, admission, evidence, pointsTo, pointer, predecessors, publish, registration, requestAddress, validId };

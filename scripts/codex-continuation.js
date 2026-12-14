@@ -21,11 +21,15 @@ function inputs(t, ctx, cfg, git) {
       delete task.analystFirst;
       task.analysis = local('analyst.md');
     }
-    const brief = read(local('BRIEF.md')).split(/\r?\n/).filter(line =>
+    const briefText = read(local('BRIEF.md'));
+    const brief = briefText.split(/\r?\n/).filter(line =>
       !/^run: \S+ .+ pid \d+ host codex \d{4}-\d\d-\d\d$/.test(line)).join('\n').trimEnd();
+    const snapshot = codexFacts?.useCasesSnapshot;
+    if (snapshot && (read(task.useCases.trim()) !== briefText ||
+        !require('./chain-brief').matchesUseCasesSnapshot(snapshot, briefText))) return null;
     const files = [task.analysis === local('analyst.md') ? null : task.analysis, task.useCases, ...[task.spec || []].flat()].filter(Boolean);
     const base = task.base ? git(ctx.wt, 'rev-parse', '--verify', 'refs/heads/' + task.base) : '';
-    const digest = hash(sort([require('../package.json').version, cfg, task, brief, files.map(read), base]));
+    const digest = hash(sort([require('../package.json').version, cfg, task, brief, files.map(file => snapshot && file === task.useCases ? brief : read(file)), base]));
     const reports = {};
     for (const name of ['prog', 'test', 'review', 'review-sec', 'analyst']) {
       const file = local(name + '.md');

@@ -269,6 +269,13 @@ async function run(script, task = T, extra = {}) {
   ok('analysis: the preconditions check it is a matrix or diagnosis of this task, not an arc specification',
     /\/d\/diagnosis\.md exists, is non-empty and is a matrix of cases or a diagnosis written for this task[^;]*not a specification of the whole arc/.test(x.prompts[0].prompt), x.prompts[0].prompt);
   const facts = { name: 'w', untracked: [] };
+  const snap = '/s/runs/r/steps/x/use-cases.md';
+  const first = await run({ pre: [PRE], analyst: [AN] }, bare({ kind: 'feature', analystFirst: true,
+    useCases: '/d/BRIEF.md', codexFacts: { ...facts, useCasesSnapshot: snap } }));
+  const preFirst = first.prompts.find(p => p.role === 'pre').prompt;
+  ok('Codex preconditions for analystFirst validate current inputs and name future outputs',
+    preFirst.includes('analystFirst schedules the analyst next') && preFirst.includes('the use cases ' + snap + ' exist') &&
+    !preFirst.includes('Check the coordinator case matrix') && first.trace.startsWith('pre>analyst'), first.trace);
   const selected = '/d/analysis-reviewed.md';
   const handoff = await run({ ...G, sec: [D1] }, bare({ analysis: selected, codexFacts: facts, base: 'arc', security: true }));
   const participants = handoff.prompts.filter(p => ['pre', 'prog', 'test', 'review', 'sec'].includes(p.role));

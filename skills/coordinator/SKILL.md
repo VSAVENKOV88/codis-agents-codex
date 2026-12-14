@@ -36,7 +36,9 @@ product and plugin tasks, including returns. Use the existing brief, consultatio
    precise obstacle, what is still unknown and how to distinguish it. Do not prescribe a replacement
    architecture before comparing the smallest change. Name the user outcome and explicit exclusions.
 2. After analysis, resolve decisions within your authority. Check the proposed mechanism against the
-   analogue, main flow, failure boundaries and cleanup. For every material consultation gap record
+   analogue, main flow, failure boundaries and cleanup. Hand off a solution that matches the active
+   brief, can be executed with the assigned role's standard capabilities in the authorized environment,
+   and has planned evidence sufficient to distinguish acceptance from failure. For every material consultation gap record
    Closure with the affected case, decision and evidence, an owner question or a reason for exclusion.
    Separate mandatory cases, accepted limitations and backlog tails. Reassess the split using the
    actual case count, subsystems and dependencies. Keep unanswered acceptance decisions with the owner.
@@ -49,7 +51,10 @@ product and plugin tasks, including returns. Use the existing brief, consultatio
    affected IDs, and where the gap arose (brief, analysis, implementation or verification). Include
    closed findings and the evidence that would reopen them. Route an unsupported new requirement for
    clarification or backlog triage. Never silently turn a rejection into acceptance or reset counters.
-   If the mechanism changes, retire incompatible criteria explicitly, recheck affected dependencies
+   On a substantive technical return, revisit the architectural assumption and the operations and
+   transitions that depend directly on it. If feasibility depends on an unknown property of an
+   existing mechanism, verify it in a focused experiment. Update the active matrix the programmer
+   will read. If the mechanism changes, retire incompatible criteria and evidence, recheck dependencies
    and refresh the analysis and consultation before implementation. Keep the same task and history.
 
 ### Codex rolling waves (product and plugin)
