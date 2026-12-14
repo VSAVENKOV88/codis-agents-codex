@@ -1,6 +1,7 @@
 'use strict';
 
 // Keep real admission, IPC and registration while bounding the fixture to local processes.
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const child = require('node:child_process');
@@ -8,6 +9,19 @@ const root = path.resolve(__dirname, '../../..');
 const { key, ledger, fault } = JSON.parse(process.env.CODIS_REISSUE_FIXTURE);
 const realSpawn = child.spawn;
 const realSpawnSync = child.spawnSync;
+
+if (process.argv[2] === 'run' && process.send) {
+  const send = process.send.bind(process);
+  process.send = (message, ...args) => {
+    if (message?.type === 'ready' && message.tasks?.[key] === 'held') {
+      const file = path.join(process.argv[3], 'tasks', key + '.json');
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).state, 'running');
+      assert.deepEqual(fs.readdirSync(path.dirname(ledger)).filter(name => name.startsWith('restart-')), [],
+        'private receipt must be gone before ready');
+    }
+    return send(message, ...args);
+  };
+}
 
 const roots = require(path.join(root, 'scripts', 'role-roots'));
 const roleRoots = roots.roleRoots;
