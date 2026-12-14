@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { predecessors } = require('../scripts/chain-brief');
+const { inputs } = require('../scripts/codex-continuation');
+const { predecessors, snapshotUseCases } = require('../scripts/chain-brief');
 
 const cli = path.resolve(__dirname, '../scripts/chain-run.js');
 for (const reverse of [false, true]) {
@@ -65,6 +66,27 @@ for (const reverse of [false, true]) {
     }
     const tasks = [{ key: 'alpha' }, { key: 'beta', dir: path.dirname(beta) }];
     if (reverse) tasks.reverse();
+    const fixtureDir = path.join(root, 'snapshot-case');
+    fs.mkdirSync(fixtureDir);
+    const fixtureBrief = path.join(fixtureDir, 'BRIEF.md');
+    fs.writeFileSync(fixtureBrief, 'Original requirements');
+    const captured = register('snapshot-fixture', [{ key: 'snapshot-case' }]);
+    const steps = path.join(captured.runDir, 'steps', 'snapshot-case');
+    fs.mkdirSync(steps, { recursive: true });
+    const ctx = { dir: fixtureDir, wt: root };
+    const card = { key: 'snapshot-case', useCases: fixtureBrief, analystFirst: true };
+    const snapshot = snapshotUseCases(card, ctx.dir, steps);
+    card.codexFacts = { useCasesSnapshot: snapshot };
+    const proof = () => inputs(card, ctx, {}, () => '');
+    const admittedInputs = proof();
+    assert.ok(admittedInputs);
+    assert.equal(snapshotUseCases({ useCases: beta }, ctx.dir, steps), null);
+
+    assert.deepEqual(publish(captured).published, ['snapshot-case']);
+    assert.equal(read(snapshot), 'Original requirements');
+    assert.deepEqual(proof(), admittedInputs);
+    fs.appendFileSync(fixtureBrief, 'Changed requirement');
+    assert.equal(proof(), null);
     const original = register('original', tasks);
     const untouched = [read(alpha), read(beta)];
     const refusal = { ...original, tasks: { alpha: 'refused', beta: 'held by another run' }, briefs: {} };

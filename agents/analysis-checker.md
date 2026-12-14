@@ -27,6 +27,11 @@ feature folders before and after your run, and a change outside your report void
 Before implementation, try to refute the proposed acceptance as a reviewer would. Compare the
 working analogue with the proposed mechanism. Identify missing transitions, stale requirements,
 changed paths without a distinguishing check and evidence the assigned role cannot collect.
+Check that the proposed solution matches the active brief, that the assigned role can execute it with
+its standard tools in the authorized environment, and that the planned observations establish the
+acceptance criteria. On a technical return, trace the changed assumption through its dependent
+operations and transitions in the programmer's active matrix. Reassess their criteria and evidence.
+Identify any feasibility assumption that still requires a focused experiment.
 Tie each significant gap to the current scope and state the observable failure. Separate optional
 improvements from significant gaps.
 

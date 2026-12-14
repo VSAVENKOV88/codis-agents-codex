@@ -257,7 +257,7 @@ const liveText = (v) => (v.state === 'alive' ? `alive${(v.members || []).length 
 const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const labelKey = (label) => (/^[a-z]+:([^:#]+)/.exec(String(label)) || [])[1] || null;
 
-function codexPreflight(c, t, ctx) {
+function codexPreflight(c, t, ctx, stepDir) {
   if (!Array.isArray(c.testerWritable) || !c.testerWritable.length) throw Error('testerWritable is not set');
   const wt = fs.realpathSync(ctx.wt);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
@@ -278,7 +278,8 @@ function codexPreflight(c, t, ctx) {
   }
   const name = require('./config-smoke').logName(c, gdir);
   if (path.dirname(gdir) !== root && !/-[0-9]+$/.test(name)) throw Error('cannot calculate guard log checksum');
-  return { name, untracked };
+  const snapshot = stepDir && CB.snapshotUseCases(t, ctx.dir, stepDir);
+  return snapshot ? { name, untracked, useCasesSnapshot: snapshot } : { name, untracked };
 }
 
 // The task table of the adapter: the same normalization as workflows/role-chain.js (TASKS: dir by default
@@ -1275,7 +1276,7 @@ async function conduct(runDirArg) {
       let restoreUnregisteredStop;
       if (gate) {
         try {
-          if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key]);
+          if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key], stepDirOf(runDir, t.key));
           restoreUnregisteredStop = gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
           if (table[t.key].continued) {
             found[t.key].continued = { from: t.restartOf, at: t.resumeAt, head: t.head };
