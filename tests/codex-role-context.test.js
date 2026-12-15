@@ -35,7 +35,7 @@ ok('B: tester coverage', /full tester.*main.*alternative.*error.*short pass/i.te
 ok('B: reviewer coverage', /reviewer checks.*reports.*gaps.*without rerunning/i.test(chain));
 ok('B: evidence boundary', /missing or wrong-revision evidence stays unverified/i.test(chain));
 ok('C: stale vs ambiguous', /duplicate first verify the registered successor.*ambiguous.*do not relaunch/i.test(stop));
-ok('C: authority and effects', /stop at.*owner decision.*verify.*actual stage.*separate board authorization.*train status/i.test(stop));
+ok('C: authority and effects', /stop at an applicable limit or required owner decision.*verify.*actual stage.*separate board authorization.*train status/i.test(stop));
 ok('C: diagnosis cannot authorize a return', /report grants no approval, retry, resolve, board write/i.test(stop)
   && /authorized return.*confirmation and one-use admission.*verify successor registration/i.test(stop));
 done();
