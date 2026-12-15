@@ -38,4 +38,14 @@ ok('C: stale vs ambiguous', /duplicate first verify the registered successor.*am
 ok('C: authority and effects', /stop at an applicable limit or required owner decision.*verify.*actual stage.*separate board authorization.*train status/i.test(stop));
 ok('C: diagnosis cannot authorize a return', /report grants no approval, retry, resolve, board write/i.test(stop)
   && /authorized return.*confirmation and one-use admission.*verify successor registration/i.test(stop));
+ok('A03: restore matching source before sending', /missing, stale or uncertain.*stop until the matching source is restored/i.test(analysis));
+ok('A07: return without widening access', /return to source selection before accepting.*never widen access or automatically call again/i.test(analysis));
+ok('A08: reject indirect checker inputs', /link inside the brief cannot replace an applicable argument.*mismatch stop/i.test(checker));
+ok('B02: reuse checked flows and snapshot', /reuse current agreed flows after checking.*snapshot.*BRIEF\.md/i.test(brief));
+ok('B04: trace both ways', /alternative and error.*independent matrix and back.*expected outcome.*verification/i.test(brief));
+ok('B08/B09: preserve reanalysis and fix scope', /reanalysis include prior sections.*mechanism-or-cells.*selective reading on fixes/i.test(chain));
+ok('B12: light evidence owner', /light mode the programmer-checker supplies test\.md instead of a separate tester/i.test(chain));
+ok('B13: assigned security review inputs', /assigned security review include applicable rules and accessible review materials/i.test(chain));
+ok('C03: unresolved registration goes to owner', /ambiguous.*escalate unresolved status to the owner/i.test(stop));
+ok('C05/C06: retain history and verify receipt', /authorized return preserve inputs and history.*board authorization before writing and verify its receipt/i.test(stop));
 done();
