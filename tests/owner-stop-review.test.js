@@ -907,6 +907,37 @@ function assertRevokedStart(f) {
   assert.deepEqual(fs.readdirSync(runs), before);
 }
 
+function testRevokeReservation(tmp) {
+  const f = reissueFixture(tmp);
+  f.reissue();
+  const file = f.receiptPath();
+  const candidate = f.candidate({ restartToken: undefined, restartReceipt: true });
+  const proof = policy.loadRestartReceipt(f.profile, f.config, candidate, f.ctx);
+  const successorDir = path.join(f.config.sharedDir, 'runs', successor);
+  const rollback = f.gate(successor).begin(candidate, { ...f.ctx }, f.head, proof);
+  try {
+    const reserved = f.state();
+    assert.equal(reserved.state, 'active');
+    assert.equal(reserved.run, successor);
+    assert.deepEqual(reserved.successors, [{ source: f.source, run: successor }]);
+    assert.equal(fs.existsSync(successorDir), false, 'no registration attempt before revoke');
+    const ledger = fs.readFileSync(f.ledger);
+    const receipt = fs.readFileSync(file);
+    const result = f.operation('revoke-restart');
+    accepted(result, 'revoke with an active reservation before registration');
+    assert.deepEqual(JSON.parse(result.stdout), {
+      state: 'busy', why: 'successor registration is unresolved', runId: f.source, task: f.task.key,
+    });
+    assert.ok(fs.readFileSync(f.ledger).equals(ledger), 'the ledger and reservation must stay unchanged');
+    assert.ok(fs.existsSync(file) && fs.readFileSync(file).equals(receipt), 'the active receipt must stay unchanged');
+    assert.equal(fs.existsSync(successorDir), false, 'revoke must leave the run unregistered');
+  } finally {
+    rollback();
+  }
+  assert.ok(revoke(f), 'revoke succeeds after the reservation is released');
+  console.log('T7c.1: revoke returns busy before registration and preserves the reservation and receipt');
+}
+
 function testRevokeMarker(tmp) {
   const f = confirmFixture(tmp);
   accepted(f.confirm(null), 'confirm the handoff');
@@ -1006,27 +1037,29 @@ function testRevokeIdentity(tmp) {
 function testRevokeDurability(tmp) {
   const f = reissueFixture(tmp);
   f.reissue();
-  const bytes = fs.readFileSync(f.receiptPath());
+  const file = f.receiptPath();
+  const bytes = fs.readFileSync(file);
   const ledger = fs.readFileSync(f.ledger);
   const failed = f.operation('revoke-restart', 'revoke-write');
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /Injected revocation write failure/);
   assert.equal(failed.stdout, '');
   assert.deepEqual(fs.readFileSync(f.ledger), ledger);
-  assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+  assert.ok(fs.existsSync(file), 'receipt must survive a failed revocation write');
+  assert.ok(fs.readFileSync(file).equals(bytes), 'failed revocation write must preserve receipt bytes');
   const interrupted = f.operation('revoke-restart', 'revoke-cleanup');
   assert.equal(interrupted.status, 1, interrupted.stderr);
   assert.match(interrupted.stderr, /Injected revocation cleanup failure/);
   assert.equal(interrupted.stdout, '');
   const { revoked } = f.state().restartReissues[0];
-  assert.ok(revoked);
-  assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+  assert.ok(revoked, 'revocation must be recorded before cleanup');
+  assert.ok(fs.readFileSync(file).equals(bytes), 'interrupted cleanup must preserve receipt bytes');
   assertRevokedStart(f);
   assert.deepEqual(revoke(f), revoked);
   console.log('T7d: revocation precedes cleanup and retry finishes it');
 }
 
-const revocationTests = { marker: testRevokeMarker, archive: testRevokeArchive,
+const revocationTests = { reservation: testRevokeReservation, marker: testRevokeMarker, archive: testRevokeArchive,
   identity: testRevokeIdentity, durability: testRevokeDurability };
 
 function testReissueAnalysisRequirement(tmp) {
