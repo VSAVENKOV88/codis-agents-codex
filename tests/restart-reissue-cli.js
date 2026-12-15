@@ -158,9 +158,14 @@ const cases = {
       const repeatB = () => f.cli('codex-review', args);
       adminOk(repeatB, 'reissued');
       const file = f.receipt(), bytes = fs.readFileSync(file);
+      const secret = read(file).token;
       const fields = { restartOf: b.runId };
       const c = startReply(f.launch(fields, { fault }));
       assert.equal(read(path.join(c.runDir, 'results.json')).admission.tasks[f.task.key], fault ? 'unknown' : 'held');
+      assert.deepEqual(f.state().successors, [
+        { source: f.source, run: b.runId },
+        { source: b.runId, run: c.runId },
+      ]);
       const before = fs.readFileSync(f.ledger);
       assert.equal(adminOk(() => f.admin(), 'registered').runId, b.runId);
       if (fault) {
@@ -169,6 +174,7 @@ const cases = {
         compareBytes(file, bytes);
       } else assert.equal(adminOk(repeatB, 'registered').runId, c.runId);
       compareBytes(f.ledger, before);
+      scan(path.join(f.config.sharedDir, 'runs'), secret);
     }
   },
   'II-3'(make) {
