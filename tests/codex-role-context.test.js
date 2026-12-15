@@ -28,6 +28,13 @@ ok('A/B: explicit checker inputs', /--brief <brief> \[--use-cases <[^>]+>\] \[--
 ok('B: flows before cases', /agreed flows before the matrix.*useCasesFirst.*use-cases-review.*useCases/i.test(brief));
 ok('B: trace and recount after consultation', /after consultation.*scenario step.*dependent.*recount all retained.*subsystems.*split/i.test(brief));
 ok('B: explicit project rules', /project_doc_max_bytes=0.*explicitly deliver.*local rules/i.test(chain));
+const handoff = chain.split('- Give the analyst')[0];
+ok('B: verify actual inputs for every role',
+  /\. Check actual task prompt\.txt and referenced inputs as each role runs\./i.test(handoff));
+ok('A02/B: quote rules or point to a readable section',
+  /local rules to each affected role through the current brief: quote with source and limits or direct the role to read a precise accessible section\./i.test(handoff));
+ok('A02/B: exclude private directories',
+  /\. Keep private coordinator directories out of role inputs\./i.test(handoff));
 ok('B: durable decisions', /keep shared decisions in BRIEF\.md.*first programmer via start/i.test(chain));
 ok('B: continued tester', /codexFacts.*verify the resumed tester received start.*shared decision in BRIEF\.md/i.test(chain));
 ok('B: resumed reviewer', /resumeAt=review.*put the reviewer[^.]*in BRIEF\.md.*verify receipt.*review receives no start/i.test(chain));
