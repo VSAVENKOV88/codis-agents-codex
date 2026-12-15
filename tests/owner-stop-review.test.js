@@ -895,7 +895,7 @@ function revoke(f, fault) {
   accepted(result, 'revoke the registered generation');
   assert.deepEqual(JSON.parse(result.stdout), { state: 'revoked', runId: f.source, task: f.task.key });
   assert.deepEqual(f.receiptFiles(), []);
-  return f.state().restartReissues[0].revoked;
+  return f.state().restartReissues.find(entry => entry.run === f.source)?.revoked;
 }
 
 function assertRevokedStart(f) {
@@ -984,8 +984,23 @@ function testRevokeIdentity(tmp) {
       return ledger;
     }, () => unchanged('foreign saved ' + field));
   }
-  assert.ok(revoke(f));
-  console.log('T7c/T7e: revoke checks request identity and stored generation coordinates');
+  const before = read(f.ledger);
+  const generations = before.tasks.find(task => task.key === f.task.key).restartReissues;
+  const [current] = generations;
+  generations.unshift({
+    run: '20261208T000000Z-000001',
+    head: f.head,
+    branch: f.task.branch,
+    digest: hash('previous generation'),
+    reason: 'previous reissue',
+    at: '2026-12-08T00:00:00.000Z',
+  });
+  write(f.ledger, before);
+  const revoked = revoke(f);
+  assert.ok(revoked);
+  current.revoked = revoked;
+  assert.deepEqual(read(f.ledger), before, 'revoke only changes the requested generation');
+  console.log('T7c/T7e: revoke checks identity and changes only the requested generation');
 }
 
 function testRevokeDurability(tmp) {
