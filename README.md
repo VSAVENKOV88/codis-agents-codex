@@ -1081,7 +1081,11 @@ For a diagnosed Codex preconditions stop routed to the coordinator, a lost confi
 from the enrolled coordinator profile. Verify the owner's decision, project, branch and stopped HEAD, then run
 `node scripts/codex-review.js reissue-restart CONFIG KEY RUN HEAD BRANCH REASON`. Run this command from the
 coordinator profile. It returns `reissued`, `registered` with the direct successor's run ID, `busy` when registration
-cannot be resolved, or `revoked`. Repeat the same operation after a lost reply. The original confirmation
+cannot be resolved, or `revoked`. A later unresolved restart does not hide a verified direct successor.
+Without a ledger link, recovery requires unambiguous registration history. After saving a held registration,
+the conductor removes that stop's temporary and final receipt before sending ready, including when the original
+proof won before activation. Repeat the same operation after a lost reply to finish interrupted cleanup.
+An unknown registration retains the reservation and receipt. The original confirmation
 is retained as history and its proof ceases to authorize a start when the replacement is activated.
 
 For enrolled Codex runs, issue and confirm the restart handoff from the coordinator profile. Confirm publishes

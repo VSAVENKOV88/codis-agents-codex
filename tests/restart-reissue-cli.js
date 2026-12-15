@@ -254,7 +254,7 @@ const cases = {
         const reserved = f.state();
         assert.equal(reserved.run, b.runId);
         adminOk(() => f.admin(), 'busy');
-        assert.match(startReply(f.launch(legacy)).tasks[f.task.key], /unsettled run/);
+        assert.match(startReply(f.launch(legacy)).tasks[f.task.key], /unsettled run|undetermined:/);
         assert.deepEqual(f.state(), reserved);
         check(true);
       }
