@@ -76,6 +76,12 @@ function checkUnregistered(receipt, row) {
     row.status === 'stopped' && !Object.hasOwn(row, 'counts') && !fs.existsSync(registration) &&
     !journal.error && !journal.state?.ended, JSON.stringify({ row, registered: fs.existsSync(registration), journal }));
 }
+function checkUnconfirmedRestart(label, outcome, key) {
+  const admission = outcome.admission.tasks[key];
+  const row = outcome.results[0];
+  ok(`${key}: ${label}`, admission === 'refused' && row.status === 'stopped' &&
+    row.why === 'review policy: restart confirmation mismatch', JSON.stringify({ admission, status: row.status, why: row.why }));
+}
 
 try {
   for (const dir of [repo, trees, shared, coord, tmp, fake, bin]) fs.mkdirSync(dir);
@@ -129,8 +135,7 @@ try {
     const restart = { ...t, start: next, restartOf: batch.runId, restartToken: grant.token };
     delete restart.prior;
     const unconfirmed = result(start('codex', [{ ...restart, prior }], '--codex-home', wrongRevision));
-    ok(`${t.key}: grant alone cannot restart`, unconfirmed.admission.tasks[t.key] === 'refused' &&
-      /ENOENT.*handoff\.restart\.confirmed-/.test(unconfirmed.results[0].why), JSON.stringify(unconfirmed.results[0]));
+    checkUnconfirmedRestart('grant alone cannot restart', unconfirmed, t.key);
     restart.restartToken = command(cli, ...handoff, '--confirm', grant.token).token;
     for (const [name, patch, why] of [['missing', {}, /exact prior|differs from the counts/],
       ['changed', { prior: { ...prior, testerReds: 3 } }, /differs from the counts/],
@@ -279,7 +284,8 @@ try {
     }
 
     if (t === oldFresh) {
-      reject('grant token without confirmation proof', { ...nextTask, restartToken: grant.token }, /confirmation mismatch/);
+      const unconfirmed = result(start('codex', [{ ...nextTask, restartToken: grant.token }], ...restartFlags));
+      checkUnconfirmedRestart('grant token without confirmation proof is refused', unconfirmed, t.key);
       const seg = earlyFiles(t, 'journal/@task/seg-000.jsonl');
       const snapshot = earlyFiles(t, 'journal/@task/run-state.json');
       const registration = earlyFiles(t, 'tasks/@task.json');
