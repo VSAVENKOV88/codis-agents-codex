@@ -135,6 +135,19 @@ if (process.argv[2] === 'run' && ['absent', 'visible', 'unknown', 'reserved-firs
     return stat(file, ...args);
   };
 }
+if (process.argv[2] === 'revoke-restart') {
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (fault === 'revoke-write' && to === ledger) throw ioError('Injected revocation write failure');
+    return rename(from, to);
+  };
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = file => {
+    if (fault === 'revoke-cleanup' && path.dirname(file) === path.dirname(ledger) &&
+        /^restart-.*\.json$/.test(path.basename(file))) throw ioError('Injected revocation cleanup failure');
+    return unlink(file);
+  };
+}
 if (process.argv[2] === 'reissue-restart') {
   const rename = fs.renameSync;
   fs.renameSync = (from, to) => {

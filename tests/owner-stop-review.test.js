@@ -786,6 +786,9 @@ function testReissue(tmp) {
     const retryFirst = operation();
     accepted(retryFirst, 'repeat the first stop after another successor registered');
     assert.deepEqual(JSON.parse(retryFirst.stdout), { state: 'registered', runId: reply.runId, task: f.task.key });
+    const revokeFirst = operation('revoke-restart');
+    accepted(revokeFirst, 'reconcile revoke after a successor registered');
+    assert.deepEqual(JSON.parse(revokeFirst.stdout), JSON.parse(retryFirst.stdout));
     assert.deepEqual(receiptFiles(), []);
   });
   console.log('Reissue: completed confirm, retry after lost delivery and absent registration, cleanup at registration');
@@ -804,6 +807,11 @@ function testReissueFailures(tmp) {
     const repeat = f.operation();
     accepted(repeat, 'reconcile uncertain registration');
     assert.equal(JSON.parse(repeat.stdout).state, 'busy');
+    noChange(f, () => {
+      const revokeBusy = f.operation('revoke-restart');
+      accepted(revokeBusy, 'revoke with unresolved registration');
+      assert.deepEqual(JSON.parse(revokeBusy.stdout), JSON.parse(repeat.stdout));
+    });
     assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
     assert.match(f.launch().stderr, /busy/);
     assert.deepEqual(f.state().successors, [{ source: f.source, run: reply.runId }]);
@@ -881,6 +889,130 @@ function testReissueRecovery(tmp) {
   assert.throws(() => f.begin(), /restart confirmation mismatch/);
   console.log('Reissue: failed receipt write, activation replay, unsafe path, and durable revocation');
 }
+
+function revoke(f, fault) {
+  const result = f.operation('revoke-restart', fault);
+  accepted(result, 'revoke the registered generation');
+  assert.deepEqual(JSON.parse(result.stdout), { state: 'revoked', runId: f.source, task: f.task.key });
+  assert.deepEqual(f.receiptFiles(), []);
+  return f.state().restartReissues[0].revoked;
+}
+
+function assertRevokedStart(f) {
+  const runs = path.join(f.config.sharedDir, 'runs');
+  const before = fs.readdirSync(runs);
+  const result = f.launch();
+  assert.equal(result.status, 64, result.stderr);
+  assert.match(result.stderr, /no active restart receipt/);
+  assert.deepEqual(fs.readdirSync(runs), before);
+}
+
+function testRevokeMarker(tmp) {
+  const f = confirmFixture(tmp);
+  accepted(f.confirm(null), 'confirm the handoff');
+  f.reissue();
+  const file = f.receiptPath();
+  const bytes = fs.readFileSync(file);
+  noChange(f, () => {
+    const result = f.operation(undefined, 'marker-file');
+    refused(result, 'reissue still depends on the marker');
+    assert.match(result.stderr, /injected marker-file/);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+  });
+  const revoked = revoke(f, 'marker-file');
+  assert.ok(revoked);
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  assertRevokedStart(f);
+  assert.deepEqual(revoke(f), revoked);
+  console.log('T7a: marker EIO blocks reissue and permits durable revocation');
+}
+
+function testRevokeArchive(tmp) {
+  const f = reissueFixture(tmp, { archived: true });
+  noChange(f, () => refused(f.operation('revoke-restart'), 'no registered generation'));
+  assert.deepEqual(f.receiptFiles(), []);
+  const inspect = f.operation('inspect-restart-confirm');
+  accepted(inspect, 'inspect archived confirmation');
+  const { binding } = JSON.parse(inspect.stdout);
+  accepted(f.operation(undefined, null, { extra: ['--observed-confirmed', binding] }), 'activate archive');
+  // The legacy ledger stored the digest and stop coordinates without the confirmation binding.
+  const ledger = read(f.ledger);
+  delete ledger.tasks[0].restartReissues[0].confirmationBinding;
+  write(f.ledger, ledger);
+  const file = f.receiptPath();
+  const bytes = fs.readFileSync(file);
+  noChange(f, () => refused(f.operation(), 'archive without renewed evidence cannot be reissued'));
+  alterJson(f.evidence.confirmation, record => ({ ...record, runId: retry }), () =>
+    refused(f.operation('inspect-restart-confirm'), 'inspection still checks the confirmation'));
+  const revoked = revoke(f);
+  assert.ok(revoked);
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  assertRevokedStart(f);
+  assert.deepEqual(revoke(f), revoked);
+  console.log('T7b: legacy ledger entry is revocable without confirmationBinding');
+}
+
+function testRevokeIdentity(tmp) {
+  const f = reissueFixture(tmp);
+  f.reissue();
+  const file = f.receiptPath();
+  const receipt = fs.readFileSync(file);
+  const unchanged = (label, input) => {
+    const before = fs.readFileSync(f.ledger);
+    const result = f.operation('revoke-restart', null, input);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, label + ': ' + result.stdout + result.stderr);
+    assert.equal(result.stdout, '', label);
+    assert.deepEqual(fs.readFileSync(f.ledger), before, label);
+    assert.deepEqual(fs.readFileSync(file), receipt, label);
+  };
+  const otherRepo = path.join(f.tmp, 'other-repo');
+  fs.mkdirSync(otherRepo);
+  git(otherRepo, 'init', '-q');
+  const config = path.join(f.tmp, 'other.json');
+  write(config, { ...read(f.file), repoDir: otherRepo });
+  unchanged('foreign project', { file: config });
+  unchanged('foreign task', { key: 'other' });
+  unchanged('foreign run', { run: retry });
+  unchanged('foreign HEAD', { head: '0'.repeat(40) });
+  unchanged('foreign branch', { branch: 'other' });
+  alterJson(f.evidence.request, record => ({ ...record, profile: f.tmp }), () =>
+    unchanged('foreign stop profile'));
+  for (const [field, value] of [['head', '0'.repeat(40)], ['branch', 'other']]) {
+    alterJson(f.ledger, ledger => {
+      ledger.tasks[0].restartReissues[0][field] = value;
+      return ledger;
+    }, () => unchanged('foreign saved ' + field));
+  }
+  assert.ok(revoke(f));
+  console.log('T7c/T7e: revoke checks request identity and stored generation coordinates');
+}
+
+function testRevokeDurability(tmp) {
+  const f = reissueFixture(tmp);
+  f.reissue();
+  const bytes = fs.readFileSync(f.receiptPath());
+  const ledger = fs.readFileSync(f.ledger);
+  const failed = f.operation('revoke-restart', 'revoke-write');
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Injected revocation write failure/);
+  assert.equal(failed.stdout, '');
+  assert.deepEqual(fs.readFileSync(f.ledger), ledger);
+  assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+  const interrupted = f.operation('revoke-restart', 'revoke-cleanup');
+  assert.equal(interrupted.status, 1, interrupted.stderr);
+  assert.match(interrupted.stderr, /Injected revocation cleanup failure/);
+  assert.equal(interrupted.stdout, '');
+  const { revoked } = f.state().restartReissues[0];
+  assert.ok(revoked);
+  assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+  assertRevokedStart(f);
+  assert.deepEqual(revoke(f), revoked);
+  console.log('T7d: revocation precedes cleanup and retry finishes it');
+}
+
+const revocationTests = { marker: testRevokeMarker, archive: testRevokeArchive,
+  identity: testRevokeIdentity, durability: testRevokeDurability };
 
 function testReissueAnalysisRequirement(tmp) {
   const f = reissueFixture(tmp, { count: 2 });
@@ -984,6 +1116,8 @@ if (require.main === module) {
       if (cell === 'archive') testArchivedConfirm(tmp);
       else if (cell === 'start-binding') testReissuedConfirmationBinding(tmp);
       else testConfirmDurability(tmp, cell);
+    } else if (process.argv[2] === '--revoke') {
+      revocationTests[process.argv[3]](tmp);
     } else if (process.argv.includes('--reissue-boundaries')) {
       testReissueCliBoundaries(tmp);
     } else if (process.argv.includes('--reissue-recovery')) {
@@ -1001,6 +1135,7 @@ if (require.main === module) {
       testReissue(tmp);
       testReissueFailures(tmp);
       testReissueRecovery(tmp);
+      for (const run of Object.values(revocationTests)) run(tmp);
       testReissueAnalysisRequirement(tmp);
       testReissueCliBoundaries(tmp);
       for (const cell of ['confirmed-file', 'confirmed-dir', 'early-crash', 'publication-file', 'publication', 'crash', 'success'])
