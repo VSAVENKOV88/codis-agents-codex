@@ -1094,7 +1094,7 @@ An archived confirmation requires a separate owner decision based on an observed
 `node scripts/codex-review.js inspect-restart-confirm CONFIG KEY RUN HEAD BRANCH` to obtain the binding for that
 exact archived transition. Once the owner has attested to the observed success, record the decision in
 `REASON` and append `--observed-confirmed BINDING` to the reissue command. The first activation records the binding
-for retries, start and revocation. A versioned transition requires its marker even when an archive decision is
+for retries and start. A versioned transition requires its marker even when an archive decision is
 supplied. An ordinary start still accepts the original proof until rotation.
 
 For `reissued`, keep the ordinary restart fields and checks, including the exact prior counts and any required
@@ -1103,7 +1103,10 @@ Omit `restartToken`. The launcher passes the proof directly to its conductor. Th
 when the successor is registered, before the launcher acknowledges it. A proven refusal before registration
 allows the same receipt to be used on retry. For a busy outcome or a retained lock, inspect the recorded cause
 before retrying. To revoke a replacement, run `node scripts/codex-review.js revoke-restart CONFIG KEY RUN HEAD BRANCH REASON`.
-Revocation checks the stopped branch and HEAD and can proceed with uncommitted changes. Reissue and launch require a clean worktree.
+Revocation checks that the registered generation belongs to the stopped branch and HEAD. It can proceed with
+uncommitted changes or an unavailable confirmation marker, including for a legacy generation without a confirmation
+binding. The ledger records the revocation before the private receipt is removed. Repeating the command finishes
+interrupted cleanup. Reissue and launch require a clean worktree.
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only

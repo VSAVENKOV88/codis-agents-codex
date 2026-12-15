@@ -547,6 +547,7 @@ function registeredRestart(dir, row, run, { runs, source, rec }) {
 function reissueRestart(cmd, config, key, run, head, branch, reason, extra) {
   const CB = require('./chain-brief');
   const inspect = cmd === 'inspect-restart-confirm';
+  const revoke = cmd === 'revoke-restart';
   const observed = extra[1];
   if (!CB.validId(key) || !CB.validId(run) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ||
       !branch?.trim() || (inspect ? reason !== undefined : !reason?.trim()) ||
@@ -559,28 +560,32 @@ function reissueRestart(cmd, config, key, run, head, branch, reason, extra) {
     const row = tasks.find(t => t.key === key);
     if (!row) fail('no matching task');
     const stop = stopSource(dir, config, repo, row, run, head, branch);
+    const entry = row.restartReissues?.find(x => x.run === run);
+    if (revoke && entry && (entry.head !== head || entry.branch !== branch))
+      fail('restart receipt belongs to a different stop');
     const next = registeredRestart(dir, row, run, stop);
     if (next) {
       if (inspect) fail('restart already has a successor or unresolved registration');
       skipWrite();
-      if (next.state === 'registered' && row.restartReissues?.some(x => x.run === run))
+      if (next.state === 'registered' && entry)
         receipts.remove(receiptFile(dir, repo, shared, key, run, head, branch));
       return { runId: run, ...next, task: key };
     }
     if (!['idle', 'blocked'].includes(row.state) || !CB.pointsTo(stop.source, CB.pointer(stop.source.brief)))
       fail('stale coordinator stop');
-    stopWorktree(row, repo, head, { requireClean: cmd !== 'revoke-restart' });
+    stopWorktree(row, repo, head, { requireClean: !revoke });
     const point = coordinatorPoint(row, config, head);
     if (point.record.route !== 'coordinator' || !point.counts) fail('expected diagnosed coordinator stop');
     const identity = receiptIdentity(dir, repo, shared, key, run, head, branch);
-    const entry = row.restartReissues?.find(x => x.run === run);
-    const { binding } = checkedRestart(stop.source.runDir, identity, entry?.confirmationBinding, { observed, inspect });
+    // Revocation relies on the registered generation at this stop. Issuance requires a durable confirmation.
+    const binding = revoke ? undefined :
+      checkedRestart(stop.source.runDir, identity, entry?.confirmationBinding, { observed, inspect }).binding;
     if (inspect) {
       skipWrite();
       return { binding };
     }
     const file = receipts.privateFile(dir, identity);
-    if (cmd === 'revoke-restart') {
+    if (revoke) {
       if (!entry) fail('no active restart receipt to revoke');
       entry.revoked ||= { reason, at: new Date().toISOString() };
       return { state: 'revoked', runId: run, task: key };
