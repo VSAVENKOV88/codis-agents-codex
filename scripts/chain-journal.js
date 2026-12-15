@@ -70,6 +70,13 @@ function readBytes(file) {
   try { return fs.readFileSync(fd); } finally { fs.closeSync(fd); }
 }
 const readText = (file) => readBytes(file).toString('utf8');
+function syncVerifiedText(file, verify) {
+  const { fd } = regularFd(file, READ_FLAGS);
+  try {
+    verify(fs.readFileSync(fd, 'utf8'));
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
 function readJsonSafe(file) {
   try { return JSON.parse(readText(file)); } catch { return null; }
 }
@@ -332,4 +339,4 @@ function openJournal(runDir, runId, key, o) {
   return { append, dir, get seq() { return seq; }, get state() { return state; } };
 }
 
-module.exports = { VERSION, KEY_RE, VERDICT_EFFECTS, openJournal, readJournal, readText, readJsonSafe, readLock, linkLock, appendLine, writeAtomic, takeWriter };
+module.exports = { VERSION, KEY_RE, VERDICT_EFFECTS, openJournal, readJournal, readText, readJsonSafe, readLock, linkLock, appendLine, writeAtomic, takeWriter, syncVerifiedText, fsyncDir };
