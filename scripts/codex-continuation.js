@@ -14,7 +14,7 @@ function inputs(t, ctx, cfg, git) {
       return fs.readFileSync(file, 'utf8');
     };
     const local = name => path.join(ctx.dir, name);
-    const { start, prior, restartOf, restartToken, infrastructureReview, codexFacts, resumeAt, resumeSince, head, ...task } = t;
+    const { start, prior, restartOf, restartToken, restartReceipt, infrastructureReview, codexFacts, resumeAt, resumeSince, head, ...task } = t;
     if (task.mode === 'light' || task.useCasesFirst) return null;
     // A first analysis produces its matrix during the run. The report binds its content.
     if (task.analystFirst === true) {

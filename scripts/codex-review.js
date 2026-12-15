@@ -1,11 +1,12 @@
 'use strict';
-// Only the owner runs this file as a command. Keep the commands out of the conductor allowlist.
+// These commands administer the coordinator's review profile. Keep them out of the conductor allowlist.
 const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { isDeepStrictEqual: same } = require('util');
-const { readText, writeAtomic } = require('./chain-journal');
+const { readText, writeAtomic, syncVerifiedText, fsyncDir } = require('./chain-journal');
 const { legacyPreconditionPrior } = require('./codex-precondition-prior');
+const receipts = require('./codex-restart-receipt');
 const fail = message => { throw new Error('review policy: ' + message); };
 
 function profile(required) {
@@ -57,8 +58,9 @@ function project(dir, cfg, inspect = false) {
           || (['blocked', 'approved'].includes(r.state) && r.count < 3)
           || (r.state === 'approved' && (!Array.isArray(r.decisions) || r.decisions.at(-1)?.run !== r.run
             || r.decisions.at(-1)?.head !== r.head)))) fail('invalid ledger or project mismatch');
-      const result = change(state);
-      if (!inspect) writeAtomic(file, state);
+      let save = !inspect;
+      const result = change(state, () => { save = false; });
+      if (save) writeAtomic(file, state);
       return result;
     } finally { if (!inspect) fs.rmdirSync(lock); }
   };
@@ -131,9 +133,10 @@ function open(expected, cfg, run, owner) {
       if (!['tester', 'train'].includes(stage)) fail('invalid product refusal stage');
       return active(key, row => recordProductRefusal(row, stage));
     },
-    begin(t, ctx, head) {
+    begin(t, ctx, head, receiptProof) {
       const wt = fs.realpathSync(ctx.wt);
       const { key, branch } = t;
+      const proof = t.restartReceipt === true ? receiptProof : t.restartToken;
       if (!head || !branch) fail('missing HEAD or branch');
       let rollback;
       const legacy = update(({ tasks, shared, repo }) => {
@@ -179,6 +182,13 @@ function open(expected, cfg, run, owner) {
         }
         const routed = !stopDecision && owner && t.restartOf && r.run === t.restartOf &&
           r.state !== 'approved' && coordinatorReturn(r, cfg, t, head);
+        const rotation = r.restartReissues?.find(entry => entry.run === t.restartOf);
+        if (rotation && (!routed || rotation.head !== head || rotation.branch !== branch ||
+            rotation.revoked || t.restartReceipt !== true || t.restartToken !== undefined ||
+            !receipts.isToken(proof) || receipts.digest(proof) !== rotation.digest))
+          fail('restart confirmation mismatch');
+        if (t.restartReceipt === true && !rotation) fail('no active restart receipt');
+        if (rotation) stoppedRow = structuredClone(r);
         if (!routed && !stopDecision && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
           fail('owner decision required for ' + r.run);
         if (routed) (r.diagnoses ||= []).push({ ...routed, successor: run });
@@ -196,7 +206,7 @@ function open(expected, cfg, run, owner) {
         const reuse = routed && !r.continuation && !t.analystFirst && (r.count >= 2 || r.analysisHandoff) && t.analysis;
         let checkRun = t.restartOf;
         if (reuse) {
-          const point = analysisPoint(r, cfg, t, head, routed);
+          const point = analysisPoint(r, cfg, t, head, routed, proof);
           checkRun = point.sourceRun || r.run;
           delete point.sourceRun;
           r.checkedSource = { run: checkRun, head, analysisDigest: approvalDigest({ ...r, run: checkRun }, point) };
@@ -207,13 +217,13 @@ function open(expected, cfg, run, owner) {
         const checked = reuse || (r.state === 'approved' && r.decisions.at(-1).analysisDigest);
         if (checked && !reuse) {
           if (!owner || !t.codexFacts || testerOnly || r.continuation ||
-              checked !== approvalDigest(r, analysisPoint(r, cfg, t, head))) fail('checked analysis changed');
+              checked !== approvalDigest(r, analysisPoint(r, cfg, t, head, undefined, proof))) fail('checked analysis changed');
           t.codexFacts.checkedAnalysis = true;
         }
         if (r.analysisHandoff && !checked) {
           if (!owner || !t.codexFacts || r.count >= 3 || r.head !== head || r.continuation || testerOnly)
             fail('checked coordinator return required');
-          analysisPoint(r, cfg, t, head);
+          analysisPoint(r, cfg, t, head, undefined, proof);
           t.codexFacts.checkedAnalysis = true;
         }
         const fresh = !!checked || !!r.analysisHandoff || t.analystFirst === true && !t.resumeAt && !t.useCasesFirst && t.mode !== 'light' && !t.noAnalysis && !t.analysis;
@@ -228,13 +238,11 @@ function open(expected, cfg, run, owner) {
           const prior = CB.evidence(runs, source, key);
           if (!prior || !CB.pointsTo(prior, CB.pointer(prior.brief))
               || prior.brief !== fs.realpathSync(path.join(ctx.dir, 'BRIEF.md'))) fail('stale restart');
-          const base = path.join(prior.runDir, 'handoff.restart-' + key);
-          const claim = JSON.parse(readText(base + '.json'));
-          const confirmation = JSON.parse(readText(path.join(prior.runDir, 'handoff.restart.confirmed-' + key + '.json')));
-          if (typeof t.restartToken !== 'string' || !/^[a-f0-9]{32}$/.test(t.restartToken)
-              || confirmation.digest !== createHash('sha256').update(t.restartToken).digest('hex')
-              || !/^[a-f0-9]{32}$/.test(claim.token) || confirmation.token !== claim.token
-              || [claim, confirmation].some(c => c.runId !== source || c.task !== key || c.effect !== 'restart'))
+          const identity = receiptIdentity(dir, repo, shared, key, source, rotation?.head, r.branch);
+          const confirmation = rotation
+            ? checkedRestart(prior.runDir, identity, rotation.confirmationBinding).confirmation
+            : confirmedRestart(prior.runDir, key, source).confirmation;
+          if (!receipts.isToken(proof) || (rotation || confirmation).digest !== receipts.digest(proof))
             fail('restart confirmation mismatch');
           (r.successors ||= []).push({ source, run });
         }
@@ -260,16 +268,16 @@ function open(expected, cfg, run, owner) {
         delete r.continuation;
         Object.assign(r, { run, head, owner, state: 'active', testerPolicy: 1 });
         if (stoppedRow) {
-          stopDecision.successor = run;
+          if (stopDecision) stopDecision.successor = run;
           const reserved = structuredClone(r);
           rollback = () => {
             update(({ tasks }) => {
               const index = tasks.findIndex(x => x.key === key);
               const current = tasks[index];
               if (current?.run !== run || !same(current.owner, owner) || !same(current, reserved))
-                fail('owner stop reservation changed');
-              // Require a finished refusal before the restored decision can be used again.
-              (stoppedRow.stopDecisions[decisionIndex].failedRegistrations ||= []).push(run);
+                fail('restart reservation changed');
+              // Owner stops also require a durable refusal before reuse.
+              if (stopDecision) (stoppedRow.stopDecisions[decisionIndex].failedRegistrations ||= []).push(run);
               tasks[index] = stoppedRow;
             });
             pending.delete(key);
@@ -278,6 +286,17 @@ function open(expected, cfg, run, owner) {
       });
       if (legacy) fail('owner decision required for legacy run ' + legacy);
       return rollback;
+    },
+    registered(t, ctx, head) {
+      update(({ tasks, repo, shared }, skipWrite) => {
+        skipWrite();
+        const row = tasks.find(x => x.key === t.key);
+        const entry = row?.restartReissues?.find(x => x.run === t.restartOf);
+        if (!entry || entry.revoked || entry.head !== head || row.run !== run ||
+            row.wt !== fs.realpathSync(ctx.wt) || !row.successors?.some(x => x.source === t.restartOf && x.run === run))
+          fail('registered restart reservation changed');
+        receipts.remove(receiptFile(dir, repo, shared, t.key, entry.run, entry.head, entry.branch));
+      });
     },
     verify(key) {
       const source = pending.get(key);
@@ -377,6 +396,223 @@ function exactRestart(t, counts) {
     fail('expected exact prior and coordinator start');
 }
 
+function stopWorktree({ wt, branch }, repo, head, { requireClean = true } = {}) {
+  if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||
+      git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== branch ||
+      (requireClean && git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')))
+    fail('invalid or dirty stop worktree');
+}
+
+function confirmedRestart(dir, key, run, recovery = false) {
+  const load = name => {
+    try { return maybeRun(dir, 'handoff.restart' + name + '-' + key); }
+    catch { fail('restart confirmation mismatch'); }
+  };
+  const claim = load(''), confirmation = load('.confirmed');
+  const records = recovery ? [claim, load('.confirming'), confirmation] : [claim, confirmation];
+  if (!receipts.isToken(claim?.token) || typeof confirmation?.digest !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(confirmation.digest) ||
+      records.some(x => x?.runId !== run || x.task !== key || x.effect !== 'restart' || x.token !== claim.token))
+    fail('restart confirmation mismatch');
+  return { confirmation, records };
+}
+
+const receiptIdentity = (dir, repo, shared, key, run, head, branch) => [dir, repo, shared, key, run, head, branch];
+const restartConfirmationBinding = (identity, records) => receipts.digest(JSON.stringify([identity, ...records]));
+
+function withRestartAdmission(req, key, write) {
+  const dir = profile(true);
+  if (dir !== req.profile) fail('restart handoff belongs to another coordinator profile');
+  return project(dir, req.args.config)(({ tasks, repo, shared }, skipWrite) => {
+    skipWrite();
+    const row = tasks.find(t => t.key === key);
+    if (!row || row.run !== req.runId) fail('stale restart');
+    return write(receiptIdentity(dir, repo, shared, key, req.runId, row.head, row.branch));
+  });
+}
+
+// Recovery runs under the same project lock as publication and admission of a successor.
+function checkedRestart(dir, identity, previous, { observed, inspect = false } = {}) {
+  const [, , , key, run] = identity;
+  const { confirmation, records } = confirmedRestart(dir, key, run, true);
+  const binding = restartConfirmationBinding(identity, records);
+  const marker = path.join(dir, 'handoff.restart.validated-' + key + '.json');
+  const versioned = records.some(record => Object.hasOwn(record, 'version'))
+    || fs.lstatSync(marker, { throwIfNoEntry: false });
+  if (!versioned) {
+    if (!inspect && ((previous ?? observed) !== binding || (observed !== undefined && observed !== binding)))
+      fail('archived restart requires the owner decision for this confirmation');
+    return { confirmation, binding };
+  }
+  if (inspect || observed !== undefined) fail('archive decision applies only to archived confirmations');
+  if (![undefined, 1].includes(records[0].version) || records[1].version !== 1 || confirmation.version !== 1 ||
+      (previous !== undefined && previous !== binding)) fail('restart confirmation mismatch');
+  try {
+    syncVerifiedText(marker, bytes => {
+      if (!same(JSON.parse(bytes), { version: 1, binding })) throw Error('restart confirmation mismatch');
+    });
+    fsyncDir(dir);
+  } catch (e) { fail('restart confirmation marker unavailable: ' + e.message); }
+  return { confirmation, binding };
+}
+
+const receiptFile = (dir, ...fields) => receipts.privateFile(dir, receiptIdentity(dir, ...fields));
+const readRun = (dir, name) => JSON.parse(readText(path.join(dir, name + '.json')));
+function maybeRun(dir, name) {
+  try { return readRun(dir, name); } catch (e) { if (e.code !== 'ENOENT') throw e; return null; }
+}
+
+function loadRestartReceipt(dir, cfg, t, ctx) {
+  return project(dir, cfg)(({ tasks, repo, shared }, skipWrite) => {
+    skipWrite();
+    const r = tasks.find(x => x.key === t.key);
+    const entry = r?.restartReissues?.find(x => x.run === t.restartOf);
+    if (r?.state === 'active') fail('restart is busy: unsettled run ' + r.run);
+    if (!entry || entry.revoked || r.run !== t.restartOf || r.branch !== t.branch ||
+        r.wt !== fs.realpathSync(ctx.wt)) fail('no active restart receipt for this task');
+    stopWorktree(r, repo, entry.head);
+    const identity = receiptIdentity(dir, repo, shared, t.key, entry.run, entry.head, entry.branch);
+    const token = receipts.read(receipts.privateFile(dir, identity), identity);
+    if (!token || receipts.digest(token) !== entry.digest) fail('restart receipt is missing or changed');
+    return token;
+  });
+}
+
+function stopSource(dir, config, repo, row, run, head, branch) {
+  const CB = require('./chain-brief');
+  const runs = fs.realpathSync(path.join(config.sharedDir, 'runs'));
+  const source = CB.evidence(runs, run, row.key);
+  if (!source) fail('no matching stopped registration');
+  const req = readRun(source.runDir, 'request'), done = readRun(source.runDir, 'results');
+  const rec = readRun(source.runDir, 'tasks/' + row.key);
+  const result = done.results.find(x => x.task === row.key);
+  const task = req.args.tasks.find(t => t.key === row.key);
+  if (req.host !== 'codex' || req.profile !== dir || req.coordinatorVersion !== 1 ||
+      common(req.args.config.repoDir) !== common(repo) || req.runId !== run || done.exitCode !== 3 ||
+      done.admission?.tasks?.[row.key] !== 'held' || rec.state !== 'ended' || !same(result, rec.result) ||
+      result?.status !== 'stopped' || result.why !== 'preconditions' || result.stopHead !== head ||
+      task.branch !== branch || row.branch !== branch ||
+      fs.realpathSync(path.resolve(req.args.config.worktreeRoot, task.wt)) !== row.wt)
+    fail('invalid coordinator preconditions stop');
+  return { runs, source, rec };
+}
+
+function followsStop(candidate, source, rec, later) {
+  const registeredAt = later.since || later.endedAt;
+  return later.reconcile?.restartOf === source.runId ||
+    (candidate.brief === source.brief && typeof rec.endedAt === 'string' &&
+      typeof registeredAt === 'string' && registeredAt > rec.endedAt);
+}
+
+function registeredRestart(dir, row, run, { runs, source, rec }) {
+  const CB = require('./chain-brief');
+  const busy = { state: 'busy', why: 'successor registration is unresolved' };
+  try {
+    const successors = row.successors || [];
+    const linked = successors.filter(x => x.source === run);
+    const direct = [];
+    const legacy = [];
+    // Recorded links identify the immediate successor. Time is only evidence for unlinked history.
+    for (const candidate of CB.registered(runs, row.key, run)) {
+      const later = readRun(candidate.runDir, 'tasks/' + row.key);
+      const predecessors = new Set(successors.filter(x => x.run === candidate.runId).map(x => x.source));
+      if (later.reconcile?.restartOf !== undefined) predecessors.add(later.reconcile.restartOf);
+      if (predecessors.has(run)) {
+        if (predecessors.size > 1) return busy;
+        direct.push(candidate);
+      } else if (!predecessors.size && followsStop(candidate, source, rec, later)) {
+        legacy.push(candidate);
+      }
+    }
+    const matches = direct.length || linked.length ? direct : legacy;
+    if (!matches.length && !linked.length && !(row.state === 'active' || row.run !== run)) return null;
+    if (matches.length !== 1 || linked.some(x => x.run !== matches[0].runId)) return busy;
+    const next = matches[0];
+    const req = readRun(next.runDir, 'request');
+    const task = req.args.tasks.find(t => t.key === row.key);
+    const reply = maybeRun(next.runDir, 'start-reply');
+    const done = maybeRun(next.runDir, 'results');
+    if (req.host !== 'codex' || req.coordinatorVersion !== 1 || req.profile !== dir || req.runId !== next.runId ||
+        common(req.args.config.repoDir) !== common(row.wt) || task.branch !== row.branch ||
+        fs.realpathSync(path.resolve(req.args.config.worktreeRoot, task.wt)) !== row.wt ||
+        (reply?.runId !== next.runId || reply.runDir !== next.runDir || reply.tasks?.[row.key] !== 'held') &&
+        done?.admission?.tasks?.[row.key] !== 'held') return busy;
+    return { state: 'registered', runId: next.runId };
+  } catch {
+    // Conflicting or unreadable registration evidence cannot authorize a second successor.
+    return busy;
+  }
+}
+
+function reissueRestart(cmd, config, key, run, head, branch, reason, extra) {
+  const CB = require('./chain-brief');
+  const inspect = cmd === 'inspect-restart-confirm';
+  const revoke = cmd === 'revoke-restart';
+  const observed = extra[1];
+  if (!CB.validId(key) || !CB.validId(run) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ||
+      !branch?.trim() || (inspect ? reason !== undefined : !reason?.trim()) ||
+      (extra.length && (cmd !== 'reissue-restart' || extra.length !== 2 ||
+        extra[0] !== '--observed-confirmed' || !/^[a-f0-9]{64}$/.test(observed))))
+    fail('expected ' + cmd + ' CONFIG KEY RUN HEAD BRANCH' + (inspect ? '' : ' REASON'));
+  const dir = profile(true);
+  const update = project(dir, config);
+  const outcome = update(({ tasks, repo, shared }, skipWrite) => {
+    const row = tasks.find(t => t.key === key);
+    if (!row) fail('no matching task');
+    const stop = stopSource(dir, config, repo, row, run, head, branch);
+    const entry = row.restartReissues?.find(x => x.run === run);
+    if (revoke && entry && (entry.head !== head || entry.branch !== branch))
+      fail('restart receipt belongs to a different stop');
+    const next = registeredRestart(dir, row, run, stop);
+    if (next) {
+      if (inspect) fail('restart already has a successor or unresolved registration');
+      skipWrite();
+      if (next.state === 'registered' && entry)
+        receipts.remove(receiptFile(dir, repo, shared, key, run, head, branch));
+      return { runId: run, ...next, task: key };
+    }
+    if (!['idle', 'blocked'].includes(row.state) || !CB.pointsTo(stop.source, CB.pointer(stop.source.brief)))
+      fail('stale coordinator stop');
+    stopWorktree(row, repo, head, { requireClean: !revoke });
+    const point = coordinatorPoint(row, config, head);
+    if (point.record.route !== 'coordinator' || !point.counts) fail('expected diagnosed coordinator stop');
+    const identity = receiptIdentity(dir, repo, shared, key, run, head, branch);
+    // Revocation relies on the registered generation at this stop. Issuance requires a durable confirmation.
+    const binding = revoke ? undefined :
+      checkedRestart(stop.source.runDir, identity, entry?.confirmationBinding, { observed, inspect }).binding;
+    if (inspect) {
+      skipWrite();
+      return { binding };
+    }
+    const file = receipts.privateFile(dir, identity);
+    if (revoke) {
+      if (!entry) fail('no active restart receipt to revoke');
+      entry.revoked ||= { reason, at: new Date().toISOString() };
+      return { state: 'revoked', runId: run, task: key };
+    }
+    if (entry?.revoked) {
+      return { state: 'revoked', runId: run, task: key };
+    }
+    if (entry) {
+      const proof = receipts.read(file, identity);
+      if (!proof || receipts.digest(proof) !== entry.digest) fail('restart receipt is missing or changed');
+      entry.confirmationBinding = binding;
+    } else {
+      const digest = receipts.prepare(file, identity);
+      (row.restartReissues ||= []).push({ run, head, branch, digest, confirmationBinding: binding, reason, at: new Date().toISOString() });
+    }
+    return { state: 'reissued', runId: run, task: key };
+  });
+  if (outcome.state === 'revoked') {
+    // Reconcile cleanup only after the revocation is durable.
+    update(({ repo, shared }, skipWrite) => {
+      skipWrite();
+      receipts.remove(receiptFile(dir, repo, shared, key, run, head, branch));
+    });
+  }
+  console.log(JSON.stringify(outcome));
+}
+
 function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity-risk') {
   const CB = require('./chain-brief');
   const CO = require('./chain-coordinator');
@@ -384,10 +620,7 @@ function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity
   const eligible = count >= 3 ? (kind === 'cybersecurity-risk' || (kind === 'ordinary' && r.refusalWindows?.at(-1)?.events.length >= 2)) && r.state === 'blocked' : r.state === 'idle';
   if (!eligible || !CB.validId(run) || !CB.validId(key) || !head || r.head !== head)
     fail('no matching owner stop');
-  if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||
-      git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== branch ||
-      git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'))
-    fail('invalid or dirty owner stop worktree');
+  stopWorktree(r, repo, head);
 
   const runs = fs.realpathSync(path.join(config.sharedDir, 'runs'));
   const load = (id, name) => JSON.parse(readText(path.join(runs, id, name + '.json')));
@@ -402,11 +635,7 @@ function ownerStop(r, config, head, profileDir, repo, ctx, kind = 'cybersecurity
   const req = load(run, 'request'), done = load(run, 'results'), rec = load(run, 'tasks/' + key);
   if (registered.some(candidate => {
     if (candidate.runId === run) return false;
-    const later = load(candidate.runId, 'tasks/' + key);
-    const registeredAt = later.since || later.endedAt;
-    return later.reconcile?.restartOf === run ||
-      (candidate.brief === source.brief && typeof rec.endedAt === 'string' &&
-        typeof registeredAt === 'string' && registeredAt > rec.endedAt);
+    return followsStop(candidate, source, rec, load(candidate.runId, 'tasks/' + key));
   })) fail('stale owner stop registration');
   const task = req.args.tasks.find(t => t.key === key);
   const row = done.results.find(x => x.task === key);
@@ -454,7 +683,15 @@ function coordinatorReturn(r, config, t, head) {
       fail('coordinator diagnosis required for ' + r.run);
     return null;
   }
-  const done = read('results');
+  const { record, counts } = coordinatorPoint(r, config, head);
+  exactRestart(t, counts);
+  return record;
+}
+
+function coordinatorPoint(r, config, head) {
+  const dir = path.join(config.sharedDir, 'runs', r.run);
+  const read = file => readRun(dir, file);
+  const req = read('request'), done = read('results');
   const row = done.results.find(x => x.task === r.key);
   const registration = read('tasks/' + r.key);
   const action = require('./chain-coordinator').actions(dir, req, { ...done, state: 'finished' })
@@ -469,11 +706,10 @@ function coordinatorReturn(r, config, t, head) {
       record.task !== r.key || !(record.route === 'coordinator' || (record.route === 'owner' && action.ownerAnswered))) fail('stale coordinator report');
   const counts = Object.hasOwn(row, 'counts') ? row.counts :
     legacyPreconditionPrior(dir, r.key, { ...r, profile: req.profile }, req, done);
-  exactRestart(t, counts);
-  return record;
+  return { record, counts };
 }
 
-function analysisPoint(r, config, candidate, head = r.head, routed) {
+function analysisPoint(r, config, candidate, head = r.head, routed, proof = candidate?.restartToken) {
   const CB = require('./chain-brief');
   const AC = require('./analysis-check');
   const { key, run, wt } = r;
@@ -542,7 +778,7 @@ function analysisPoint(r, config, candidate, head = r.head, routed) {
       !text.slice(text.indexOf('\n')).trim()) fail('analysis source changed');
   const { report, records } = AC.closureEvidence(config.sharedDir, analysis, key, sourceRun, head, wt);
   const fields = ['key','branch','base','kind','security','accept','spec','useCases','feature','title','mode'];
-  if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !candidate.restartToken ||
+  if (candidate && (candidate.analysis !== analysis || candidate.restartOf !== run || !proof ||
       candidate.analystFirst || candidate.noAnalysis || candidate.resumeAt || candidate.useCasesFirst ||
       candidate.mode === 'light' || !same(candidate.prior, counts) ||
       fields.some(k => !same(task[k], candidate[k])))) fail('checked task changed');
@@ -568,9 +804,11 @@ function approvalDigest(r, point) {
   return createHash('sha256').update(JSON.stringify([r.key, r.run, r.head, r.branch, r.wt, point])).digest('hex');
 }
 
-function admin([cmd, file, key, run, head, reason, digest]) {
+function admin([cmd, file, key, run, head, reason, digest, ...extra]) {
   const { config, errors } = require('./config').load(file);
   if (!config || errors.length) fail(errors.join(', '));
+  if (['reissue-restart', 'revoke-restart', 'inspect-restart-confirm'].includes(cmd))
+    return reissueRestart(cmd, config, key, run, head, reason, digest, extra);
   if (cmd === 'init') {
     const home = process.env.CODEX_HOME;
     if (!home || !path.isAbsolute(home)) fail('set an absolute CODEX_HOME');
@@ -651,7 +889,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
   });
 }
 
-module.exports = { profile, open, disposition };
+module.exports = { profile, open, disposition, loadRestartReceipt, withRestartAdmission, restartConfirmationBinding };
 if (require.main === module) {
   try { admin(process.argv.slice(2)); }
   catch (e) { process.stderr.write(e.message + '\n'); process.exitCode = 1; }

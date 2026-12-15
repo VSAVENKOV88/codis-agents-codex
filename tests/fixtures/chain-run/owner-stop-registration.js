@@ -15,6 +15,11 @@ const note = event => fs.appendFileSync(events, event + '\n');
 
 const spawnSync = child.spawnSync;
 child.spawnSync = function (bin, argv, options) {
+  if (bin === 'ps' && argv[0] === '-o' && argv[1] === 'lstart=') {
+    const result = spawnSync(bin, argv, options);
+    if (result.status !== 0) return { status: 0, stdout: 'Mon Dec  8 12:00:00 2025\n', stderr: '' };
+    return result;
+  }
   if (bin === process.execPath && path.basename(argv?.[0] || '') === 'role-exec.js' && argv[1] === 'check') {
     note('host check');
     return { status: 1, stderr: '', stdout: JSON.stringify({ ok: false, problems: ['Fixture stops before roles'] }) };

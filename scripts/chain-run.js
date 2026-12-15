@@ -321,6 +321,8 @@ function parseTasks(text) {
     if (Object.prototype.hasOwnProperty.call(t, 'codexFacts')) return { error: 'codexFacts is reserved for the conductor' };
     if (Object.prototype.hasOwnProperty.call(t, 'stepDir')) return { error: `task ${t.key}: the field stepDir is the conductor's (the steps folder of a run), a tasks file cannot set it` };
     if (Object.prototype.hasOwnProperty.call(t, 'resumeSince')) return { error: `task ${t.key}: the field resumeSince is the conductor's (from the decision of resolve), a tasks file cannot set it` };
+    if (t.restartReceipt !== undefined && (t.restartReceipt !== true || !CB.validId(t.restartOf) || t.restartToken !== undefined))
+      return { error: `task ${t.key}: restartReceipt requires restartOf and cannot be combined with restartToken` };
     if (t.standAcceptance !== undefined && (!isPlain(t.standAcceptance) ||
         Object.keys(t.standAcceptance).length !== 1 || t.standAcceptance.mode !== 'shared'))
       return { error: `task ${t.key}: standAcceptance must be {"mode":"shared"}` };
@@ -1094,6 +1096,39 @@ function usage(msg) { process.stderr.write(`chain-run: ${msg}\n${USAGE}\n`); pro
 function pluginVersion() {
   try { return codexHome.expected().version; } catch { return null; }
 }
+function receiveRestartProofs(req, runDir) {
+  const tasks = req.args.tasks.filter(t => t.restartReceipt !== undefined);
+  if (!tasks.length) return new Map();
+  for (const t of tasks) {
+    if (t.restartReceipt !== true || !CB.validId(t.restartOf) || t.restartToken !== undefined)
+      throw Error('invalid restart receipt task');
+  }
+  if (req.host !== 'codex' || !req.profile || req.coordinatorVersion !== 1 ||
+      req.runId !== path.basename(runDir) || !process.connected || process.ppid !== req.launcher?.pid)
+    throw Error('restart receipt requires a connected codex-start launcher');
+  const { isToken } = require('./codex-restart-receipt');
+  return new Promise((resolve, reject) => {
+    const disconnected = () => {
+      process.removeListener('message', received);
+      reject(Error('restart receipt IPC closed before delivery'));
+    };
+    const received = message => {
+      process.removeListener('disconnect', disconnected);
+      const entries = message?.entries;
+      if (message?.type !== 'restart-receipts' || message.runId !== req.runId ||
+          !Array.isArray(entries) || entries.length !== tasks.length ||
+          tasks.some((task, i) => entries[i]?.key !== task.key ||
+            entries[i]?.source !== task.restartOf || !isToken(entries[i]?.proof))) {
+        reject(Error('invalid restart receipt IPC binding'));
+        return;
+      }
+      resolve(new Map(entries.map(({ key, proof }) => [key, proof])));
+    };
+    process.once('disconnect', disconnected);
+    process.once('message', received);
+  });
+}
+
 function start(argv, required = false) {
   const { a, bad } = flagsOf(argv, { '--wake': 'wake', '--host': 'host', '--tasks': 'tasks', '--owner': 'owner', '--config': 'config', '--bin': 'bin',
     '--codex-home': 'codexHome', '--codex-auth': 'codexAuth', '--codex-key-file': 'codexKeyFile', '--codex-model': 'codexModel', '--codex-effort': 'codexEffort',
@@ -1109,6 +1144,9 @@ function start(argv, required = false) {
   try { text = fs.readFileSync(a.tasks, 'utf8'); } catch (e) { usage(`the tasks file ${a.tasks}: ${e.code || e.message}`); }
   const pt = parseTasks(text);
   if (pt.error) usage(pt.error);
+  const receiptTasks = pt.tasks.filter(t => t.restartReceipt === true);
+  if (receiptTasks.length && (!required || a.host !== 'codex'))
+    usage('restartReceipt requires codex-start --host codex');
   if (a.host !== 'codex' && pt.tasks.some(t => t.STAND_TASK !== undefined))
     usage('STAND_TASK requires --host codex');
   let owner = '';
@@ -1135,6 +1173,15 @@ function start(argv, required = false) {
   try { createAgent(adapterCfg(a.host, args, ad, runDir, () => {}, runId)); } catch (e) { process.stderr.write(`chain-run: ${e.message}\n`); process.exit(64); }
   const where = stateRootProblem(args, a.host, process.env, profile);
   if (where) { process.stderr.write(`chain-run: ${where}\n`); process.exit(64); }
+  let entries;
+  if (receiptTasks.length) {
+    const table = taskTable(args);
+    const { loadRestartReceipt } = require('./codex-review');
+    try {
+      entries = receiptTasks.map(t => ({ key: t.key, source: t.restartOf,
+        proof: loadRestartReceipt(profile, args.config, t, table[t.key]) }));
+    } catch (e) { usage(e.message); }
+  }
   // The conductor names itself in the lock of every task by its start time; without it no task could be taken, so the
   // start is refused before any run folder, request or lock exists (69: the environment, not the arguments).
   const launcherStart = lstartOf(process.pid);
@@ -1167,7 +1214,7 @@ function start(argv, required = false) {
     if (!m || m.type !== 'ready' || ready) return;
     ready = true;
     process.stdout.write(JSON.stringify({ runId, runDir, pid: child.pid, tasks: m.tasks, ...(m.briefs ? { briefs: m.briefs } : {}), wake }) + '\n');
-    child.disconnect();
+    if (child.connected) child.disconnect();
     child.unref();
   });
   child.on('exit', (code, sig) => {
@@ -1177,6 +1224,9 @@ function start(argv, required = false) {
     try { tail = fs.readFileSync(logFile, 'utf8').slice(-3000); } catch { /* none */ }
     process.stderr.write(`chain-run: the conductor died before it was ready (${code === null ? sig : `exit ${code}`}); run folder ${runDir}\n${tail}\n`);
     process.exit(70);
+  });
+  if (entries && child.connected) child.send({ type: 'restart-receipts', runId, entries }, error => {
+    if (error && child.connected) child.disconnect();
   });
 }
 
@@ -1202,6 +1252,8 @@ async function conduct(runDirArg) {
   try { runDir = fs.realpathSync(runDirArg); } catch (e) { process.stderr.write(`chain-run: ${e.message}\n`); process.exit(64); }
   const req = readJson(path.join(runDir, 'request.json'));
   if (!req) { process.stderr.write(`chain-run: no request.json in ${runDir}\n`); process.exit(64); }
+  const incoming = receiveRestartProofs(req, runDir);
+  const restartProofs = incoming instanceof Map ? incoming : await incoming;
   const writer = CJ.takeWriter(runDir, { pid: process.pid, lstart: lstartOf(process.pid), runId: req.runId });
   if (!writer.ok) { process.stderr.write(`chain-run: the run folder ${runDir} already has its writer (pid ${writer.held.pid || '?'}): one writer per run\n`); process.exit(5); }
   // The observer also covers abrupt exit before publication.
@@ -1229,6 +1281,7 @@ async function conduct(runDirArg) {
   const found = {};
   const briefs = Object.create(null);
   const uncertain = new Set();
+  const registeredReceipts = new Map();
   const publish = Boolean(gate || req.argv?.includes('--wake'));
   const block = (key, why) => { blocked[key] = stopped(key, why); note(`[${key}] stopped before any role: ${why}`); };
   for (const t of args.tasks) {
@@ -1274,10 +1327,12 @@ async function conduct(runDirArg) {
         continue;
       }
       let restoreUnregisteredStop;
+      let head;
       if (gate) {
         try {
           if (req.host === 'codex') t.codexFacts = codexPreflight(args.config, t, table[t.key], stepDirOf(runDir, t.key));
-          restoreUnregisteredStop = gate.begin(t, table[t.key], gitHeadOf(table[t.key].wt));
+          head = gitHeadOf(table[t.key].wt);
+          restoreUnregisteredStop = gate.begin(t, table[t.key], head, restartProofs.get(t.key));
           if (table[t.key].continued) {
             found[t.key].continued = { from: t.restartOf, at: t.resumeAt, head: t.head };
             note('[' + t.key + '] verified continuation from ' + t.restartOf + ' at ' + t.resumeAt + ' on ' + t.head);
@@ -1314,17 +1369,23 @@ async function conduct(runDirArg) {
               restoreUnregisteredStop();
             } catch (restore) {
               uncertain.add(t.key);
-              throw Error(`${e.message}; owner stop reservation could not be restored: ${restore.message}`);
+              const prefix = t.restartReceipt ? 'restart is busy: ' : '';
+              throw Error(`${prefix}${e.message}; restart reservation could not be restored: ${restore.message}`);
             }
           }
         }
+        if (t.restartReceipt && uncertain.has(t.key)) throw Error(`restart is busy: registration outcome is unknown: ${e.message}`);
         throw e;
       }
+      if (t.restartReceipt) registeredReceipts.set(t, head);
     } catch (e) {
       if (held.has(t.key)) { try { releaseLock(lockFile, me); } catch { /* below */ } held.delete(t.key); }
       block(t.key, `the lock of the task could not be taken: ${e.message}`);
+    } finally {
+      restartProofs.delete(t.key);
     }
   }
+  restartProofs.clear();
   // Freeze under the task locks, before ready. endTask releases each lock independently.
   const admission = publish ? { version: 1, tasks: Object.fromEntries(keys.map(key =>
     [key, uncertain.has(key) ? 'unknown' : held.has(key) ? 'held' : Object.hasOwn(blocked, key) ? 'refused' : 'unknown'])) } : undefined;
@@ -1335,6 +1396,8 @@ async function conduct(runDirArg) {
   };
   // A lost stdout must not require a second start just to recover publication evidence.
   if (gate) writeJsonAtomic(path.join(runDir, 'start-reply.json'), receipt);
+  // The saved reply proves registration even if receipt cleanup or delivery of ready fails.
+  for (const [t, head] of registeredReceipts) gate.registered(t, table[t.key], head);
   if (req.host === 'codex' && held.size && Object.keys(blocked).length) {
     try {
       writeJsonAtomic(path.join(runDir, 'refused.json'), blocked);
@@ -1632,7 +1695,7 @@ function handoff(argv) {
         throw new Error(`invalid request history for ${runId}`);
       }
       const map = CB.admission(dir, runId, req, done);
-      return { admission: map?.tasks, tasks: tasks.tasks, rows: done.results, history: inHistory ? savedRuns : null };
+      return { req, admission: map?.tasks, tasks: tasks.tasks, rows: done.results, history: inHistory ? savedRuns : null };
     }
 
     const finished = readFinished();
@@ -1674,46 +1737,60 @@ function handoff(argv) {
       }
       return answer(0, 'finished', { runId, results });
     }
-    if (!stopped(finished, key)) return answer(4, 'unavailable');
-    const refusal = refusalFor(finished, key);
-    if (refusal) return answer(4, refusal.state, refusal);
-
-    // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
-    const base = a.effect ? 'handoff.' + a.effect + '-' + key : 'handoff-' + key;
-    const claim = path.join(dir, base + '.json');
-    const token = a.confirm || (a.effect && require('crypto').randomBytes(16).toString('hex'));
-    if (a.confirm) {
-      const saved = CJ.readJsonSafe(claim);
-      if (saved?.runId !== runId || saved.task !== key || saved.effect !== a.effect || saved.token !== token)
+    const reserve = (identity, bind) => {
+      const current = identity ? readFinished() : finished;
+      if (!current || current.req.profile !== finished.req.profile || !stopped(current, key))
         return answer(4, 'unavailable');
-    }
-    const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
-    const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
-    const persist = (target, record = fields) => {
-      const fd = fs.openSync(target, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(record) + '\n');
-        fs.fsyncSync(fd);
-      } finally { fs.closeSync(fd); }
-      const parent = fs.openSync(dir, 'r');
-      try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+      const refusal = refusalFor(current, key);
+      if (refusal) return answer(4, refusal.state, refusal);
+
+      // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
+      const base = a.effect ? 'handoff.' + a.effect + '-' + key : 'handoff-' + key;
+      const claim = path.join(dir, base + '.json');
+      const token = a.confirm || (a.effect && require('crypto').randomBytes(16).toString('hex'));
+      const saved = a.confirm ? CJ.readJsonSafe(claim) : null;
+      if (a.confirm && (saved?.runId !== runId || saved.task !== key || saved.effect !== a.effect || saved.token !== token))
+        return answer(4, 'unavailable');
+
+      const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
+      const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
+      const record = identity ? { ...fields, version: 1 } : fields;
+      const persist = (target, data) => {
+        const fd = fs.openSync(target, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify(data) + '\n');
+          fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        CJ.fsyncDir(dir);
+      };
+      persist(file, record);
+      // Recheck request, result, registration and brief history after persisting the reservation.
+      const fresh = readFinished();
+      if (!fresh || fresh.history !== current.history || fresh.req.profile !== current.req.profile || !stopped(fresh, key))
+        return answer(4, 'unavailable');
+      const afterClaim = refusalFor(fresh, key);
+      if (afterClaim) return answer(4, afterClaim.state, afterClaim);
+      if (!a.confirm) return answer(0, 'granted', fields);
+
+      // Only a successful confirm reply carries the restart proof. Recovery requires separate evidence.
+      const crypto = require('crypto');
+      const proof = crypto.randomBytes(16).toString('hex');
+      const digest = crypto.createHash('sha256').update(proof).digest('hex');
+      const confirmed = { ...record, digest };
+      persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'), confirmed);
+      if (identity) {
+        const marker = path.join(dir, 'handoff.restart.validated-' + key + '.json');
+        try {
+          persist(marker, { version: 1, binding: bind(identity, [saved, record, confirmed]) });
+        } catch {
+          return answer(4, 'unavailable', { why: 'restart confirmation publication is uncertain' });
+        }
+      }
+      return answer(0, 'confirmed', { ...fields, token: proof });
     };
-    persist(file);
-    // Recheck the request, result, registration and brief history after persisting the claim.
-    const fresh = readFinished();
-    if (!fresh || fresh.history !== finished.history || !stopped(fresh, key)) {
-      return answer(4, 'unavailable');
-    }
-    const afterClaim = refusalFor(fresh, key);
-    if (afterClaim) return answer(4, afterClaim.state, afterClaim);
-    // An interrupted or refused confirmation leaves only the reservation, never a usable restart.
-    if (!a.confirm) return answer(0, 'granted', fields);
-    // Only the successful response discloses the restart token. A visible record after failed fsync is insufficient.
-    const crypto = require('crypto');
-    const proof = crypto.randomBytes(16).toString('hex');
-    const digest = crypto.createHash('sha256').update(proof).digest('hex');
-    persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'), { ...fields, digest });
-    return answer(0, 'confirmed', { ...fields, token: proof });
+    if (a.effect !== 'restart' || finished.req.host !== 'codex' || !finished.req.profile) return reserve();
+    const policy = require('./codex-review');
+    return policy.withRestartAdmission(finished.req, key, identity => reserve(identity, policy.restartConfirmationBinding));
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
   }
