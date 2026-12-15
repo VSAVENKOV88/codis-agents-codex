@@ -60,6 +60,46 @@ child.spawn = function (bin, argv, options) {
 };
 
 const ioError = message => Object.assign(Error(message), { code: 'EIO' });
+if (['confirmed-file', 'confirmed-dir', 'marker-paused', 'marker-killed', 'marker-file', 'marker-dir'].includes(fault)) {
+  const open = fs.openSync, close = fs.closeSync, sync = fs.fsyncSync;
+  const files = new Map();
+  let phase, runDir;
+  fs.openSync = (file, ...args) => {
+    const fd = open(file, ...args);
+    files.set(fd, file);
+    return fd;
+  };
+  fs.closeSync = fd => {
+    files.delete(fd);
+    return close(fd);
+  };
+  fs.fsyncSync = fd => {
+    const file = files.get(fd);
+    const target = typeof file === 'string' && path.basename(file);
+    if (target === 'handoff.restart.confirmed-' + key + '.json') phase = 'confirmed';
+    else if (target === 'handoff.restart.validated-' + key + '.json') phase = 'marker';
+    else if (file !== runDir) return sync(fd);
+    const boundary = phase + (file === runDir ? '-dir' : '-file');
+    if (file !== runDir) runDir = path.dirname(file);
+    if (boundary === fault) {
+      process.stderr.write('injected ' + fault + '\n');
+      throw ioError(fault);
+    }
+    if (boundary === 'marker-dir' && ['marker-paused', 'marker-killed'].includes(fault)) {
+      const before = fs.readFileSync(ledger);
+      const competing = realSpawnSync(process.execPath, adminArgs, { encoding: 'utf8', timeout: 5000 });
+      assert.ifError(competing.error);
+      assert.equal(competing.status, 1, 'reader must refuse while the writer holds admission');
+      assert.match(competing.stderr, /cannot acquire .*\.lock/);
+      assert.deepEqual(fs.readFileSync(ledger), before);
+      assert.deepEqual(fs.readdirSync(path.dirname(ledger)).filter(name => name.startsWith('restart-')), []);
+      process.stderr.write('injected ' + fault + '\n');
+      if (fault === 'marker-killed') process.kill(process.pid, 'SIGKILL');
+      throw ioError(fault);
+    }
+    return sync(fd);
+  };
+}
 if (process.argv[2] === 'run' && ['absent', 'visible', 'unknown', 'reserved-first', 'registration-killed'].includes(fault)) {
   const registration = path.join(process.argv[3], 'tasks', key + '.json');
   const rename = fs.renameSync;

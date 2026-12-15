@@ -445,13 +445,15 @@ function testRegistration(tmp) {
 function reissueFixture(tmp, options) {
   const f = fixture(tmp, { cyber: false, route: 'coordinator', preconditions: true, ...options });
   const preload = path.join(root, 'tests', 'fixtures', 'chain-run', 'restart-reissue.js');
+  const adminArgs = [script('codex-review'), 'reissue-restart', f.file, f.task.key, f.source,
+    f.head, f.task.branch, 'Concurrent reader'];
   const cli = (scriptName, fault, ...args) => spawnSync(process.execPath, ['--require', preload, script(scriptName), ...args], {
     encoding: 'utf8', timeout: 10000,
-    env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault }) },
+    env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault, adminArgs }) },
   });
   const operation = (name = 'reissue-restart', fault, input = {}) => cli('codex-review', fault, name,
     input.file ?? f.file, input.key ?? f.task.key, input.run ?? f.source, input.head ?? f.head,
-    input.branch ?? f.task.branch, 'Coordinator checked the owner decision');
+    input.branch ?? f.task.branch, 'Coordinator checked the owner decision', ...(input.extra ?? []));
   const reissue = () => {
     const result = operation();
     accepted(result, 'reissue confirmed coordinator stop');
@@ -470,6 +472,139 @@ function reissueFixture(tmp, options) {
     return start;
   };
   return { ...f, cli, operation, reissue, receiptFiles, receiptPath, tasksFile, launch };
+}
+
+function confirmFixture(tmp, { legacyClaim = false } = {}) {
+  const f = reissueFixture(tmp);
+  const { claim, confirming, confirmation } = f.evidence;
+  const dir = path.dirname(claim);
+  const marker = path.join(dir, 'handoff.restart.validated-' + f.task.key + '.json');
+  const handoff = (fault, ...extra) => f.cli('chain-run', fault, 'handoff', f.source, f.task.key,
+    '--config', f.file, '--effect', 'restart', ...extra);
+  const legacy = read(claim);
+  for (const file of [claim, confirming, confirmation]) fs.unlinkSync(file);
+  if (legacyClaim) write(claim, legacy);
+  else accepted(handoff(null), 'new claim');
+  const confirm = fault => handoff(fault, '--confirm', read(claim).token);
+  return { ...f, marker, confirm };
+}
+
+function assertNoReissue(f, fault, extra) {
+  const ledger = fs.readFileSync(f.ledger);
+  refused(f.operation(undefined, fault, { extra }), 'inadmissible confirmation');
+  assert.deepEqual(fs.readFileSync(f.ledger), ledger);
+  assert.deepEqual(f.receiptFiles(), []);
+}
+
+function testConfirmDurability(tmp, cell) {
+  for (const legacyClaim of [false, true]) {
+    const f = confirmFixture(tmp, { legacyClaim });
+    if (cell === 'confirmed-file' || cell === 'confirmed-dir') {
+      const attempt = f.confirm(cell);
+      assert.equal(attempt.status, 4);
+      assert.match(attempt.stderr, new RegExp('injected ' + cell));
+      assert.deepEqual(read(f.evidence.confirmation).task, f.task.key);
+      assertNoReissue(f);
+      assertNoReissue(f, null, ['--observed-confirmed', '0'.repeat(64)]);
+      assert.equal(fs.existsSync(f.marker), false);
+      continue;
+    }
+
+    assertNoReissue(f);
+    const attempt = f.confirm(cell === 'publication' ? 'marker-paused' : cell === 'crash' ? 'marker-killed' : null);
+    if (cell === 'publication' || cell === 'crash') {
+      assert.match(attempt.stderr, /injected marker-(paused|killed)/);
+      assert.ok(fs.existsSync(f.marker));
+      if (cell === 'crash') {
+        assert.equal(attempt.signal, 'SIGKILL');
+        assertNoReissue(f);
+        // The child has exited. Clear only the isolated fixture's retained admission lock.
+        fs.rmdirSync(f.ledger + '.lock');
+      } else {
+        assert.equal(attempt.status, 4);
+        assert.deepEqual(JSON.parse(attempt.stdout), {
+          state: 'unavailable', why: 'restart confirmation publication is uncertain',
+        });
+      }
+      for (const fault of ['marker-file', 'marker-dir']) {
+        const refusedSync = f.operation(undefined, fault);
+        refused(refusedSync, 'marker synchronization failed again');
+        assert.match(refusedSync.stderr, new RegExp('injected ' + fault));
+        assert.equal(f.state().restartReissues, undefined);
+        assert.deepEqual(f.receiptFiles(), []);
+      }
+    } else {
+      accepted(attempt, 'successful confirm with a discarded reply');
+      assert.equal(JSON.parse(attempt.stdout).state, 'confirmed');
+      replaceFile(f.marker, () => fs.unlinkSync(f.marker), () => {
+        assertNoReissue(f);
+        assertNoReissue(f, null, ['--observed-confirmed', '0'.repeat(64)]);
+      });
+      for (const file of [f.evidence.claim, f.evidence.confirming, f.evidence.confirmation, f.marker]) {
+        replaceFile(file, () => fs.writeFileSync(file, '{'), () => assertNoReissue(f));
+      }
+      for (const [file, field, value] of [
+        [f.evidence.confirmation, 'runId', 'foreign-run'],
+        [f.evidence.confirmation, 'task', 'foreign-task'],
+        [f.evidence.confirmation, 'digest', '0'.repeat(64)],
+        [f.marker, 'binding', '0'.repeat(64)],
+      ]) alterJson(file, record => ({ ...record, [field]: value }), () => assertNoReissue(f));
+    }
+    f.reissue();
+    const bytes = fs.readFileSync(f.receiptPath());
+    f.reissue();
+    assert.deepEqual(fs.readFileSync(f.receiptPath()), bytes);
+    assert.deepEqual(f.state().restartReissues.map(row => row.run), [f.source]);
+  }
+  console.log('G1 confirm durability:', cell);
+}
+
+function testArchivedConfirm(tmp) {
+  const archive = () => reissueFixture(tmp, { archived: true });
+  const legacy = archive();
+  assertNoReissue(legacy);
+  const original = legacy.launch(null, { restartReceipt: undefined, restartToken: legacy.proof });
+  accepted(original, 'ordinary archived proof');
+  assert.equal(JSON.parse(original.stdout).tasks[legacy.task.key], 'held');
+
+  const mixed = archive();
+  alterJson(mixed.evidence.claim, record => ({ ...record, version: 1 }), () => {
+    assertNoReissue(mixed);
+    assertNoReissue(mixed, null, ['--observed-confirmed', '0'.repeat(64)]);
+    const started = mixed.launch(null, { restartReceipt: undefined, restartToken: mixed.proof });
+    accepted(started, 'old confirm of new claim still admits ordinary proof');
+    assert.equal(JSON.parse(started.stdout).tasks[mixed.task.key], 'held');
+  });
+
+  for (const revoke of [false, true]) {
+    const f = archive();
+    const inspect = f.operation('inspect-restart-confirm');
+    accepted(inspect, 'inspect archived confirmation');
+    const { binding } = JSON.parse(inspect.stdout);
+    assert.match(binding, /^[a-f0-9]{64}$/);
+    assertNoReissue(f);
+    assertNoReissue(f, null, ['--observed-confirmed', '0'.repeat(64)]);
+    alterJson(f.evidence.confirmation, record => ({ ...record, digest: '0'.repeat(64) }),
+      () => assertNoReissue(f, null, ['--observed-confirmed', binding]));
+    const attested = f.operation(undefined, null, { extra: ['--observed-confirmed', binding] });
+    accepted(attested, 'reissue with the decision for the exact archived confirmation');
+    assert.equal(JSON.parse(attested.stdout).state, 'reissued');
+    const receipt = fs.readFileSync(f.receiptPath());
+    f.reissue();
+    assert.deepEqual(fs.readFileSync(f.receiptPath()), receipt);
+    assert.throws(() => f.begin(), /restart confirmation mismatch/);
+    if (revoke) {
+      const result = f.operation('revoke-restart');
+      accepted(result, 'revoke attested archive');
+      assert.equal(JSON.parse(result.stdout).state, 'revoked');
+    } else {
+      const result = f.launch();
+      accepted(result, 'consume attested archive receipt');
+      assert.equal(JSON.parse(result.stdout).tasks[f.task.key], 'held');
+    }
+    assert.deepEqual(f.receiptFiles(), []);
+  }
+  console.log('G1 archived confirm: ordinary proof, explicit attestation, start and revoke');
 }
 
 function testReissue(tmp) {
@@ -767,7 +902,11 @@ module.exports = { fixture, git, hash, read, script, write };
 if (require.main === module) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'codis-owner-stop-')));
   try {
-    if (process.argv.includes('--reissue-boundaries')) {
+    if (process.argv[2] === '--confirm-durability') {
+      const cell = process.argv[3];
+      if (cell === 'archive') testArchivedConfirm(tmp);
+      else testConfirmDurability(tmp, cell);
+    } else if (process.argv.includes('--reissue-boundaries')) {
       testReissueCliBoundaries(tmp);
     } else if (process.argv.includes('--reissue-recovery')) {
       testReissueRecovery(tmp);
@@ -786,6 +925,9 @@ if (require.main === module) {
       testReissueRecovery(tmp);
       testReissueAnalysisRequirement(tmp);
       testReissueCliBoundaries(tmp);
+      for (const cell of ['confirmed-file', 'confirmed-dir', 'publication', 'crash', 'success'])
+        testConfirmDurability(tmp, cell);
+      testArchivedConfirm(tmp);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
