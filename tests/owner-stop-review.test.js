@@ -655,7 +655,7 @@ function testReissueRecovery(tmp) {
     const revoke = f.operation('revoke-restart');
     accepted(revoke, 'revoke the replacement with uncommitted changes');
     assert.equal(JSON.parse(revoke.stdout).state, 'revoked');
-    assert.deepEqual(receiptFiles(), []);
+    assert.deepEqual(f.receiptFiles(), []);
   });
   assert.deepEqual(f.receiptFiles(), []);
   fs.writeFileSync(file, bytes, { mode: 0o600 });

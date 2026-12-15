@@ -1080,7 +1080,7 @@ repeating the action.
 For a diagnosed Codex preconditions stop routed to the coordinator, a lost confirmed restart reply can be recovered
 from the enrolled coordinator profile. Verify the owner's decision, project, branch and stopped HEAD, then run
 `node scripts/codex-review.js reissue-restart CONFIG KEY RUN HEAD BRANCH REASON`. Run this command from the
-coordinator profile. It returns `reissued`, `registered` with the successor run ID, `busy` when registration
+coordinator profile. It returns `reissued`, `registered` with the direct successor's run ID, `busy` when registration
 cannot be resolved, or `revoked`. Repeat the same operation after a lost reply. The original confirmation
 is retained as history and its proof ceases to authorize a start when the replacement is activated.
 
@@ -1090,6 +1090,7 @@ Omit `restartToken`. The launcher passes the proof directly to its conductor. Th
 when the successor is registered, before the launcher acknowledges it. A proven refusal before registration
 allows the same receipt to be used on retry. For a busy outcome or a retained lock, inspect the recorded cause
 before retrying. To revoke a replacement, run `node scripts/codex-review.js revoke-restart CONFIG KEY RUN HEAD BRANCH REASON`.
+Revocation checks the stopped branch and HEAD and can proceed with uncommitted changes. Reissue and launch require a clean worktree.
 
 The roles of a codex run take `gpt-6.1-sol` with effort `low` (a role call that names its own effort keeps it: `pre`
 names `low`). `start --codex-model <slug> --codex-effort <level>` picks another model and effort for the whole run (only

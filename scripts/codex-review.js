@@ -393,10 +393,10 @@ function exactRestart(t, counts) {
     fail('expected exact prior and coordinator start');
 }
 
-function stopWorktree({ wt, branch }, repo, head) {
+function stopWorktree({ wt, branch }, repo, head, { requireClean = true } = {}) {
   if (common(wt) !== common(repo) || fs.realpathSync(git(wt, 'rev-parse', '--show-toplevel')) !== wt ||
       git(wt, 'rev-parse', 'HEAD') !== head || git(wt, 'symbolic-ref', '--short', 'HEAD') !== branch ||
-      git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'))
+      (requireClean && git(wt, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none')))
     fail('invalid or dirty stop worktree');
 }
 
@@ -463,11 +463,23 @@ function registeredRestart(dir, row, run, { runs, source, rec }) {
   const CB = require('./chain-brief');
   const busy = { state: 'busy', why: 'successor registration is unresolved' };
   try {
-    const linked = row.successors?.filter(x => x.source === run) || [];
-    const matches = CB.registered(runs, row.key, run).filter(candidate => {
+    const successors = row.successors || [];
+    const linked = successors.filter(x => x.source === run);
+    const direct = [];
+    const legacy = [];
+    // Recorded links identify the immediate successor. Time is only evidence for unlinked history.
+    for (const candidate of CB.registered(runs, row.key, run)) {
       const later = readRun(candidate.runDir, 'tasks/' + row.key);
-      return linked.some(x => x.run === candidate.runId) || followsStop(candidate, source, rec, later);
-    });
+      const predecessors = new Set(successors.filter(x => x.run === candidate.runId).map(x => x.source));
+      if (later.reconcile?.restartOf !== undefined) predecessors.add(later.reconcile.restartOf);
+      if (predecessors.has(run)) {
+        if (predecessors.size > 1) return busy;
+        direct.push(candidate);
+      } else if (!predecessors.size && followsStop(candidate, source, rec, later)) {
+        legacy.push(candidate);
+      }
+    }
+    const matches = direct.length || linked.length ? direct : legacy;
     if (!matches.length && !linked.length && !(row.state === 'active' || row.run !== run)) return null;
     if (matches.length !== 1 || linked.some(x => x.run !== matches[0].runId)) return busy;
     const next = matches[0];
@@ -506,7 +518,7 @@ function reissueRestart(cmd, config, key, run, head, branch, reason) {
     }
     if (!['idle', 'blocked'].includes(row.state) || !CB.pointsTo(stop.source, CB.pointer(stop.source.brief)))
       fail('stale coordinator stop');
-    stopWorktree(row, repo, head);
+    stopWorktree(row, repo, head, { requireClean: cmd !== 'revoke-restart' });
     const point = coordinatorPoint(row, config, head);
     if (point.record.route !== 'coordinator' || !point.counts) fail('expected diagnosed coordinator stop');
     confirmedRestart(stop.source.runDir, key, run, true);
