@@ -545,9 +545,10 @@ function testConfirmDurability(tmp, cell) {
     }
 
     assertNoReissue(f);
-    const attempt = f.confirm(cell === 'publication' ? 'marker-paused' : cell === 'crash' ? 'marker-killed' : null);
-    if (cell === 'publication' || cell === 'crash') {
-      assert.match(attempt.stderr, /injected marker-(paused|killed)/);
+    const publicationFault = { publication: 'marker-paused', crash: 'marker-killed', 'publication-file': 'marker-file' };
+    const attempt = f.confirm(publicationFault[cell] ?? null);
+    if (publicationFault[cell]) {
+      if (cell !== 'publication-file') assert.match(attempt.stderr, /injected marker-(paused|killed)/);
       assert.ok(fs.existsSync(f.marker));
       if (cell === 'crash') {
         assert.equal(attempt.signal, 'SIGKILL');
@@ -636,11 +637,51 @@ function testArchivedConfirm(tmp) {
     } else {
       const result = f.launch();
       accepted(result, 'consume attested archive receipt');
-      assert.equal(JSON.parse(result.stdout).tasks[f.task.key], 'held');
+      const reply = JSON.parse(result.stdout);
+      assert.equal(reply.tasks[f.task.key], 'held');
+      const published = f.cli('chain-run', null, 'publish-briefs',
+        path.join(reply.runDir, 'start-reply.json'), '--config', f.file);
+      accepted(published, 'publish the archive successor');
+      noChange(f, () => {
+        const repeated = f.operation(undefined, null, { extra: ['--observed-confirmed', binding] });
+        accepted(repeated, 'repeat the owner decision after registration');
+        assert.deepEqual(JSON.parse(repeated.stdout), { state: 'registered', runId: reply.runId, task: f.task.key });
+        assert.deepEqual(f.receiptFiles(), []);
+      });
     }
     assert.deepEqual(f.receiptFiles(), []);
   }
   console.log('G1 archived confirm: ordinary proof, explicit attestation, start and revoke');
+}
+
+function testReissuedConfirmationBinding(tmp) {
+  const f = confirmFixture(tmp);
+  accepted(f.confirm(null), 'confirm before losing the response');
+  f.reissue();
+  const receipt = fs.readFileSync(f.receiptPath());
+  const { confirmation, marker } = f.evidence;
+  alterJson(confirmation, record => ({ ...record, digest: '0'.repeat(64) }), () => {
+    alterJson(marker, record => ({ ...record, binding: transitionBinding(f) }), () => {
+      noChange(f, () => {
+        const attempted = f.launch();
+        accepted(attempted, 'start reports task admission result');
+        const reply = JSON.parse(attempted.stdout);
+        assert.match(reply.tasks[f.task.key], /restart confirmation mismatch/,
+          'start must bind the receipt to the confirmation used for reissue');
+        assert.equal(fs.existsSync(path.join(reply.runDir, 'tasks', f.task.key + '.json')), false);
+        assert.deepEqual(fs.readFileSync(f.receiptPath()), receipt);
+      });
+    });
+  });
+  const started = f.launch();
+  accepted(started, 'retry with the original confirmation and marker');
+  const reply = JSON.parse(started.stdout);
+  assert.equal(reply.tasks[f.task.key], 'held');
+  const registration = read(path.join(reply.runDir, 'tasks', f.task.key + '.json'));
+  assert.deepEqual(registration.result.counts, f.counts);
+  assert.equal(registration.reconcile.restartOf, f.source);
+  assert.deepEqual(f.receiptFiles(), []);
+  console.log('G1.6: start rejects a replacement confirmation and marker, then admits the original binding');
 }
 
 function testReissue(tmp) {
@@ -941,6 +982,7 @@ if (require.main === module) {
     if (process.argv[2] === '--confirm-durability') {
       const cell = process.argv[3];
       if (cell === 'archive') testArchivedConfirm(tmp);
+      else if (cell === 'start-binding') testReissuedConfirmationBinding(tmp);
       else testConfirmDurability(tmp, cell);
     } else if (process.argv.includes('--reissue-boundaries')) {
       testReissueCliBoundaries(tmp);
@@ -961,9 +1003,10 @@ if (require.main === module) {
       testReissueRecovery(tmp);
       testReissueAnalysisRequirement(tmp);
       testReissueCliBoundaries(tmp);
-      for (const cell of ['confirmed-file', 'confirmed-dir', 'early-crash', 'publication', 'crash', 'success'])
+      for (const cell of ['confirmed-file', 'confirmed-dir', 'early-crash', 'publication-file', 'publication', 'crash', 'success'])
         testConfirmDurability(tmp, cell);
       testArchivedConfirm(tmp);
+      testReissuedConfirmationBinding(tmp);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
