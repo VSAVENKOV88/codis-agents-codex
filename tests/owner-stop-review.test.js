@@ -556,6 +556,26 @@ function testReissue(tmp) {
   accepted(repeat, 'reissue with a registered successor');
   assert.deepEqual(JSON.parse(repeat.stdout), { state: 'registered', runId: reply.runId, task: f.task.key });
   assert.deepEqual(receiptFiles(), []);
+
+  // Model a preconditions stop after B registered so C can use the regular restart route.
+  const second = f.publish(reply.runId, f.stopped, 'coordinator', registration.endedAt);
+  write(second.registration, { ...registration, result: f.stopped });
+  const secondRequest = read(second.request);
+  secondRequest.args.tasks[0].restartOf = f.source;
+  write(second.request, secondRequest);
+  const third = launch(null, { restartOf: reply.runId, restartReceipt: undefined, restartToken: f.proof });
+  accepted(third, 'start a successor of the second stop');
+  const latest = JSON.parse(third.stdout);
+  assert.equal(latest.tasks[f.task.key], 'held', third.stdout + third.stderr);
+  assert.equal(read(path.join(latest.runDir, 'tasks', f.task.key + '.json')).reconcile.restartOf, reply.runId);
+  assert.equal(f.state().run, latest.runId);
+  fs.appendFileSync(f.brief, 'run: ' + latest.runId + ' ' + latest.runDir + ' pid ' + latest.pid + ' host codex 2026-12-08\n');
+  noChange(f, () => {
+    const retryFirst = operation();
+    accepted(retryFirst, 'repeat the first stop after another successor registered');
+    assert.deepEqual(JSON.parse(retryFirst.stdout), { state: 'registered', runId: reply.runId, task: f.task.key });
+    assert.deepEqual(receiptFiles(), []);
+  });
   console.log('Reissue: completed confirm, retry after lost delivery and absent registration, cleanup at registration');
 }
 
@@ -611,6 +631,7 @@ function testReissueRecovery(tmp) {
   const changedHead = f.launch();
   assert.notEqual(changedHead.status, 0);
   assert.match(changedHead.stderr, /stop worktree/);
+  noChange(f, () => refused(f.operation('revoke-restart'), 'revoke with changed HEAD'));
   git(f.ctx.wt, 'switch', '--detach', f.head);
   git(f.ctx.wt, 'branch', '-f', f.task.branch, f.head);
   git(f.ctx.wt, 'switch', f.task.branch);
@@ -624,12 +645,23 @@ function testReissueRecovery(tmp) {
   fs.unlinkSync(file);
   fs.renameSync(outside, file);
 
-  const revoke = f.operation('revoke-restart');
-  accepted(revoke, 'revoke the replacement');
-  assert.equal(JSON.parse(revoke.stdout).state, 'revoked');
+  const tracked = path.join(f.ctx.wt, 'tracked.txt');
+  replaceFile(tracked, before => fs.writeFileSync(tracked, Buffer.concat([before, Buffer.from('edited\n')])), () => {
+    assert.equal(git(f.ctx.wt, 'rev-parse', 'HEAD'), f.head);
+    noChange(f, () => refused(f.operation(), 'reissue with uncommitted changes'));
+    const dirtyStart = f.launch();
+    assert.equal(dirtyStart.status, 64, dirtyStart.stderr);
+    assert.match(dirtyStart.stderr, /stop worktree/);
+    const revoke = f.operation('revoke-restart');
+    accepted(revoke, 'revoke the replacement with uncommitted changes');
+    assert.equal(JSON.parse(revoke.stdout).state, 'revoked');
+    assert.deepEqual(receiptFiles(), []);
+  });
   assert.deepEqual(f.receiptFiles(), []);
   fs.writeFileSync(file, bytes, { mode: 0o600 });
-  assert.notEqual(f.launch().status, 0);
+  const revokedStart = f.launch();
+  assert.equal(revokedStart.status, 64, revokedStart.stderr);
+  assert.match(revokedStart.stderr, /no active restart receipt/);
   const repeat = f.operation();
   accepted(repeat, 'reconcile a revoked replacement');
   assert.equal(JSON.parse(repeat.stdout).state, 'revoked');
@@ -737,6 +769,8 @@ if (require.main === module) {
   try {
     if (process.argv.includes('--reissue-boundaries')) {
       testReissueCliBoundaries(tmp);
+    } else if (process.argv.includes('--reissue-recovery')) {
+      testReissueRecovery(tmp);
     } else {
       if (!process.argv.includes('--reissue')) {
         testOwnerAnswer(tmp);
