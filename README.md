@@ -1,6 +1,6 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.87-informational" alt="Version 0.4.87"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.88-informational" alt="Version 0.4.88"></a>
   <a href="#codex-cli"><img src="https://img.shields.io/badge/Codex%20CLI-preview-yellow" alt="Codex CLI: preview"></a>
 </p>
 
@@ -248,7 +248,7 @@ codis-agents/
 ├── scripts/      71 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        234 test files of the plugin itself (npm test)
+└── tests/        235 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).

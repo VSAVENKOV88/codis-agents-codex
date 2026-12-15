@@ -19,12 +19,27 @@ sandbox and rules" below.
 
 ### Codex: analysis before the implementation chain
 
-For every product and plugin task, finish the brief and its preliminary cases first. Run a separate
+For every product and plugin task, follow "Coordinator pass on Codex" in the brief skill.
+Finish the brief and preliminary cases after any feature discovery stop and before matrix analysis. Run a separate
 read-only analyst on gpt-6.2-astra with low reasoning effort unless the owner selects another model.
 Before starting implementation, check the report against source, use cases, failure and recovery paths
 and the acceptance evidence. Follow "Check the analysis" below. Record the verdict, task, revision and
 report digest. Resolve material gaps before starting the chain. Repeat for changed scope or diagnosis.
 A verified continuation with no new implementation preserves its existing analysis.
+
+For a separate request verify the installed version of the active plugin and read its
+`agents/analyst.md` without frontmatter. If missing, stale or uncertain, state why and stop until
+the matching source is restored. Send the full body once, including return and split instructions.
+Do not append it when the executor injects a named role. Account for removal of the legacy-stand
+block on a shared stand. A general-purpose call injects no body. Leave service calls as they are.
+
+Example: after that body ask for read-only analysis of export at the task base in its authorized
+worktree. Give the actual key, revision, readable BRIEF.md, agreed use cases and applicable spec.
+Include the local rule “keep the original on cancellation” with its source as described in the
+role-chain Codex preflight. Request the report as text. Compare the sent request with the source
+sections in order and the actual task inputs. For a missing section, rule or input, identify the
+gap and return to source selection before accepting analysis. Never widen access or automatically
+call again. The coordinator saves the returned text in the task's analyst.md for the fixed-copy check.
 
 ### Prepare and maintain the current brief on Codex
 
@@ -40,6 +55,7 @@ product and plugin tasks, including returns. Use the existing brief, consultatio
    brief, can be executed with the assigned role's standard capabilities in the authorized environment,
    and has planned evidence sufficient to distinguish acceptance from failure. For every material consultation gap record
    Closure with the affected case, decision and evidence, an owner question or a reason for exclusion.
+   Apply the brief skill's post-consultation step even on a return.
    Separate mandatory cases, accepted limitations and backlog tails. Reassess the split using the
    actual case count, subsystems and dependencies. Keep unanswered acceptance decisions with the owner.
 3. Before launch, consolidate the current contract at the top of BRIEF.md. Reconcile it with the
@@ -131,6 +147,14 @@ Confirm the resulting stage in status. The report records the disposition at dia
 coordinator actions in the same turn. The report grants no approval, retry, resolve, board write, train
 resume or merge. Keep the existing limits and effect receipts. Treat stale notices as read-only and
 do not process a duplicate report. Escalate missing evidence or a changed HEAD explicitly.
+
+For example, on a duplicate first verify the registered successor against the predecessor and saved
+launch receipt. If registration or publication is ambiguous, follow the role-chain recheck and do not
+relaunch to recover output. Escalate unresolved status to the owner. Stop at an applicable limit or
+required owner decision under the exceptions above. For an authorized return preserve inputs and
+history through confirmation and one-use admission. Verify successor registration, actual stage
+and result against the log. Check separate board authorization before writing and verify its receipt.
+Check train status independently before declaring integration complete.
 
 ## Cleanup after a Codex task
 
@@ -594,7 +618,7 @@ task and feature folders; no result of an earlier run is removed or overwritten,
 `run` runs under the fourth rule and is the only start of the checker. Never run `codex exec` directly: no rule lets it
 out, and on a window that asks for it the owner refuses.
 
-1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> --model <model> [--effort low|medium|high|xhigh] --brief <brief>`
+1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> --model <model> [--effort low|medium|high|xhigh] --brief <brief> [--use-cases <useCases>] [--spec <spec>]`
    (`--task` once per key the check is for; `--use-cases` and `--spec` when the task has them; `<model>`: `codex.models`
    of the project config for `roleModel`, never above the model of `opus`). It copies the analysis as
    `analysis-<sha256>.md`, writes `task-<n>.md` (the checker's text without its frontmatter, then the task: the copy,
@@ -609,6 +633,10 @@ out, and on a window that asks for it the owner refuses.
    refusal names it). `prepare ... --abandon <n> --reason <why>` only for a run that was never started; a run started
    by `run` is told dead by `run` itself: run its command again, and when its process is gone it records it as died and
    `prepare` makes a new run.
+   Before running, verify task-1.md on the first preparation (task-<n>.md for the actual ordinal)
+   against the readable sources. Check keys, worktree, fixed copy and digest, brief and each applicable
+   use-case and spec path. A link inside the brief cannot replace an applicable argument. On mismatch
+   stop and correct preparation under the pending-run rules above.
 2. **Run** the command it printed, once, under the fourth rule: `node <plugin>/scripts/analysis-check.js run --shared <sharedDir> --analysis <analysis> --sha <sha256> --run <n>`.
    It starts the checker, codex exec in the coordinator home, read-only, with the answer schema
    `<plugin>/schemas/analysis-check.schema.json`, `-o <check folder>/runs/<n>.json`, `-C <worktree>` and `-m <model>`:

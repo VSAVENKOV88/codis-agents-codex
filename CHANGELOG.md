@@ -4,6 +4,11 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.88 - 2026-12-15
+
+- Codex coordination instructions cover the full standalone analyst prompt, separate use cases and test matrices, and the project rules each role needs.
+- The coordinator checks the revised scope and evidence before handoff and reconciles stops with the run journal. Existing role order, permissions and refusal limits still apply.
+
 ## 0.4.87 - 2026-12-15
 
 - Codex coordinators can reissue a lost restart receipt after verified confirmation, or revoke it. The original task history, refusal counts and analysis requirements remain in force.
