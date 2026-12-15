@@ -1695,7 +1695,7 @@ function handoff(argv) {
         throw new Error(`invalid request history for ${runId}`);
       }
       const map = CB.admission(dir, runId, req, done);
-      return { admission: map?.tasks, tasks: tasks.tasks, rows: done.results, history: inHistory ? savedRuns : null };
+      return { req, admission: map?.tasks, tasks: tasks.tasks, rows: done.results, history: inHistory ? savedRuns : null };
     }
 
     const finished = readFinished();
@@ -1737,46 +1737,60 @@ function handoff(argv) {
       }
       return answer(0, 'finished', { runId, results });
     }
-    if (!stopped(finished, key)) return answer(4, 'unavailable');
-    const refusal = refusalFor(finished, key);
-    if (refusal) return answer(4, refusal.state, refusal);
-
-    // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
-    const base = a.effect ? 'handoff.' + a.effect + '-' + key : 'handoff-' + key;
-    const claim = path.join(dir, base + '.json');
-    const token = a.confirm || (a.effect && require('crypto').randomBytes(16).toString('hex'));
-    if (a.confirm) {
-      const saved = CJ.readJsonSafe(claim);
-      if (saved?.runId !== runId || saved.task !== key || saved.effect !== a.effect || saved.token !== token)
+    const reserve = (identity, bind) => {
+      const current = identity ? readFinished() : finished;
+      if (!current || current.req.profile !== finished.req.profile || !stopped(current, key))
         return answer(4, 'unavailable');
-    }
-    const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
-    const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
-    const persist = (target, record = fields) => {
-      const fd = fs.openSync(target, 'wx', 0o600);
-      try {
-        fs.writeFileSync(fd, JSON.stringify(record) + '\n');
-        fs.fsyncSync(fd);
-      } finally { fs.closeSync(fd); }
-      const parent = fs.openSync(dir, 'r');
-      try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+      const refusal = refusalFor(current, key);
+      if (refusal) return answer(4, refusal.state, refusal);
+
+      // Keep even an incomplete claim: another coordinator cannot infer that the external action is safe to retry.
+      const base = a.effect ? 'handoff.' + a.effect + '-' + key : 'handoff-' + key;
+      const claim = path.join(dir, base + '.json');
+      const token = a.confirm || (a.effect && require('crypto').randomBytes(16).toString('hex'));
+      const saved = a.confirm ? CJ.readJsonSafe(claim) : null;
+      if (a.confirm && (saved?.runId !== runId || saved.task !== key || saved.effect !== a.effect || saved.token !== token))
+        return answer(4, 'unavailable');
+
+      const file = a.confirm ? path.join(dir, 'handoff.' + a.effect + '.confirming-' + key + '.json') : claim;
+      const fields = { runId, task: key, ...(a.effect ? { effect: a.effect, token } : {}) };
+      const record = identity ? { ...fields, version: 1 } : fields;
+      const persist = (target, data) => {
+        const fd = fs.openSync(target, 'wx', 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify(data) + '\n');
+          fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        CJ.fsyncDir(dir);
+      };
+      persist(file, record);
+      // Recheck request, result, registration and brief history after persisting the reservation.
+      const fresh = readFinished();
+      if (!fresh || fresh.history !== current.history || fresh.req.profile !== current.req.profile || !stopped(fresh, key))
+        return answer(4, 'unavailable');
+      const afterClaim = refusalFor(fresh, key);
+      if (afterClaim) return answer(4, afterClaim.state, afterClaim);
+      if (!a.confirm) return answer(0, 'granted', fields);
+
+      // Only a successful confirm reply carries the restart proof. Recovery requires separate evidence.
+      const crypto = require('crypto');
+      const proof = crypto.randomBytes(16).toString('hex');
+      const digest = crypto.createHash('sha256').update(proof).digest('hex');
+      const confirmed = { ...record, digest };
+      persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'), confirmed);
+      if (identity) {
+        const marker = path.join(dir, 'handoff.restart.validated-' + key + '.json');
+        try {
+          persist(marker, { version: 1, binding: bind(identity, [saved, record, confirmed]) });
+        } catch {
+          return answer(4, 'unavailable', { why: 'restart confirmation publication is uncertain' });
+        }
+      }
+      return answer(0, 'confirmed', { ...fields, token: proof });
     };
-    persist(file);
-    // Recheck the request, result, registration and brief history after persisting the claim.
-    const fresh = readFinished();
-    if (!fresh || fresh.history !== finished.history || !stopped(fresh, key)) {
-      return answer(4, 'unavailable');
-    }
-    const afterClaim = refusalFor(fresh, key);
-    if (afterClaim) return answer(4, afterClaim.state, afterClaim);
-    // An interrupted or refused confirmation leaves only the reservation, never a usable restart.
-    if (!a.confirm) return answer(0, 'granted', fields);
-    // Only the successful response discloses the restart token. A visible record after failed fsync is insufficient.
-    const crypto = require('crypto');
-    const proof = crypto.randomBytes(16).toString('hex');
-    const digest = crypto.createHash('sha256').update(proof).digest('hex');
-    persist(path.join(dir, 'handoff.' + a.effect + '.confirmed-' + key + '.json'), { ...fields, digest });
-    return answer(0, 'confirmed', { ...fields, token: proof });
+    if (a.effect !== 'restart' || finished.req.host !== 'codex' || !finished.req.profile) return reserve();
+    const policy = require('./codex-review');
+    return policy.withRestartAdmission(finished.req, key, identity => reserve(identity, policy.restartConfirmationBinding));
   } catch (e) {
     return answer(4, e.code === 'EEXIST' ? 'held' : 'unavailable', { why: e.code || e.message });
   }

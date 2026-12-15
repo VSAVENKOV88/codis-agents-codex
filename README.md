@@ -1084,6 +1084,19 @@ coordinator profile. It returns `reissued`, `registered` with the direct success
 cannot be resolved, or `revoked`. Repeat the same operation after a lost reply. The original confirmation
 is retained as history and its proof ceases to authorize a start when the replacement is activated.
 
+For enrolled Codex runs, issue and confirm the restart handoff from the coordinator profile. Confirm publishes
+its recovery marker after syncing the confirmation and its directory. If publication is uncertain, handoff
+returns `unavailable` without a proof. Reissue validates the marker's binding and syncs the marker and directory
+under the same admission lock. A missing, conflicting, or unsyncable marker withholds recovery. An interrupted
+writer may leave the admission lock for inspection.
+
+An archived confirmation requires a separate owner decision based on an observed exit 0 with state `confirmed`. Use
+`node scripts/codex-review.js inspect-restart-confirm CONFIG KEY RUN HEAD BRANCH` to obtain the binding for that
+exact archived transition. Once the owner has attested to the observed success, record the decision in
+`REASON` and append `--observed-confirmed BINDING` to the reissue command. The first activation records the binding
+for retries, start and revocation. A versioned transition requires its marker even when an archive decision is
+supplied. An ordinary start still accepts the original proof until rotation.
+
 For `reissued`, keep the ordinary restart fields and checks, including the exact prior counts and any required
 checked analysis. Set `restartOf` to the stopped run and `restartReceipt: true` on that task for `codex-start --host codex`.
 Omit `restartToken`. The launcher passes the proof directly to its conductor. The private receipt is removed

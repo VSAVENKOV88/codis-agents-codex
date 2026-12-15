@@ -20,7 +20,7 @@ const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
 function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerReturn = false, preconditions = false,
-  checkpoint = false } = {}) {
+  checkpoint = false, archived = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(homeRoot, 'fixture-'));
   const repo = path.join(tmp, 'repo');
   const sharedDir = path.join(tmp, 'shared');
@@ -83,17 +83,25 @@ function fixture(homeRoot, { count = 1, cyber = true, route = 'owner', testerRet
       claim: path.join(origin, 'handoff.restart-' + task.key + '.json'),
       confirming: path.join(origin, 'handoff.restart.confirming-' + task.key + '.json'),
       confirmation: path.join(origin, 'handoff.restart.confirmed-' + task.key + '.json'),
+      marker: path.join(origin, 'handoff.restart.validated-' + task.key + '.json'),
     };
     const req = { host: 'codex', profile, coordinatorVersion: 1, runId: run, args: { config, tasks: [task] } };
     const done = { runId: run, exitCode: 3, admission: { version: 1, tasks: { [task.key]: 'held' } }, results: [result] };
     const claim = { runId: run, task: task.key, effect: 'restart', token: 'c'.repeat(32) };
+    const versioned = preconditions && route === 'coordinator' && !archived;
+    if (versioned) claim.version = 1;
+    const confirmation = { ...claim, digest: hash(proof) };
     write(files.request, req);
     write(path.join(origin, 'run.json'), { runId: run });
     write(files.results, done);
     write(files.registration, { state: 'ended', endedAt, result });
     write(files.claim, claim);
     write(files.confirming, claim);
-    write(files.confirmation, { ...claim, digest: hash(proof) });
+    write(files.confirmation, confirmation);
+    if (versioned) {
+      const identity = [profile, fs.realpathSync(repo), fs.realpathSync(sharedDir), task.key, run, head, branch];
+      write(files.marker, { version: 1, binding: hash(JSON.stringify([identity, claim, claim, confirmation])) });
+    }
     fs.writeFileSync(brief, '# Test task\nrun: ' + run + ' ' + origin + ' pid 123 host codex 2026-12-08\n');
     const [action] = coordinator.actions(origin, req, { ...done, state: 'finished' });
     coordinator.record(action, { token: action.token, diagnosis: 'Service refused this run',
@@ -451,9 +459,12 @@ function reissueFixture(tmp, options) {
     encoding: 'utf8', timeout: 10000,
     env: { ...process.env, CODIS_REISSUE_FIXTURE: JSON.stringify({ key: f.task.key, ledger: f.ledger, fault, adminArgs }) },
   });
-  const operation = (name = 'reissue-restart', fault, input = {}) => cli('codex-review', fault, name,
-    input.file ?? f.file, input.key ?? f.task.key, input.run ?? f.source, input.head ?? f.head,
-    input.branch ?? f.task.branch, 'Coordinator checked the owner decision', ...(input.extra ?? []));
+  const operation = (name = 'reissue-restart', fault, input = {}) => {
+    const args = [input.file ?? f.file, input.key ?? f.task.key, input.run ?? f.source, input.head ?? f.head,
+      input.branch ?? f.task.branch];
+    if (name !== 'inspect-restart-confirm') args.push('Coordinator checked the owner decision', ...(input.extra ?? []));
+    return cli('codex-review', fault, name, ...args);
+  };
   const reissue = () => {
     const result = operation();
     accepted(result, 'reissue confirmed coordinator stop');
@@ -476,13 +487,12 @@ function reissueFixture(tmp, options) {
 
 function confirmFixture(tmp, { legacyClaim = false } = {}) {
   const f = reissueFixture(tmp);
-  const { claim, confirming, confirmation } = f.evidence;
-  const dir = path.dirname(claim);
-  const marker = path.join(dir, 'handoff.restart.validated-' + f.task.key + '.json');
+  const { claim, confirming, confirmation, marker } = f.evidence;
   const handoff = (fault, ...extra) => f.cli('chain-run', fault, 'handoff', f.source, f.task.key,
     '--config', f.file, '--effect', 'restart', ...extra);
   const legacy = read(claim);
-  for (const file of [claim, confirming, confirmation]) fs.unlinkSync(file);
+  delete legacy.version;
+  for (const file of [claim, confirming, confirmation, marker]) fs.unlinkSync(file);
   if (legacyClaim) write(claim, legacy);
   else accepted(handoff(null), 'new claim');
   const confirm = fault => handoff(fault, '--confirm', read(claim).token);
@@ -491,21 +501,45 @@ function confirmFixture(tmp, { legacyClaim = false } = {}) {
 
 function assertNoReissue(f, fault, extra) {
   const ledger = fs.readFileSync(f.ledger);
-  refused(f.operation(undefined, fault, { extra }), 'inadmissible confirmation');
+  const result = f.operation(undefined, fault, { extra });
+  refused(result, 'inadmissible confirmation');
   assert.deepEqual(fs.readFileSync(f.ledger), ledger);
   assert.deepEqual(f.receiptFiles(), []);
+  return result;
+}
+
+function transitionBinding(f, field, value) {
+  const identity = [f.profile, fs.realpathSync(f.config.repoDir), fs.realpathSync(f.config.sharedDir),
+    f.task.key, f.source, f.head, f.task.branch];
+  if (field !== undefined) identity[field] = value;
+  const records = ['claim', 'confirming', 'confirmation'].map(name => read(f.evidence[name]));
+  return hash(JSON.stringify([identity, ...records]));
 }
 
 function testConfirmDurability(tmp, cell) {
   for (const legacyClaim of [false, true]) {
     const f = confirmFixture(tmp, { legacyClaim });
+    assert.equal(read(f.evidence.claim).version, legacyClaim ? undefined : 1);
+    if (cell === 'early-crash') {
+      const attempt = f.confirm('confirmed-killed');
+      assert.equal(attempt.signal, 'SIGKILL');
+      assert.match(attempt.stderr, /injected confirmed-killed/);
+      assert.equal(attempt.stdout, '');
+      fs.rmdirSync(f.ledger + '.lock');
+      assert.equal(fs.existsSync(f.marker), false);
+      assertNoReissue(f);
+      assertNoReissue(f, null, ['--observed-confirmed', transitionBinding(f)]);
+      continue;
+    }
     if (cell === 'confirmed-file' || cell === 'confirmed-dir') {
       const attempt = f.confirm(cell);
       assert.equal(attempt.status, 4);
       assert.match(attempt.stderr, new RegExp('injected ' + cell));
+      assert.deepEqual(JSON.parse(attempt.stdout), { state: 'unavailable', why: 'EIO' });
+      assert.equal(read(f.evidence.confirming).version, 1);
       assert.deepEqual(read(f.evidence.confirmation).task, f.task.key);
       assertNoReissue(f);
-      assertNoReissue(f, null, ['--observed-confirmed', '0'.repeat(64)]);
+      assertNoReissue(f, null, ['--observed-confirmed', transitionBinding(f)]);
       assert.equal(fs.existsSync(f.marker), false);
       continue;
     }
@@ -517,6 +551,7 @@ function testConfirmDurability(tmp, cell) {
       assert.ok(fs.existsSync(f.marker));
       if (cell === 'crash') {
         assert.equal(attempt.signal, 'SIGKILL');
+        assert.equal(attempt.stdout, '');
         assertNoReissue(f);
         // The child has exited. Clear only the isolated fixture's retained admission lock.
         fs.rmdirSync(f.ledger + '.lock');
@@ -526,19 +561,14 @@ function testConfirmDurability(tmp, cell) {
           state: 'unavailable', why: 'restart confirmation publication is uncertain',
         });
       }
-      for (const fault of ['marker-file', 'marker-dir']) {
-        const refusedSync = f.operation(undefined, fault);
-        refused(refusedSync, 'marker synchronization failed again');
-        assert.match(refusedSync.stderr, new RegExp('injected ' + fault));
-        assert.equal(f.state().restartReissues, undefined);
-        assert.deepEqual(f.receiptFiles(), []);
-      }
+      for (const fault of ['marker-file', 'marker-dir'])
+        assert.match(assertNoReissue(f, fault).stderr, new RegExp('injected ' + fault));
     } else {
       accepted(attempt, 'successful confirm with a discarded reply');
       assert.equal(JSON.parse(attempt.stdout).state, 'confirmed');
       replaceFile(f.marker, () => fs.unlinkSync(f.marker), () => {
         assertNoReissue(f);
-        assertNoReissue(f, null, ['--observed-confirmed', '0'.repeat(64)]);
+        assertNoReissue(f, null, ['--observed-confirmed', transitionBinding(f)]);
       });
       for (const file of [f.evidence.claim, f.evidence.confirming, f.evidence.confirmation, f.marker]) {
         replaceFile(file, () => fs.writeFileSync(file, '{'), () => assertNoReissue(f));
@@ -547,8 +577,12 @@ function testConfirmDurability(tmp, cell) {
         [f.evidence.confirmation, 'runId', 'foreign-run'],
         [f.evidence.confirmation, 'task', 'foreign-task'],
         [f.evidence.confirmation, 'digest', '0'.repeat(64)],
-        [f.marker, 'binding', '0'.repeat(64)],
       ]) alterJson(file, record => ({ ...record, [field]: value }), () => assertNoReissue(f));
+      for (const [field, value] of ['foreign-profile', 'foreign-repo', 'foreign-shared', 'foreign-task',
+        'foreign-run', '0'.repeat(40), 'foreign-branch'].entries()) {
+        alterJson(f.marker, marker => ({ ...marker, binding: transitionBinding(f, field, value) }),
+          () => assertNoReissue(f));
+      }
     }
     f.reissue();
     const bytes = fs.readFileSync(f.receiptPath());
@@ -570,7 +604,7 @@ function testArchivedConfirm(tmp) {
   const mixed = archive();
   alterJson(mixed.evidence.claim, record => ({ ...record, version: 1 }), () => {
     assertNoReissue(mixed);
-    assertNoReissue(mixed, null, ['--observed-confirmed', '0'.repeat(64)]);
+    assertNoReissue(mixed, null, ['--observed-confirmed', transitionBinding(mixed)]);
     const started = mixed.launch(null, { restartReceipt: undefined, restartToken: mixed.proof });
     accepted(started, 'old confirm of new claim still admits ordinary proof');
     assert.equal(JSON.parse(started.stdout).tasks[mixed.task.key], 'held');
@@ -590,6 +624,8 @@ function testArchivedConfirm(tmp) {
     accepted(attested, 'reissue with the decision for the exact archived confirmation');
     assert.equal(JSON.parse(attested.stdout).state, 'reissued');
     const receipt = fs.readFileSync(f.receiptPath());
+    refused(f.operation(undefined, null, { extra: ['--observed-confirmed', '0'.repeat(64)] }),
+      'conflicting decision on an already attested confirmation');
     f.reissue();
     assert.deepEqual(fs.readFileSync(f.receiptPath()), receipt);
     assert.throws(() => f.begin(), /restart confirmation mismatch/);
@@ -925,7 +961,7 @@ if (require.main === module) {
       testReissueRecovery(tmp);
       testReissueAnalysisRequirement(tmp);
       testReissueCliBoundaries(tmp);
-      for (const cell of ['confirmed-file', 'confirmed-dir', 'publication', 'crash', 'success'])
+      for (const cell of ['confirmed-file', 'confirmed-dir', 'early-crash', 'publication', 'crash', 'success'])
         testConfirmDurability(tmp, cell);
       testArchivedConfirm(tmp);
     }

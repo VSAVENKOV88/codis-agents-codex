@@ -60,7 +60,8 @@ child.spawn = function (bin, argv, options) {
 };
 
 const ioError = message => Object.assign(Error(message), { code: 'EIO' });
-if (['confirmed-file', 'confirmed-dir', 'marker-paused', 'marker-killed', 'marker-file', 'marker-dir'].includes(fault)) {
+if (['confirmed-file', 'confirmed-dir', 'confirmed-killed', 'marker-paused', 'marker-killed',
+  'marker-file', 'marker-dir'].includes(fault)) {
   const open = fs.openSync, close = fs.closeSync, sync = fs.fsyncSync;
   const files = new Map();
   let phase, runDir;
@@ -82,8 +83,12 @@ if (['confirmed-file', 'confirmed-dir', 'marker-paused', 'marker-killed', 'marke
     const boundary = phase + (file === runDir ? '-dir' : '-file');
     if (file !== runDir) runDir = path.dirname(file);
     if (boundary === fault) {
-      process.stderr.write('injected ' + fault + '\n');
-      throw ioError(fault);
+      if (phase === 'confirmed') process.stderr.write('injected ' + fault + '\n');
+      throw ioError('injected ' + fault);
+    }
+    if (boundary === 'confirmed-dir' && fault === 'confirmed-killed') {
+      process.stderr.write('injected confirmed-killed\n');
+      process.kill(process.pid, 'SIGKILL');
     }
     if (boundary === 'marker-dir' && ['marker-paused', 'marker-killed'].includes(fault)) {
       const before = fs.readFileSync(ledger);

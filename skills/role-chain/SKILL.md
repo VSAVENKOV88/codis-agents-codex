@@ -242,6 +242,11 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
   If the confirmed reply for a diagnosed preconditions stop routed to the coordinator was lost, verify the owner
   decision, project, branch and stopped HEAD. In the enrolled coordinator profile run
   `node <plugin>/scripts/codex-review.js reissue-restart CONFIG KEY RUN HEAD BRANCH REASON`.
+  Recovery of a versioned confirm requires its bound marker and successful sync under the admission lock.
+  An uncertain publication with a visible marker can be reconciled by reissue after the writer releases the lock.
+  For an archived confirmation, get its binding with `inspect-restart-confirm CONFIG KEY RUN HEAD BRANCH`
+  using the same script. Append `--observed-confirmed BINDING` to reissue only after the owner has attested to
+  the observed successful confirm for that transition. Record that decision in `REASON`.
   For `reissued`, set `restartReceipt: true` on that task for `codex-start --host codex` and omit `restartToken`.
   Keep the original `restartOf`, exact prior counts and ordinary launch checks. For `registered`, use the returned
   successor ID. For `busy` or a retained lock, inspect the outcome before retrying.

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { isDeepStrictEqual: same } = require('util');
-const { readText, writeAtomic } = require('./chain-journal');
+const { readText, writeAtomic, syncVerifiedText, fsyncDir } = require('./chain-journal');
 const { legacyPreconditionPrior } = require('./codex-precondition-prior');
 const receipts = require('./codex-restart-receipt');
 const fail = message => { throw new Error('review policy: ' + message); };
@@ -238,7 +238,10 @@ function open(expected, cfg, run, owner) {
           const prior = CB.evidence(runs, source, key);
           if (!prior || !CB.pointsTo(prior, CB.pointer(prior.brief))
               || prior.brief !== fs.realpathSync(path.join(ctx.dir, 'BRIEF.md'))) fail('stale restart');
-          const confirmation = confirmedRestart(prior.runDir, key, source, Boolean(rotation));
+          const identity = receiptIdentity(dir, repo, shared, key, source, rotation?.head, r.branch);
+          const confirmation = rotation
+            ? checkedRestart(prior.runDir, identity, rotation.confirmationBinding).confirmation
+            : confirmedRestart(prior.runDir, key, source).confirmation;
           if (!receipts.isToken(proof) || (rotation || confirmation).digest !== receipts.digest(proof))
             fail('restart confirmation mismatch');
           (r.successors ||= []).push({ source, run });
@@ -400,17 +403,59 @@ function stopWorktree({ wt, branch }, repo, head, { requireClean = true } = {}) 
     fail('invalid or dirty stop worktree');
 }
 
-function confirmedRestart(dir, key, run, reissue) {
-  const load = name => maybeRun(dir, 'handoff.restart' + name + '-' + key);
+function confirmedRestart(dir, key, run, recovery = false) {
+  const load = name => {
+    try { return maybeRun(dir, 'handoff.restart' + name + '-' + key); }
+    catch { fail('restart confirmation mismatch'); }
+  };
   const claim = load(''), confirmation = load('.confirmed');
-  const records = reissue ? [claim, load('.confirming'), confirmation] : [claim, confirmation];
-  if (!receipts.isToken(claim?.token) || !/^[a-f0-9]{64}$/.test(confirmation?.digest) ||
+  const records = recovery ? [claim, load('.confirming'), confirmation] : [claim, confirmation];
+  if (!receipts.isToken(claim?.token) || typeof confirmation?.digest !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(confirmation.digest) ||
       records.some(x => x?.runId !== run || x.task !== key || x.effect !== 'restart' || x.token !== claim.token))
     fail('restart confirmation mismatch');
-  return confirmation;
+  return { confirmation, records };
 }
 
 const receiptIdentity = (dir, repo, shared, key, run, head, branch) => [dir, repo, shared, key, run, head, branch];
+const restartConfirmationBinding = (identity, records) => receipts.digest(JSON.stringify([identity, ...records]));
+
+function withRestartAdmission(req, key, write) {
+  const dir = profile(true);
+  if (dir !== req.profile) fail('restart handoff belongs to another coordinator profile');
+  return project(dir, req.args.config)(({ tasks, repo, shared }, skipWrite) => {
+    skipWrite();
+    const row = tasks.find(t => t.key === key);
+    if (!row || row.run !== req.runId) fail('stale restart');
+    return write(receiptIdentity(dir, repo, shared, key, req.runId, row.head, row.branch));
+  });
+}
+
+// Recovery runs under the same project lock as publication and admission of a successor.
+function checkedRestart(dir, identity, previous, { observed, inspect = false } = {}) {
+  const [, , , key, run] = identity;
+  const { confirmation, records } = confirmedRestart(dir, key, run, true);
+  const binding = restartConfirmationBinding(identity, records);
+  const marker = path.join(dir, 'handoff.restart.validated-' + key + '.json');
+  const versioned = records.some(record => Object.hasOwn(record, 'version'))
+    || fs.lstatSync(marker, { throwIfNoEntry: false });
+  if (!versioned) {
+    if (!inspect && ((previous ?? observed) !== binding || (observed !== undefined && observed !== binding)))
+      fail('archived restart requires the owner decision for this confirmation');
+    return { confirmation, binding };
+  }
+  if (inspect || observed !== undefined) fail('archive decision applies only to archived confirmations');
+  if (![undefined, 1].includes(records[0].version) || records[1].version !== 1 || confirmation.version !== 1 ||
+      (previous !== undefined && previous !== binding)) fail('restart confirmation mismatch');
+  try {
+    syncVerifiedText(marker, bytes => {
+      if (!same(JSON.parse(bytes), { version: 1, binding })) throw Error('restart confirmation mismatch');
+    });
+    fsyncDir(dir);
+  } catch (e) { fail('restart confirmation marker unavailable: ' + e.message); }
+  return { confirmation, binding };
+}
+
 const receiptFile = (dir, ...fields) => receipts.privateFile(dir, receiptIdentity(dir, ...fields));
 const readRun = (dir, name) => JSON.parse(readText(path.join(dir, name + '.json')));
 function maybeRun(dir, name) {
@@ -499,10 +544,15 @@ function registeredRestart(dir, row, run, { runs, source, rec }) {
   }
 }
 
-function reissueRestart(cmd, config, key, run, head, branch, reason) {
+function reissueRestart(cmd, config, key, run, head, branch, reason, extra) {
   const CB = require('./chain-brief');
+  const inspect = cmd === 'inspect-restart-confirm';
+  const observed = extra[1];
   if (!CB.validId(key) || !CB.validId(run) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head) ||
-      !branch?.trim() || !reason?.trim()) fail('expected ' + cmd + ' CONFIG KEY RUN HEAD BRANCH REASON');
+      !branch?.trim() || (inspect ? reason !== undefined : !reason?.trim()) ||
+      (extra.length && (cmd !== 'reissue-restart' || extra.length !== 2 ||
+        extra[0] !== '--observed-confirmed' || !/^[a-f0-9]{64}$/.test(observed))))
+    fail('expected ' + cmd + ' CONFIG KEY RUN HEAD BRANCH' + (inspect ? '' : ' REASON'));
   const dir = profile(true);
   const update = project(dir, config);
   const outcome = update(({ tasks, repo, shared }, skipWrite) => {
@@ -511,6 +561,7 @@ function reissueRestart(cmd, config, key, run, head, branch, reason) {
     const stop = stopSource(dir, config, repo, row, run, head, branch);
     const next = registeredRestart(dir, row, run, stop);
     if (next) {
+      if (inspect) fail('restart already has a successor or unresolved registration');
       skipWrite();
       if (next.state === 'registered' && row.restartReissues?.some(x => x.run === run))
         receipts.remove(receiptFile(dir, repo, shared, key, run, head, branch));
@@ -521,11 +572,14 @@ function reissueRestart(cmd, config, key, run, head, branch, reason) {
     stopWorktree(row, repo, head, { requireClean: cmd !== 'revoke-restart' });
     const point = coordinatorPoint(row, config, head);
     if (point.record.route !== 'coordinator' || !point.counts) fail('expected diagnosed coordinator stop');
-    confirmedRestart(stop.source.runDir, key, run, true);
-
     const identity = receiptIdentity(dir, repo, shared, key, run, head, branch);
-    const file = receipts.privateFile(dir, identity);
     const entry = row.restartReissues?.find(x => x.run === run);
+    const { binding } = checkedRestart(stop.source.runDir, identity, entry?.confirmationBinding, { observed, inspect });
+    if (inspect) {
+      skipWrite();
+      return { binding };
+    }
+    const file = receipts.privateFile(dir, identity);
     if (cmd === 'revoke-restart') {
       if (!entry) fail('no active restart receipt to revoke');
       entry.revoked ||= { reason, at: new Date().toISOString() };
@@ -537,9 +591,10 @@ function reissueRestart(cmd, config, key, run, head, branch, reason) {
     if (entry) {
       const proof = receipts.read(file, identity);
       if (!proof || receipts.digest(proof) !== entry.digest) fail('restart receipt is missing or changed');
+      entry.confirmationBinding = binding;
     } else {
       const digest = receipts.prepare(file, identity);
-      (row.restartReissues ||= []).push({ run, head, branch, digest, reason, at: new Date().toISOString() });
+      (row.restartReissues ||= []).push({ run, head, branch, digest, confirmationBinding: binding, reason, at: new Date().toISOString() });
     }
     return { state: 'reissued', runId: run, task: key };
   });
@@ -744,11 +799,11 @@ function approvalDigest(r, point) {
   return createHash('sha256').update(JSON.stringify([r.key, r.run, r.head, r.branch, r.wt, point])).digest('hex');
 }
 
-function admin([cmd, file, key, run, head, reason, digest]) {
+function admin([cmd, file, key, run, head, reason, digest, ...extra]) {
   const { config, errors } = require('./config').load(file);
   if (!config || errors.length) fail(errors.join(', '));
-  if (cmd === 'reissue-restart' || cmd === 'revoke-restart')
-    return reissueRestart(cmd, config, key, run, head, reason, digest);
+  if (['reissue-restart', 'revoke-restart', 'inspect-restart-confirm'].includes(cmd))
+    return reissueRestart(cmd, config, key, run, head, reason, digest, extra);
   if (cmd === 'init') {
     const home = process.env.CODEX_HOME;
     if (!home || !path.isAbsolute(home)) fail('set an absolute CODEX_HOME');
@@ -829,7 +884,7 @@ function admin([cmd, file, key, run, head, reason, digest]) {
   });
 }
 
-module.exports = { profile, open, disposition, loadRestartReceipt };
+module.exports = { profile, open, disposition, loadRestartReceipt, withRestartAdmission, restartConfirmationBinding };
 if (require.main === module) {
   try { admin(process.argv.slice(2)); }
   catch (e) { process.stderr.write(e.message + '\n'); process.exitCode = 1; }
