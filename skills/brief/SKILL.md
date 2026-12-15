@@ -69,6 +69,14 @@ the known risks and open questions only. For a defect include the observed repro
 control. A single-path task can use one inline row with the same facts. An existing matrix can be linked
 by stable case IDs with a short summary of the expected outcomes and verification responsibilities.
 
+For features require agreed flows before the matrix. Capture actors, triggers, preconditions, steps,
+alternatives, errors and open questions. With useCasesFirst and analystFirst stop at use-cases-review,
+review with the owner and resume preparation with useCases and analystFirst. Reuse current agreed
+flows after checking for unresolved questions, including the standard snapshot for flows in BRIEF.md.
+Resolve technical issues locally and send only outstanding product choices to the owner. A matrix
+cannot replace the flows. For defects trace the cause to file:line and identify the missed guard,
+without inventing flows. Keep existing tail analysis options.
+
 Walk each applicable boundary in both directions. Check who produces the input, who consumes it and what
 survives a failure. Consider missing or invalid input, repeated operations, concurrent actors, cancellation,
 interruption and recovery, compatibility and cleanup. Pick only relevant cases. Explain excluded combinations
@@ -80,6 +88,14 @@ plan the handoff and tie the result to the tested revision. A missing result sta
 update affected rows and their dependencies, keep stable IDs and link the finding to its evidence.
 The analyst independently derives cases, reconciles them with the coordinator IDs and reports gaps or
 contradictions before coding. Keep decisions in the brief and implementation details in the analysis.
+
+For features trace every agreed step, alternative and error to the independent matrix and back.
+Check each cell's use case, step, expected outcome, basis, verification and evidence owner.
+After consultation reconcile findings under the coordinator Closure rules. For changed criteria,
+sources or mechanisms trace each affected scenario step (or defect reproduction), update dependent
+cases, exclusions and evidence, then recount all retained mandatory cases including shared integration
+checks and affected subsystems. Apply the current split rule in rules/multi-agent.md and record the
+count and decision in BRIEF.md before handoff. Return conflicts to the coordinator.
 
 ## Rules
 

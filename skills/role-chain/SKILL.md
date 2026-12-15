@@ -24,7 +24,7 @@ example is `${CLAUDE_PLUGIN_ROOT}/examples/codis-agents.example.json` and the sc
 
 ### Codex coordinator preflight
 
-For new work or a changed diagnosis require the completed brief, separate Astra low analysis and
+For new work or a changed diagnosis require the completed brief, separate analysis (Astra low unless the owner overrides it) and
 coordinator verification from the coordinator skill before launching implementation. Check the
 task, HEAD and report digest. Pass the checked report as analysis so preconditions lead directly
 to programming. Follow the coordinator diagnosis and confirmed restart procedure. Preserve the exact analysis path.
@@ -35,6 +35,36 @@ This includes analystFirst, programmer mechanism questions and tester, reviewer 
 An analysisHandoff requires a consultation and coordinator closure before a separate implementation run.
 Preserve counters and the original approval threshold. Use the coordinator skill for the checked restart.
 If a different restriction still requires analystFirst, stop and resolve it with the coordinator. Never use noAnalysis for new Codex work. Preserve approvals and counters.
+
+For each Codex handoff follow the coordinator skill for the current scope and replacements.
+Check the task base, selected analysis path when applicable, useCases and spec under the existing
+preconditions. With project_doc_max_bytes=0 an AGENTS.md freshness check cannot deliver instructions.
+Explicitly deliver applicable project and local rules to each affected role through the current brief:
+quote with source and limits or direct the role to read a precise accessible section. Keep private
+coordinator directories out of role inputs. Use the executor's named body as described in the
+coordinator skill. Check actual task prompt.txt and referenced inputs as each role runs.
+
+- Give the analyst the current flows where applicable. On reanalysis include prior sections, trigger
+  and the mechanism-or-cells question. Give the programmer the selected analysis and current findings,
+  retaining selective reading on fixes.
+- Example: for export cancellation keep shared decisions in BRIEF.md. Link the agreed cancellation
+  step in useCases to the analysis cell and evidence that the original survived. Tell the first
+  programmer via start which round to continue. The Codex exception to the programmer-only table
+  below applies on tester continuation with codexFacts. Verify the resumed tester received start
+  in the prompt and can read the shared decision in BRIEF.md. For resumeAt=review put the reviewer's
+  one-round instruction in BRIEF.md before approval and verify receipt through the actual brief
+  reference and readable text. Review receives no start. Respect approved input hashes on returns.
+- The full tester exercises main, alternative and error flows against current acceptance. In a short pass
+  keep the assigned scope and check affected dependencies and evidence. On continuation verify
+  prior evidence and complete missing checks. In light mode the programmer-checker supplies test.md
+  instead of a separate tester.
+- The reviewer checks the diff and reports against the selected analysis, steps, alternatives,
+  errors and evidence, including gaps in test.md, without rerunning acceptance. For an assigned
+  security review include applicable rules and accessible review materials.
+
+If either tester or reviewer lacks the cancellation rule, return the gap to the coordinator to
+repair delivery. Missing or wrong-revision evidence stays unverified until the authorized check
+covers the required revision. Do not accept the affected result meanwhile.
 
 ## 2. Collect the tasks
 

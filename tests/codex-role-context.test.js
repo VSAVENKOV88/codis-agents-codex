@@ -11,9 +11,9 @@ function section(skill, heading, end) {
     .replace(/[`*]/g, '').replace(/\s+/g, ' ');
 }
 const analysis = section('coordinator', '### Codex: analysis before', '### Prepare');
-const checker = section('coordinator', '#### On Codex\n\nThe checker', '2. **Run');
+const checker = section('coordinator', '### Run the checker', '2. **Run').split('#### On Codex').pop();
 const brief = section('brief', '## Coordinator pass on Codex', '## Rules');
-const chain = section('role-chain', '### On Codex, or roles', '## 4.');
+const chain = section('role-chain', '### Codex coordinator preflight', '## 2.');
 const stop = section('coordinator', '### On Codex: every stop', '## Cleanup');
 
 // Existing boundaries are controls. They cannot establish delivery.
@@ -21,19 +21,21 @@ ok('control: read-only analysis', /read-only analyst/i.test(analysis));
 ok('control: diagnosis', /defect.*reproduction.*working control/i.test(brief));
 ok('control: report grants no effects', /report grants no approval.*board write/i.test(stop));
 
-ok('A: installed source and completeness', /installed version.*agents\/analyst\.md.*without frontmatter.*full body once/i.test(analysis));
+ok('A: installed source and completeness', /installed version.*agents\/analyst\.md.*without frontmatter.*(?:full|complete) body (?:once|exactly once)/i.test(analysis));
 ok('A: named injection only', /do not append.*named role.*legacy-stand.*general-purpose.*no body/i.test(analysis));
 ok('A: verify delivery and retain read-only reply', /compare the sent request.*missing.*coordinator saves.*analyst\.md/i.test(analysis));
 ok('A/B: explicit checker inputs', /--brief <brief> \[--use-cases <[^>]+>\] \[--spec <[^>]+>\].*verify task-1\.md.*sources/i.test(checker));
 ok('B: flows before cases', /agreed flows before the matrix.*useCasesFirst.*use-cases-review.*useCases/i.test(brief));
 ok('B: trace and recount after consultation', /after consultation.*scenario step.*dependent.*recount all retained.*subsystems.*split/i.test(brief));
 ok('B: explicit project rules', /project_doc_max_bytes=0.*explicitly deliver.*local rules/i.test(chain));
-ok('B: durable decisions', /keep shared decisions in BRIEF\.md.*first programmer.*start/i.test(chain));
-ok('B: continued tester', /codexFacts.*verify the resumed tester.*start.*BRIEF\.md/i.test(chain));
-ok('B: resumed reviewer', /resumeAt=review.*put the reviewer.*in BRIEF\.md.*verify receipt/i.test(chain));
+ok('B: durable decisions', /keep shared decisions in BRIEF\.md.*first programmer via start/i.test(chain));
+ok('B: continued tester', /codexFacts.*verify the resumed tester received start.*shared decision in BRIEF\.md/i.test(chain));
+ok('B: resumed reviewer', /resumeAt=review.*put the reviewer[^.]*in BRIEF\.md.*verify receipt.*review receives no start/i.test(chain));
 ok('B: tester coverage', /full tester.*main.*alternative.*error.*short pass/i.test(chain));
 ok('B: reviewer coverage', /reviewer checks.*reports.*gaps.*without rerunning/i.test(chain));
 ok('B: evidence boundary', /missing or wrong-revision evidence stays unverified/i.test(chain));
-ok('C: stale vs ambiguous', /duplicate.*verify the registered successor.*ambiguous.*do not relaunch/i.test(stop));
+ok('C: stale vs ambiguous', /duplicate first verify the registered successor.*ambiguous.*do not relaunch/i.test(stop));
 ok('C: authority and effects', /stop at.*owner decision.*verify.*actual stage.*separate board authorization.*train status/i.test(stop));
+ok('C: diagnosis cannot authorize a return', /report grants no approval, retry, resolve, board write/i.test(stop)
+  && /authorized return.*confirmation and one-use admission.*verify successor registration/i.test(stop));
 done();
