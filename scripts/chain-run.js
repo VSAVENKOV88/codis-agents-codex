@@ -1377,7 +1377,7 @@ async function conduct(runDirArg) {
         if (t.restartReceipt && uncertain.has(t.key)) throw Error(`restart is busy: registration outcome is unknown: ${e.message}`);
         throw e;
       }
-      if (t.restartReceipt) registeredReceipts.set(t, head);
+      if (restoreUnregisteredStop && t.restartOf) registeredReceipts.set(t, head);
     } catch (e) {
       if (held.has(t.key)) { try { releaseLock(lockFile, me); } catch { /* below */ } held.delete(t.key); }
       block(t.key, `the lock of the task could not be taken: ${e.message}`);

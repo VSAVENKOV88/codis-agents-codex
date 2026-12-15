@@ -103,7 +103,169 @@ function capturePublicAudit(receiptFile) {
   };
 }
 
+function residual(f, phase) {
+  if (phase === 'active') f.reissue();
+  else {
+    const result = f.admin(undefined, { fault: phase });
+    if (phase === 'before-rename') {
+      assert.ifError(result.error);
+      assert.equal(result.signal, 'SIGKILL');
+      // spawnSync reaped this disposable project's only writer.
+      fs.rmdirSync(f.ledger + '.lock');
+    } else refused(result, 1, /Injected activation/);
+    assert.equal(f.state().restartReissues, undefined);
+  }
+  const names = fs.readdirSync(f.profile).filter(name => name.startsWith('restart-'));
+  assert.equal(names.length, 1);
+  const file = path.join(f.profile, names[0]);
+  assert.equal(file.endsWith('.tmp'), phase === 'before-rename');
+  const base = file.replace(/\.tmp$/, '');
+  const pair = [base, base + '.tmp'];
+  const bytes = fs.readFileSync(file);
+  const { identity, token } = read(file);
+  const foreign = [3, 4, 0].map(index => {
+    const other = [...identity];
+    other[index] += '-other';
+    const dir = other[0];
+    if (index === 0) fs.mkdirSync(dir);
+    const target = path.join(dir, 'restart-' + hash(JSON.stringify(other)) + '.json');
+    write(target, { identity: other, token: randomUUID() });
+    return [target, fs.readFileSync(target)];
+  });
+  const check = present => {
+    if (present) compareBytes(file, bytes);
+    else assert.deepEqual(pair.filter(name => fs.existsSync(name)), []);
+    for (const [target, snapshot] of foreign) compareBytes(target, snapshot);
+    scan(path.join(f.config.sharedDir, 'runs'), token);
+  };
+  return { pair, check };
+}
+
+const phases = ['before-rename', 'activate'];
 const cases = {
+  'II-2'(make) {
+    for (const fault of ['visible', 'unknown', undefined]) {
+      const f = make();
+      const b = admitted(f, f.launch(legacy));
+      const rec = read(registration(f, b));
+      const stop = f.publish(b.runId, f.stopped, 'coordinator', rec.endedAt);
+      write(stop.registration, { ...rec, result: f.stopped });
+      const req = read(stop.request);
+      req.args.tasks[0].restartOf = f.source;
+      write(stop.request, req);
+      const args = f.adminArgs().slice(1);
+      args[3] = b.runId;
+      const repeatB = () => f.cli('codex-review', args);
+      adminOk(repeatB, 'reissued');
+      const file = f.receipt(), bytes = fs.readFileSync(file);
+      const secret = read(file).token;
+      const fields = { restartOf: b.runId };
+      const c = startReply(f.launch(fields, { fault }));
+      assert.equal(read(path.join(c.runDir, 'results.json')).admission.tasks[f.task.key], fault ? 'unknown' : 'held');
+      assert.deepEqual(f.state().successors, [
+        { source: f.source, run: b.runId },
+        { source: b.runId, run: c.runId },
+      ]);
+      const before = fs.readFileSync(f.ledger);
+      assert.equal(adminOk(() => f.admin(), 'registered').runId, b.runId);
+      if (fault) {
+        adminOk(repeatB, 'busy');
+        refused(f.launch(fields), 64, /busy/);
+        compareBytes(file, bytes);
+      } else assert.equal(adminOk(repeatB, 'registered').runId, c.runId);
+      compareBytes(f.ledger, before);
+      scan(path.join(f.config.sharedDir, 'runs'), secret);
+    }
+  },
+  'II-3'(make) {
+    const f = make();
+    const { pair, check } = residual(f, 'activate');
+    const saved = fs.readFileSync(pair[0]);
+    const b = admitted(f, f.launch(legacy));
+    fs.writeFileSync(pair[0], saved, { mode: 0o600 });
+    const request = path.join(b.runDir, 'request.json');
+    const task = registration(f, b);
+    const variants = [
+      [request, r => r.args.tasks[0].restartOf = 'other'],
+      [task, r => r.reconcile.restartOf = 'other'],
+      [f.ledger, r => r.tasks[0].successors.push({ source: 'other', run: b.runId })],
+      [f.ledger, r => r.tasks[0].successors.push({ source: f.source, run: 'other' })],
+      [request, r => r.profile += '-other'],
+      [path.join(b.runDir, 'results.json'), r => r.admission.tasks[f.task.key] = 'unknown'],
+    ];
+    for (const [file, edit] of variants) {
+      const original = read(file), changed = structuredClone(original);
+      edit(changed);
+      write(file, changed);
+      const before = fs.readFileSync(f.ledger);
+      adminOk(() => f.admin(), 'busy');
+      compareBytes(f.ledger, before);
+      check(true);
+      write(file, original);
+    }
+    const req = read(request), rec = read(task);
+    delete req.args.tasks[0].restartOf;
+    delete rec.reconcile.restartOf;
+    write(request, req);
+    write(task, rec);
+    assert.equal(adminOk(() => f.admin(), 'registered').runId, b.runId);
+    check(false);
+    const ledger = read(f.ledger);
+    delete ledger.tasks[0].successors;
+    write(f.ledger, ledger);
+    rec.endedAt = rec.since = '2027-01-01T00:00:00.000Z';
+    write(task, rec);
+    assert.equal(adminOk(() => f.admin(), 'registered').runId, b.runId);
+    f.publish('other', f.stopped, 'coordinator', '2027-02-01T00:00:00.000Z');
+    adminOk(() => f.admin(), 'busy');
+  },
+  'II-5a'(make) {
+    for (const phase of ['active', ...phases]) {
+      const f = make();
+      const { pair, check } = residual(f, phase);
+      const result = f.launch(phase === 'active' ? {} : legacy, { fault: 'cleanup', pair });
+      assert.ifError(result.error);
+      const id = f.state().successors[0].run;
+      assert.equal(fs.readFileSync(path.join(f.config.sharedDir, 'runs', id, 'fixture-cleanup'), 'utf8'), id);
+      check(true);
+      for (let i = 0; i < 2; i++) {
+        assert.equal(adminOk(() => f.admin(), 'registered').runId, id);
+        check(false);
+      }
+    }
+  },
+  'II-6a'(make) {
+    for (const phase of phases) {
+      const f = make();
+      const { pair, check } = residual(f, phase);
+      const b = admitted(f, f.launch(legacy, { pair }));
+      assert.equal(fs.readFileSync(path.join(b.runDir, 'fixture-ready'), 'utf8'), b.runId);
+      check(false);
+    }
+  },
+  'II-7a'(make) {
+    for (const phase of phases) for (const fault of ['absent', 'visible', 'unknown']) {
+      const f = make();
+      const { pair, check } = residual(f, phase);
+      const before = f.state();
+      const b = startReply(f.launch(legacy, { fault, pair }));
+      assert.equal(read(path.join(b.runDir, 'results.json')).admission.tasks[f.task.key],
+        fault === 'absent' ? 'refused' : 'unknown');
+      check(true);
+      if (fault === 'absent') {
+        assert.deepEqual(f.state(), before);
+        admitted(f, f.launch(legacy, { pair }));
+        check(false);
+      } else {
+        const reserved = f.state();
+        assert.equal(reserved.run, b.runId);
+        adminOk(() => f.admin(), 'busy');
+        assert.match(startReply(f.launch(legacy)).tasks[f.task.key], /unsettled run|undetermined:/);
+        assert.deepEqual(f.state(), reserved);
+        check(true);
+      }
+    }
+  },
   'G3.1'(make) {
     for (const retry of [false, true]) {
       const f = make();

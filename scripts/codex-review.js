@@ -188,7 +188,7 @@ function open(expected, cfg, run, owner) {
             !receipts.isToken(proof) || receipts.digest(proof) !== rotation.digest))
           fail('restart confirmation mismatch');
         if (t.restartReceipt === true && !rotation) fail('no active restart receipt');
-        if (rotation) stoppedRow = structuredClone(r);
+        if (routed) stoppedRow = structuredClone(r);
         if (!routed && !stopDecision && (r.state === 'blocked' || (r.count >= 3 && r.state !== 'approved')))
           fail('owner decision required for ' + r.run);
         if (routed) (r.diagnoses ||= []).push({ ...routed, successor: run });
@@ -292,10 +292,19 @@ function open(expected, cfg, run, owner) {
         skipWrite();
         const row = tasks.find(x => x.key === t.key);
         const entry = row?.restartReissues?.find(x => x.run === t.restartOf);
-        if (!entry || entry.revoked || entry.head !== head || row.run !== run ||
+        if (t.restartReceipt) {
+          if (!entry || entry.revoked || entry.head !== head || entry.branch !== t.branch)
+            fail('registered restart reservation changed');
+        } else {
+          // Only a diagnosed coordinator stop can have a prepared, unactivated receipt.
+          if (!row?.diagnoses?.some(d => d.runId === t.restartOf && d.successor === run &&
+              d.head === head && d.route === 'coordinator')) return;
+          if (entry) fail('registered restart reservation changed');
+        }
+        if (row.run !== run || row.head !== head || row.branch !== t.branch ||
             row.wt !== fs.realpathSync(ctx.wt) || !row.successors?.some(x => x.source === t.restartOf && x.run === run))
           fail('registered restart reservation changed');
-        receipts.remove(receiptFile(dir, repo, shared, t.key, entry.run, entry.head, entry.branch));
+        receipts.remove(receiptFile(dir, repo, shared, t.key, t.restartOf, head, t.branch));
       });
     },
     verify(key) {
@@ -510,29 +519,40 @@ function registeredRestart(dir, row, run, { runs, source, rec }) {
   try {
     const successors = row.successors || [];
     const linked = successors.filter(x => x.source === run);
-    const direct = [];
-    const legacy = [];
-    // Recorded links identify the immediate successor. Time is only evidence for unlinked history.
-    for (const candidate of CB.registered(runs, row.key, run)) {
-      const later = readRun(candidate.runDir, 'tasks/' + row.key);
-      const predecessors = new Set(successors.filter(x => x.run === candidate.runId).map(x => x.source));
-      if (later.reconcile?.restartOf !== undefined) predecessors.add(later.reconcile.restartOf);
-      if (predecessors.has(run)) {
-        if (predecessors.size > 1) return busy;
-        direct.push(candidate);
-      } else if (!predecessors.size && followsStop(candidate, source, rec, later)) {
-        legacy.push(candidate);
+    let next;
+    if (linked.length) {
+      // Later admissions cannot invalidate the registration of this immediate successor.
+      const id = linked[0].run;
+      if (linked.length !== 1 || !CB.validId(id) || id === run ||
+          successors.some(x => x.run === id && x.source !== run)) return busy;
+      next = CB.evidence(runs, id, row.key);
+      if (!next) return busy;
+    } else {
+      const direct = [], legacy = [];
+      for (const candidate of CB.registered(runs, row.key, run)) {
+        const later = readRun(candidate.runDir, 'tasks/' + row.key);
+        const predecessors = new Set(successors.filter(x => x.run === candidate.runId).map(x => x.source));
+        if (later.reconcile?.restartOf !== undefined) predecessors.add(later.reconcile.restartOf);
+        if (predecessors.has(run)) {
+          if (predecessors.size > 1) return busy;
+          direct.push(candidate);
+        } else if (!predecessors.size && followsStop(candidate, source, rec, later)) {
+          legacy.push(candidate);
+        }
       }
+      const matches = direct.length ? direct : legacy;
+      if (!matches.length && row.state !== 'active' && row.run === run) return null;
+      if (matches.length !== 1) return busy;
+      next = matches[0];
     }
-    const matches = direct.length || linked.length ? direct : legacy;
-    if (!matches.length && !linked.length && !(row.state === 'active' || row.run !== run)) return null;
-    if (matches.length !== 1 || linked.some(x => x.run !== matches[0].runId)) return busy;
-    const next = matches[0];
+    const registration = readRun(next.runDir, 'tasks/' + row.key);
     const req = readRun(next.runDir, 'request');
     const task = req.args.tasks.find(t => t.key === row.key);
     const reply = maybeRun(next.runDir, 'start-reply');
     const done = maybeRun(next.runDir, 'results');
-    if (req.host !== 'codex' || req.coordinatorVersion !== 1 || req.profile !== dir || req.runId !== next.runId ||
+    if ((task.restartOf !== undefined && task.restartOf !== run) ||
+        (registration.reconcile?.restartOf !== undefined && registration.reconcile.restartOf !== run) ||
+        req.host !== 'codex' || req.coordinatorVersion !== 1 || req.profile !== dir || req.runId !== next.runId ||
         common(req.args.config.repoDir) !== common(row.wt) || task.branch !== row.branch ||
         fs.realpathSync(path.resolve(req.args.config.worktreeRoot, task.wt)) !== row.wt ||
         (reply?.runId !== next.runId || reply.runDir !== next.runDir || reply.tasks?.[row.key] !== 'held') &&
@@ -567,7 +587,7 @@ function reissueRestart(cmd, config, key, run, head, branch, reason, extra) {
     if (next) {
       if (inspect) fail('restart already has a successor or unresolved registration');
       skipWrite();
-      if (next.state === 'registered' && entry)
+      if (next.state === 'registered')
         receipts.remove(receiptFile(dir, repo, shared, key, run, head, branch));
       return { runId: run, ...next, task: key };
     }

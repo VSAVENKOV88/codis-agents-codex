@@ -6,21 +6,36 @@ const fs = require('node:fs');
 const path = require('node:path');
 const child = require('node:child_process');
 const root = path.resolve(__dirname, '../../..');
-const { key, ledger, fault, native, adminArgs, originalStart } = JSON.parse(process.env.CODIS_REISSUE_FIXTURE);
+const { key, ledger, fault, native, adminArgs, originalStart, pair } = JSON.parse(process.env.CODIS_REISSUE_FIXTURE);
 const realSpawn = child.spawn;
 const realSpawnSync = child.spawnSync;
 
 if (process.argv[2] === 'run' && process.send) {
+  if (fault === 'cleanup') {
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = file => {
+      if (pair.includes(file) && fs.existsSync(file)) {
+        const saved = JSON.parse(fs.readFileSync(path.join(process.argv[3], 'start-reply.json')));
+        assert.equal(saved.tasks[key], 'held');
+        fs.writeFileSync(path.join(process.argv[3], 'fixture-cleanup'), saved.runId);
+        throw ioError('Injected cleanup failure');
+      }
+      return unlink(file);
+    };
+  }
   const send = process.send.bind(process);
   process.send = (message, ...args) => {
     const usesReceipt = () => {
       const request = JSON.parse(fs.readFileSync(path.join(process.argv[3], 'request.json'), 'utf8'));
       return request.args.tasks.some(task => task.key === key && task.restartReceipt === true);
     };
-    if (message?.type === 'ready' && message.tasks?.[key] === 'held' && usesReceipt()) {
+    if (message?.type === 'ready' && message.tasks?.[key] === 'held' && (pair || usesReceipt())) {
       const file = path.join(process.argv[3], 'tasks', key + '.json');
       assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).state, 'running');
-      assert.deepEqual(fs.readdirSync(path.dirname(ledger)).filter(name => name.startsWith('restart-')), [],
+      if (pair) {
+        assert.deepEqual(pair.filter(file => fs.existsSync(file)), [], 'receipt still present at ready');
+        fs.writeFileSync(path.join(process.argv[3], 'fixture-ready'), message.runId);
+      } else assert.deepEqual(fs.readdirSync(path.dirname(ledger)).filter(name => name.startsWith('restart-')), [],
         'private receipt must be gone before ready');
     }
     return send(message, ...args);
@@ -151,6 +166,7 @@ if (process.argv[2] === 'revoke-restart') {
 if (process.argv[2] === 'reissue-restart') {
   const rename = fs.renameSync;
   fs.renameSync = (from, to) => {
+    if (fault === 'before-rename' && path.basename(to).startsWith('restart-')) process.kill(process.pid, 'SIGKILL');
     if (fault === 'receipt' && path.basename(to).startsWith('restart-')) throw ioError('Injected receipt write failure');
     if (fault === 'activate' && to === ledger) throw ioError('Injected activation write failure');
     if (fault === 'locked' && to === ledger) process.kill(process.pid, 'SIGKILL');
