@@ -285,4 +285,4 @@ async function send(dir, exitCode, task) {
     CJ.writeAtomic(file, { ...rec, ...outcome, completedAt: new Date().toISOString(), stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { assignment, received, validTarget, deliveryHome, requestKeys, watch, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };
+module.exports = { assignment, receipt, received, validTarget, deliveryHome, requestKeys, watch, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };

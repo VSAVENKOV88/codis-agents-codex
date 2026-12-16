@@ -32,12 +32,27 @@ function membership(dir, id, parent, target, tasks) {
   return { id, parent, target: { ...target, generation: randomUUID() } };
 }
 
+// Only regular journal files and real directories can be reused. A missing
+// assignment is significant because it selects the target in the request.
+function fingerprint(file) {
+  try {
+    const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!st) return 'missing';
+    if (st.isFile() || st.isDirectory())
+      return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join('/');
+  } catch { /* An uncertain sample requires ordinary validation. */ }
+}
+
+function unchanged(inputs) {
+  return inputs.every(([file, before]) => before !== undefined && before === fingerprint(file));
+}
+
 function observer(root, id, snapshot, env) {
   if (!valid(id) || !env.CODEX_THREAD_ID) throw Error('cascade requires an id and a Codex session');
   const home = CW.deliveryHome(env);
   const folder = index(root, id);
   // ACK covers one publication. A replacement can arrive without re-registration.
-  const active = new Set();
+  const active = new Set(), closed = new Map();
   let stamp;
   function discover() {
     // Sample before listing so a registration racing the listing is reconsidered.
@@ -61,6 +76,20 @@ function observer(root, id, snapshot, env) {
     for (const runId of active) {
       const dir = path.join(root, runId);
       try {
+        const cached = closed.get(runId);
+        if (cached && unchanged(cached.inputs) && fs.lstatSync(dir).isDirectory() &&
+            fs.realpathSync(cached.runs) === fs.realpathSync(root) && fs.realpathSync(dir) === cached.location) {
+          members.push(cached.member);
+          continue;
+        }
+        if (cached) closed.delete(runId);
+        // Capture each dependency before its first read, including keys and
+        // the receipt path that become known only during validation.
+        const inputs = [];
+        function track(file) { inputs.push([file, fingerprint(file)]); }
+        track(path.join(dir, 'request.json'));
+        track(path.join(dir, 'wake-target.json'));
+        track(path.join(dir, 'results.json'));
         const req = request(dir);
         if (!req) continue; // Registration may precede the atomic request rename.
         if (req.cascade?.id !== id || req.host !== 'codex') { active.delete(runId); continue; }
@@ -68,19 +97,31 @@ function observer(root, id, snapshot, env) {
             fs.realpathSync(path.join(req.args.config.sharedDir, 'runs')) !== fs.realpathSync(root))
           throw Error('invalid cascade request');
         const target = CW.assignment(dir, req);
-        if (target.thread !== env.CODEX_THREAD_ID || target.codexHome !== home) { active.delete(runId); continue; }
+        if (target.thread !== env.CODEX_THREAD_ID || target.codexHome !== home) continue;
         const published = CJ.readJsonSafe(path.join(dir, 'results.json'));
         const state = published ? { state: 'finished' } : snapshot(dir);
         const result = published || (state.state === 'finished' && CJ.readJsonSafe(path.join(dir, 'results.json')));
         // Use the same publication for action tokens and the final receipt.
         const actions = CO.actions(dir, req, result ? { ...result, state: 'finished' } : state);
+        const candidate = published && published.exitCode === 0 && !actions.length;
+        if (candidate && published.admission !== undefined) {
+          // registration checks exact spelling even on case-insensitive volumes.
+          track(path.join(dir, 'tasks'));
+          for (const { key } of req.args.tasks) track(path.join(dir, 'tasks', key + '.json'));
+        }
         const digest = result && CW.ackDigest(dir, req, result, target);
+        if (candidate && digest) track(CW.receipt(dir, digest));
         const open = digest && !CW.received(dir, digest);
         const current = CW.assignment(dir, req);
         if (target.generation !== current.generation || target.thread !== current.thread ||
             target.codexHome !== current.codexHome) continue;
         const tasks = req.args.tasks.map(({ key, restartOf }) => ({ key, restartOf }));
-        members.push({ runId, tasks, parent: req.cascade.parent, state: state.state, generation: target.generation });
+        const member = { runId, tasks, parent: req.cascade.parent, state: state.state, generation: target.generation };
+        members.push(member);
+        if (candidate && digest && !open && unchanged(inputs)) {
+          closed.set(runId, { inputs, member, location: fs.realpathSync(dir),
+            runs: path.join(req.args.config.sharedDir, 'runs') });
+        }
         if (state.why) errors.push({ runId, error: state.why });
         if (state.state === 'finished' && !digest) errors.push({ runId, error: 'unverified publication' });
         if (open) events.push({ runId, digest, generation: target.generation, exitCode: result.exitCode,
