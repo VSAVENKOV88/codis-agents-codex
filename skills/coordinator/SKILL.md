@@ -112,7 +112,7 @@ For a group of Codex chains choose one fresh UUID per project cascade. Add
 Never infer membership from task names. Use `status --inbox --cascade <uuid> --config <original-config>`
 with `--reconcile` at entry, after interruption and on every new turn to recover missed publications,
 expired claims and failed attempts. Check rows, routed reports, errors and **all** events.
-For a bounded CLI wait append `--watch <seconds>`; renew after timeout even with no members between starts.
+For a bounded CLI wait replace `--reconcile` with `--watch <seconds>`. Renew after timeout even with no members between starts.
 Cancellation ends only the wait. A shared queue signal may arrive even during an active turn. Check attempts in the scoped inbox
 and wake.attempts in run status. Queued means transport acceptance only. Unknown includes interrupted
 senders. Neither closes anything. A new publication can trigger another signal. On late delivery verify
