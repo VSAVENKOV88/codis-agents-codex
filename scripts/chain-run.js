@@ -58,7 +58,7 @@
 //     and still starts the run. Descendants inherit no session identifiers.
 //     Exit: 0 started; 64 arguments, tasks file, owner file, a refusal of the adapter or the place of the state; 65 the
 //     config is not found or invalid; 70 the conductor died before it was ready (the tail of its output on stderr).
-//   chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s> | --ack <digest>] [--config <file>]
+//   chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s> | --ack <digest> | --claim <token> --generation <id>] [--config <file>]
 //     Prints JSON {state: running|finished|dead, ...} (on codex with codexModel and codexEffort of run.json); while the run is not finished each task has its open steps (open:
 //     stepId, label, since, effect, pid, text as openStepText gives it) and journal {seq, snapshot, segments, torn, error}; a
 //     dead run also its unrecordedCalls, and unrecordedCallsError when calls.jsonl cannot be read.
@@ -168,8 +168,8 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const USAGE = 'usage: chain-run.js start --host claude|codex --tasks <file> [--wake [--cascade <id> [--parent <run-id>]]] [--owner <file>] [--config <file>] [--bin <cli>] [--codex-home <dir>] [--codex-auth chatgpt|apiKeyFile] [--codex-key-file <file>] [--codex-model <slug>] [--codex-effort <level>] [--codex-role-models <json>] [--codex-host-checks <json>]\n'
   + '       chain-run.js publish-briefs <start-reply.json> [--config <file>]\n'
   + '       chain-run.js find-task <key> [--config <file>]\n'
-  + '       chain-run.js status --inbox [--config <file>] [--run <id> | --cascade <id> [--watch <s>]]\n       chain-run.js handoff --report <json-file> --run <id> [--config <file>]\n'
-  + '       chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s> | --ack <digest>] [--config <file>]\n'
+  + '       chain-run.js status --inbox [--config <file>] [--run <id> | --cascade <id> [--watch <s> | --reconcile]]\n       chain-run.js handoff --report <json-file> --run <id> [--config <file>]\n'
+  + '       chain-run.js status <run-id|run folder> [--wake | --wait <s> | --watch <s> | --ack <digest> | --claim <token> --generation <id>] [--config <file>]\n'
   + '       chain-run.js handoff <run-id|run folder> [task] [--effect board|restart] [--confirm <token>] [--config <file>]\n       chain-run.js stop <run-id|run folder> [--config <file>]\n'
   + '       chain-run.js resolve <run-id|run folder> --task <key> --as ran|retry|abort [--step <n>] [--verdict <v>] [--head <sha>] --basis <seq:sha256> --note <text>\n'
   + '       chain-run.js resolve --list [--task <key>] [--config <file>]; resolve --commits ...; status --commits <dir> --task <key>\n'
@@ -1086,7 +1086,7 @@ async function runScript(o) {
 function flagsOf(argv, names) {
   const a = {};
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--wake' && names['--wake']) { a.wake = true; continue; }
+    if (['--wake', '--reconcile'].includes(argv[i]) && names[argv[i]]) { a[names[argv[i]]] = true; continue; }
     if (!Object.prototype.hasOwnProperty.call(names, argv[i]) || argv[i + 1] === undefined) return { bad: `unknown or empty flag ${argv[i]}` };
     a[names[argv[i]]] = argv[++i];
   }
@@ -1877,12 +1877,13 @@ function runSnapshot(runDir, includeWakeAck = false) {
     : Object.assign({ state: 'dead', note: 'the conductor is gone without results.json: its locks stay, and a start of its tasks is refused while the reconciliation finds an open step of a live or unknown process, a launched role without a result, a verdict whose use is not proven or damage' }, base);
 }
 function coordinator(argv, writing) {
-  const { a, bad } = flagsOf(argv, { '--config': 'config', '--run': 'run', ...(writing ? { '--report': 'report' } : { '--cascade': 'cascade', '--watch': 'watch' }) });
+  const { a, bad } = flagsOf(argv, { '--config': 'config', '--run': 'run', ...(writing ? { '--report': 'report' } : { '--cascade': 'cascade', '--watch': 'watch', '--reconcile': 'reconcile' }) });
   if (bad || (writing && (!a.report || !a.run))) usage(bad || '--report requires --run');
   const lc = loadConfig(a.config);
   if (lc.error) usage(lc.error);
   try {
     const root = path.join(lc.config.sharedDir, 'runs');
+    if (a.reconcile && (!a.cascade || a.watch !== undefined)) usage('--reconcile requires cascade without watch');
     if (a.cascade !== undefined || a.watch !== undefined) {
       if (a.run || (a.watch !== undefined && !/^[1-9][0-9]*$/.test(a.watch))) usage('invalid cascade watch');
       const sample = Cascade.observer(root, a.cascade, runSnapshot, process.env);
@@ -1892,6 +1893,8 @@ function coordinator(argv, writing) {
         try {
           const batch = sample();
           if (batch.events.length || batch.rows.length || batch.errors.length || Date.now() >= end) {
+            const source = batch.rows[0] || batch.events[0];
+            if (a.reconcile && source) CW.launch(path.join(root, source.runId), 4);
             batch.attempts = require('./cascade-delivery').history(root, a.cascade,
               { thread: process.env.CODEX_THREAD_ID, codexHome: CW.deliveryHome(process.env) });
             console.log(JSON.stringify(batch));
@@ -1920,8 +1923,11 @@ function status(argv) {
   if (id === '--commits') return RS.statusCommits(argv);
   if (id === '--heavy') return statusHeavy(argv);
   if (!id || id.startsWith('--')) usage('status <run-id|run folder>');
-  const { a, bad } = flagsOf(argv.slice(1), { '--watch': 'watch', '--wake': 'wake', '--wait': 'wait', '--ack': 'ack', '--config': 'config' });
+  const { a, bad } = flagsOf(argv.slice(1), { '--watch': 'watch', '--wake': 'wake', '--wait': 'wait', '--ack': 'ack', '--claim': 'claim', '--generation': 'generation', '--config': 'config' });
   if (bad) usage(bad);
+  if ((a.claim !== undefined || a.generation !== undefined) &&
+      (!/^[a-f0-9]{64}$/.test(a.claim) || !a.generation || a.wake || a.wait !== undefined ||
+        a.watch !== undefined || a.ack !== undefined)) usage('--claim requires token and --generation only');
   if (a.ack !== undefined && (!/^[a-f0-9]{64}$/.test(a.ack) || a.wake || a.wait !== undefined || a.watch !== undefined))
     usage('--ack requires a digest and excludes --wake, --wait and --watch');
   if (a.watch !== undefined) {
@@ -1940,6 +1946,11 @@ function status(argv) {
   if (a.ack !== undefined) {
     try { CW.acknowledge(r.dir, process.env.CODEX_THREAD_ID, a.ack); }
     catch (e) { process.stderr.write(`chain-run: ${e.message}\n`); process.exit(4); }
+  }
+  let claim;
+  if (a.claim) {
+    try { claim = require('./cascade-delivery').claim(r.dir, a.claim, a.generation); }
+    catch (e) { process.stderr.write('chain-run: ' + e.message + '\n'); process.exit(4); }
   }
   let wakeError = null;
   if (a.wake) {
@@ -1966,6 +1977,7 @@ function status(argv) {
   const CODES = { finished: 0, running: 3, dead: 4 };
   (function tick() {
     const s = snapshot(r.dir);
+    if (claim) s.claim = claim;
     if (wakeError && s.state === 'running') s.wake = wakeError;
     const waited = Math.round((Date.now() - t0) / 1000);
     if (s.state !== 'running' || (a.watch && s.coordinator?.some(row => row.stage === 'analysis')) || Date.now() - t0 >= max * 1000) {

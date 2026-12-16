@@ -34,23 +34,63 @@ function history(root, id, target) {
   } finally { fs.closeSync(fd); }
 }
 
-function composition(batch) {
+const claimFile = (dir, token) => path.join(dir, 'cascade-claim-' + token + '.json');
+
+function claim(dir, token, generation) {
+  const saved = CO.withCascadeWriter(dir, () => {
+    const req = CJ.readJsonSafe(path.join(dir, 'request.json'));
+    if (!req?.cascade) throw Error('claim requires a cascade');
+    const sample = Cascade.observer(path.dirname(dir), req.cascade.id, require('./chain-run').runSnapshot, process.env);
+    const batch = sample();
+    const runId = path.basename(dir);
+    if (!batch.members.some(m => m.runId === runId && m.generation === generation) ||
+        !batch.rows.some(r => r.runId === runId && r.token === token))
+      throw Error('stale stop or wrong assignment');
+    const record = { id: randomUUID(), token, generation, expiresAt: Date.now() + 115000 };
+    CJ.writeAtomic(claimFile(dir, token), record);
+    return record;
+  });
+  const child = require('node:child_process').spawn(process.execPath,
+    [__filename, 'expire', dir, token, saved.id], { detached: true, stdio: 'ignore', env: CW.childEnv(process.env) });
+  child.on('error', error => process.stderr.write('Reconcile cascade manually: ' + error.message + '\n'));
+  child.unref();
+  return saved;
+}
+
+// A late or superseded timer has no authority over the publication or restart ledger.
+function expire(dir, token, id) {
+  const record = CJ.readJsonSafe(claimFile(dir, token));
+  if (record?.id !== id) return;
+  const remaining = record.expiresAt - Date.now();
+  if (remaining > 0) return setTimeout(() => expire(dir, token, id), Math.min(115000, remaining));
+  return CW.send(dir, 4);
+}
+
+function composition(root, batch) {
   const generations = new Map(batch.members.map(m => [m.runId, m.generation]));
   return [
     ...batch.events.map(({ runId, digest, generation }) => ({ runId, digest, generation })),
-    ...batch.rows.map(({ runId, task, token }) => ({ runId, task, token, generation: generations.get(runId) })),
+    ...batch.rows.flatMap(({ runId, task, token }) => {
+      const generation = generations.get(runId);
+      const record = CJ.readJsonSafe(claimFile(path.join(root, runId), token));
+      const member = { runId, task, token, generation };
+      if (record?.generation !== generation || record.token !== token) return [member];
+      if (Date.now() < record.expiresAt) return [];
+      // Each expired claim reopens eligibility once, even after an earlier queue acceptance.
+      return [{ ...member, claim: record.id }];
+    }),
   ].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
 function register(root, sample, file, attempts) {
   // Lock only candidates in stable order. Later publications have their own
   // sender and are also reconsidered when the queue call returns.
-  const ids = new Set(composition(sample()).map(m => m.runId).sort());
+  const ids = new Set(composition(root, sample()).map(m => m.runId).sort());
   const ordered = [...ids];
   function next(index) {
     if (index < ordered.length)
       return CO.withCascadeWriter(path.join(root, ordered[index]), () => next(index + 1));
-    const members = composition(sample()).filter(m => ids.has(m.runId));
+    const members = composition(root, sample()).filter(m => ids.has(m.runId));
     const covered = new Set(attempts.filter(a => a.state !== 'failed')
       .flatMap(a => a.members.map(m => JSON.stringify(m))));
     if (!members.some(m => !covered.has(JSON.stringify(m)))) return;
@@ -104,4 +144,5 @@ async function send(dir, req, target) {
     }
   } finally { fs.closeSync(fd); }
 }
-module.exports = { send, history };
+module.exports = { send, history, claim };
+if (require.main === module && process.argv[2] === 'expire') expire(...process.argv.slice(3));

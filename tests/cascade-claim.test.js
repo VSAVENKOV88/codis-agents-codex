@@ -57,6 +57,13 @@ try {
   put(path.join(dir, 'request.json'), { host: 'codex', runId: id, coordinatorVersion: 1,
     args: { config: { sharedDir: root }, tasks: [{ key: 'a' }] }, cascade: { id: 'wave', target } });
   put(path.join(dir, 'results.json'), { runId: id, exitCode: 3, results: [{ task: 'a', status: 'done' }] });
+  fs.mkdirSync(file('a'));
+  fs.mkdirSync(path.join(dir, 'tasks'));
+  put(path.join(dir, 'tasks/a.json'), { state: 'ended', result: { task: 'a', status: 'done' } });
+  fs.writeFileSync(file('a/BRIEF.md'), `run: ${id} ${dir} pid 42\n`);
+  const restart = ['handoff', id, 'a', '--effect', 'restart'];
+  const grant = run(restart);
+  assert.equal(grant.state, 'granted');
   const { rows: [row], events: [event] } = inbox();
   assert.equal(row.task, null);
   run(['status', id, '--ack', event.digest]);
@@ -92,6 +99,9 @@ try {
   assert.equal(calls(), 2);
   wake();
   assert.equal(calls(), 2);
+  run(restart, 4);
+  const confirm = [...restart, '--confirm', grant.token];
+  assert.equal(run(confirm).state, 'confirmed');
   claim('lost');
   clock(400000);
   inbox('--reconcile');
@@ -106,9 +116,28 @@ try {
   assert.equal(calls(), 3);
   assert.equal(inbox().routed[0].token, row.token);
   run(args, 4);
+  run(restart, 4);
+  run(confirm, 4);
+  // A new stop is independent of the report. An old generation cannot hold it back.
+  put(path.join(dir, 'results.json'), { runId: id, exitCode: 3, results: [{ task: 'a', status: 'stopped' }] });
+  const changed = inbox();
+  args[3] = changed.rows[0].token;
+  claim('move');
+  run(['status', id, '--ack', changed.events[0].digest]);
+  wake();
+  assert.equal(calls(), 3);
+  put(path.join(dir, 'wake-target.json'), { ...target, generation: 'g2' });
+  run(args, 4);
+  run(['status', id, '--ack', inbox().events[0].digest]);
+  wake();
+  assert.equal(calls(), 4);
+  clock(800000);
+  fire('move');
+  assert.equal(calls(), 4);
+  run(restart, 4);
   console.log('cascade claim ok');
 } finally {
-  for (const tag of ['first', 'renew', 'lost', 'reported']) {
+  for (const tag of ['first', 'renew', 'lost', 'reported', 'move']) {
     put(file('go-' + tag), {});
     if (fs.existsSync(file('ready-' + tag))) until(() => fs.existsSync(file('done-' + tag)));
   }

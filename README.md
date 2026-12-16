@@ -824,7 +824,12 @@ filesystem supporting `flock`. They serialize writes on the run's permanent `cas
 A separate sender lock groups open publications by project, cascade, thread and delivery home.
 Run locks are released before queue delivery. Inspect attempts in the scoped inbox or wake.attempts
 in run status. A queued or interrupted (unknown) attempt leaves publications open without automatic
-duplicate delivery. A failed attempt can retry on reconciliation. A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
+duplicate delivery. A failed attempt can retry on reconciliation. Use
+`status --inbox --cascade <id> --reconcile` with the original config on return to the plugin.
+For active diagnosis, `status <runId> --claim <token> --generation <generation>` starts or renews
+a 115-second pause for one stop. A detached process rechecks the journal at expiry. Reading neither
+renews the claim nor grants a restart. If all processes exit, recovery waits for reconciliation.
+A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
 The routed list records historical dispositions. Check current status and the brief before any action.
 A failure before run creation is returned directly to the calling coordinator.
 
