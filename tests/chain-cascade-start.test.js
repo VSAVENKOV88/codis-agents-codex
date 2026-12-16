@@ -148,6 +148,15 @@ try {
     } finally { fs.lstatSync = stat; fs.openSync = old; fs.readdirSync = list; }
   }
   assert.deepEqual(measure(false), initial);
+  // A membership correction must invalidate the member even when its receipt stays valid.
+  const requestFile = path.join(dir, 'request.json'), original = read(requestFile);
+  put(requestFile + '.tmp', { ...original, cascade: { ...original.cascade, parent } });
+  fs.renameSync(requestFile + '.tmp', requestFile);
+  const corrected = measure(true);
+  assert.equal(corrected.members.find(m => m.runId === runId).parent, parent);
+  assert.deepEqual(measure(false), corrected);
+  put(requestFile, original);
+  assert.deepEqual(measure(true), initial);
   const fresh = () => cascade.observer(runs, 'group', snapshot, env)();
   for (const invalid of [null, { state: 'broken' }]) {
     if (invalid) put(registration, invalid);
@@ -194,4 +203,14 @@ try {
   assert.equal(switchChat.status, 71, switchChat.stderr);
   assert.equal(waiting().events[0].runId, runId);
   assert.ok(!resume().members.some(m => m.runId === runId));
+
+  // Also move a still-cached success. The old observer has no open result to force a read.
+  const cachedId = path.basename([...history][1]);
+  const move = spawnSync(process.execPath, ['-r', seam, cli, 'status', cachedId, '--wake', '--config', cfg],
+    { env: other, encoding: 'utf8' });
+  assert.equal(move.status, 71, move.stderr);
+  assert.ok(!resume().members.some(m => m.runId === cachedId), 'cached member leaked after reassignment');
+  const moved = waiting().events.find(e => e.runId === cachedId);
+  assert.ok(moved && moved.generation !== target.generation);
+  console.log({ cachedId, thread: other.CODEX_THREAD_ID, moved });
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
