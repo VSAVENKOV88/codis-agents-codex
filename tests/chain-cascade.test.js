@@ -162,9 +162,14 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   `);
   assert.equal(handoff(target, ['-r', hook]).status, 4);
   assert.deepEqual(inbox(other).rows.find(r => r.runId === id(6)), row);
-  call(target, [id(6), '--wake'], 3);
-  const accepted = handoff(target);
+  const currentRow = call(other, ['--inbox']).rows.find(r => r.runId === id(6));
+  assert.deepEqual(currentRow, row);
+  const accepted = handoff(other);
   assert.equal(accepted.status, 0, accepted.stderr);
+  const recorded = fs.readFileSync(row.report);
+  call(target, [id(6), '--wake'], 3);
+  assert.equal(handoff(target).status, 4);
+  assert.deepEqual(fs.readFileSync(row.report), recorded);
   publish(6, [stop, done]);
   ack(target, 3, early.events.find(e => e.runId === id(3)).digest);
   const final = event(target, 6);
