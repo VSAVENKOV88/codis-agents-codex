@@ -234,6 +234,17 @@ journal.writeAtomic = (file, data) => {
   assert.equal(calls(), beforeSignal + 1);
   assert.ok(box().events.some(e => e.digest === digest));
 
+  // Uncertainty covers the old publication only.
+  publish(4, 'after-signal');
+  const replacement = box().events.find(e => e.runId === id(4)).digest;
+  assert.notEqual(replacement, digest);
+  assert.equal(await start(4).done, 0);
+  assert.equal(calls(), beforeSignal + 2);
+  const next = box().attempts.at(-1);
+  assert.equal(next.state, 'queued');
+  assert.ok(next.members.some(m => m.digest === replacement));
+  assert.ok(!next.members.some(m => m.digest === digest));
+
   // The launcher died before attach. Only the address survives from the old installation.
   fs.mkdirSync(dir(7));
   const target = { thread: 'chat', codexHome: root, generation: 'g7', bin: path.join(root, 'obsolete') };
@@ -257,6 +268,15 @@ journal.writeAtomic = (file, data) => {
   assert.equal(recovered.attempts[0].members[0].token, token);
   assert.equal(calls(), beforeRecovery + 1);
   assert.match(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1), /^queue --thread chat --message /);
+
+  assert.equal(await start(7).done, 0);
+  put(report, { token, diagnosis: 'lost launcher', evidence: 'request', next: 'none', route: 'closed' });
+  run(['handoff', '--report', report, '--run', id(7)]);
+  assert.equal(await start(7).done, 0);
+  const closed = run(startup);
+  assert.equal(closed.rows.length, 0);
+  assert.deepEqual(closed.attempts, recovered.attempts);
+  assert.equal(calls(), beforeRecovery + 1);
 
   put(path.join(dir(5), 'results.json'), { runId: id(4), results: [{ task: 'a', status: 'done' }], exitCode: 0 });
   const invalid = spawnSync(process.execPath, [cli, 'status', '--inbox', '--cascade', 'wave', '--config', cfg],
