@@ -138,10 +138,19 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   assert.equal(row.reason, stop.why);
   const report = path.join(root, 'report.json');
   put(report, { token: row.token, diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
-  const handoff = spawnSync(process.execPath, [cli, 'handoff', '--report', report, '--run', id(6), '--config', cfg],
+  const handoff = who => spawnSync(process.execPath, [cli, 'handoff', '--report', report, '--run', id(6), '--config', cfg],
     { encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
-      CODEX_HOME: root, CODEX_THREAD_ID: target.thread } });
-  assert.equal(handoff.status, 0, handoff.stderr);
+      CODEX_HOME: who.codexHome, CODEX_THREAD_ID: who.thread } });
+  for (const recipient of [other, { ...target, thread: 'second' }]) {
+    call(recipient, [id(6), '--wake'], 3);
+    const stale = handoff(target);
+    assert.equal(stale.status, 4, stale.stdout);
+    assert.ok(!call(target, ['--inbox']).rows.some(r => r.runId === id(6)));
+    assert.deepEqual(inbox(recipient).rows.find(r => r.runId === id(6)), row);
+    call(target, [id(6), '--wake'], 3);
+  }
+  const accepted = handoff(target);
+  assert.equal(accepted.status, 0, accepted.stderr);
   publish(6, [stop, done]);
   ack(target, 3, early.events.find(e => e.runId === id(3)).digest);
   const final = event(target, 6);
@@ -194,6 +203,21 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   ack(target, 5, original.digest, 4);
   assert.deepEqual(call(peer, scope), foreign);
   console.log(JSON.stringify({ original, live, restored, foreign }));
+  // The fake queue records only deliveries that reach the executable.
+  fs.writeFileSync(target.bin, '#!/bin/sh\necho "$1" >> delivered\n');
+  for (const i of [2, 3]) {
+    call(target, [id(i), '--wake']);
+    ack(target, i, event(target, i).digest);
+    if (i === 3) publish(i, [done], 'replacement');
+    const sender = spawnSync(process.execPath, [cli, 'wake', dir(i), '0'], { encoding: 'utf8' });
+    assert.equal(sender.status, 0, sender.stderr);
+    const attempt = JSON.parse(fs.readFileSync(path.join(dir(i), 'wake.json')));
+    const delivered = path.join(dir(i), 'delivered');
+    if (i === 2) {
+      assert.equal(attempt.suppressed, true);
+      assert.ok(!fs.existsSync(delivered));
+    } else assert.equal(fs.readFileSync(delivered, 'utf8'), 'queue\n');
+  }
   const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
   const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];
   const notices = [];

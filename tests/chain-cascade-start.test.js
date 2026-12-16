@@ -26,6 +26,14 @@ try {
     fs.renameSync = (src, dst) => {
       if (path.basename(dst) === 'request.json' && process.env.AT === 'before') stop(path.dirname(dst));
       rename(src, dst);
+      if (process.env.AT === 'race' && path.basename(dst) === 'request.json') {
+        const dir = path.dirname(dst);
+        const switched = sync(process.execPath, [process.argv[1], 'status', path.basename(dir), '--wake',
+          '--config', process.argv[process.argv.indexOf('--config') + 1]],
+          { env: { ...process.env, CODEX_THREAD_ID: 'new-chat' } });
+        if (![3, 4].includes(switched.status)) throw Error(String(switched.stderr));
+        fs.copyFileSync(path.join(dir, 'wake-target.json'), path.join(dir, 'assigned.json'));
+      }
       if (path.basename(dst) === process.env.AT) stop(path.dirname(dst));
     };
     const link = fs.linkSync;
@@ -34,6 +42,12 @@ try {
       if (path.basename(dst) === process.env.AT) stop(path.dirname(dst));
     };
     cp.spawn = (cmd, args) => {
+      if (process.env.AT === 'race') {
+        const child = new (require('node:events').EventEmitter)();
+        child.unref = () => {};
+        process.nextTick(() => child.emit('message', { type: 'ready', tasks: [] }));
+        return child;
+      }
       if (process.env.AT !== 'spawn') process.exit(72);
       stop(args[2]);
     };
@@ -52,7 +66,7 @@ try {
     const p = spawnSync(process.execPath, ['-r', seam, cli, 'start', '--host', 'codex', '--wake',
       '--cascade', 'group', '--config', cfg, '--tasks', tasks, '--codex-home', path.join(root, 'roles'),
       ...(parent ? ['--parent', parent] : [])], { env: { ...env, AT: at }, encoding: 'utf8' });
-    assert.equal(p.status, 71, p.stderr);
+    assert.equal(p.status, at === 'race' ? 0 : 71, p.stderr);
     return p.stdout;
   };
   launch('before');
@@ -213,4 +227,10 @@ try {
   const moved = waiting().events.find(e => e.runId === cachedId);
   assert.ok(moved && moved.generation !== target.generation);
   console.log({ cachedId, thread: other.CODEX_THREAD_ID, moved });
+
+  const started = JSON.parse(launch('race'));
+  const assigned = read(path.join(started.runDir, 'assigned.json'));
+  assert.equal(assigned.thread, 'new-chat');
+  assert.deepEqual(started.wake, assigned);
+  assert.deepEqual(read(path.join(started.runDir, 'wake-target.json')), assigned);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
