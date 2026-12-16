@@ -12,7 +12,7 @@ const other = path.join(root, 'other');
 const children = new Set();
 
 async function check(mode, n) {
-  const id = '20261216T123000Z-00000' + n, dir = path.join(root, 'runs', id);
+  const id = '20261216T123000Z-00000' + n.toString(16), dir = path.join(root, 'runs', id);
   const task = path.join(dir, 'tasks/a.json'), report = path.join(dir, 'input.json');
   fs.mkdirSync(path.dirname(task), { recursive: true });
   put(path.join(dir, 'request.json'), { runId: id, host: 'codex', coordinatorVersion: 1,
@@ -26,12 +26,52 @@ async function check(mode, n) {
   const wake = ['status', id, '--wake'], handoff = ['handoff', '--report', report, '--run', id];
   function run(home, cmd, rc) {
     const p = spawnSync(process.execPath, [cli, ...args(cmd)], { env: env(home), encoding: 'utf8' });
+    if (cmd.includes('--inbox') && mode === 'missing' && cmd.includes('--cascade')) {
+      assert.equal(p.status, 4);
+      const box = JSON.parse(p.stdout);
+      assert.deepEqual(box.errors, [{ runId: id, error: 'unverified publication' }]);
+      return box;
+    }
     assert.equal(p.status, rc, p.stderr);
     if (!rc) return JSON.parse(p.stdout);
   }
   const open = home => run(home, ['status', '--inbox', '--cascade', 'wave'], 0).rows.find(r => r.runId === id);
+  if (mode === 'refused') {
+    fs.unlinkSync(task);
+    put(path.join(dir, 'refused.json'), { a: { task: 'a', status: 'refused' } });
+  }
+  if (mode === 'lost') {
+    fs.unlinkSync(task);
+    fs.unlinkSync(path.join(dir, 'run.json'));
+  }
+  if (mode === 'missing' || mode === 'finished') {
+    const results = [{ task: 'b', status: 'done' }];
+    if (mode === 'finished') results.push({ task: 'a', status: 'stopped', why: 'review' });
+    put(path.join(dir, 'results.json'), { runId: id, results, exitCode: 3 });
+  }
   const row = open(root);
   put(report, { token: row.token, diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
+  const reason = { refused: 'refused', lost: 'conductor lost', missing: 'missing task result', finished: 'review' }[mode];
+  if (reason) {
+    assert.equal(row.reason, reason);
+    const route = mode === 'lost' || mode === 'finished' ? 'owner' : 'coordinator';
+    put(report, { token: row.token, diagnosis: reason, evidence: 'log', next: 'inspect', route });
+    run(other, wake, mode === 'refused' ? 3 : mode === 'lost' ? 4 : 0);
+    run(root, handoff, 4);
+    assert.equal(fs.existsSync(row.report), false);
+    assert.deepEqual(open(other), row);
+    run(other, handoff, 0);
+    const bytes = fs.readFileSync(row.report);
+    run(root, handoff, 4);
+    assert.deepEqual(fs.readFileSync(row.report), bytes);
+    for (const flags of [[], ['--cascade', 'wave']]) {
+      const box = run(other, ['status', '--inbox', ...flags], 0);
+      assert.equal(box.routed.find(r => r.token === row.token)?.stage, route);
+      assert.ok(!box.rows.some(r => r.token === row.token));
+    }
+    console.log({ id, reason, route, recipient: other });
+    return;
+  }
   function start(cmd, point) {
     const child = spawn(process.execPath, ['-r', hook, cli, ...args(cmd)], {
       env: { ...env(cmd === wake ? other : root), POINT: point, REPORT: row.report } });
@@ -52,8 +92,28 @@ async function check(mode, n) {
     run(other, handoff, 0);
     return;
   }
+  if (mode === 'interrupt') {
+    assert.equal(await start(wake, mode).end, 71);
+    run(root, handoff, 4);
+    assert.deepEqual(open(other), row);
+    assert.ok(!fs.existsSync(row.report));
+    return;
+  }
   const first = start(mode === 'rename' ? wake : handoff, mode);
   assert.equal(await first.reached, 'boundary');
+  if (mode === 'link') {
+    // A held parent must not serialize a descendant with the same task key.
+    const childId = '20261216T123000Z-0000ff', childDir = path.join(root, 'runs', childId);
+    fs.mkdirSync(childDir);
+    const req = JSON.parse(fs.readFileSync(path.join(dir, 'request.json')));
+    req.cascade.parent = id;
+    req.args.tasks[0].restartOf = id;
+    put(path.join(childDir, 'request.json'), { ...req, runId: childId });
+    const moved = spawnSync(process.execPath, [cli, ...args(['status', childId, '--wake'])],
+      { env: env(other), timeout: 5000, encoding: 'utf8' });
+    assert.equal(moved.status, 4, String(moved.error || moved.stderr));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(childDir, 'wake-target.json'))).codexHome, other);
+  }
   if (mode.startsWith('kill')) {
     first.child.kill('SIGKILL');
     assert.equal(await first.end, 'SIGKILL');
@@ -102,6 +162,7 @@ echo "${process.pid} ${process.pid} Wed Dec 16 12:00:00 2026 fixture"
       fs.renameSync = (src, dst) => {
         if (POINT === 'rename' && dst.endsWith('/wake-target.json')) pause();
         rename(src, dst);
+        if (POINT === 'interrupt' && dst.endsWith('/wake-target.json')) process.exit(71);
         if (POINT === 'staged' && dst.startsWith(REPORT + '.')) pause();
       };
       // Only release the first writer once the competing process finds the lock held,
@@ -118,7 +179,8 @@ echo "${process.pid} ${process.pid} Wed Dec 16 12:00:00 2026 fixture"
         return fd;
       };
     `);
-    for (const [i, mode] of ['link', 'rename', 'kill-before', 'kill-after', 'staged', 'error', 'two'].entries()) await check(mode, i);
+    const modes = ['link', 'rename', 'kill-before', 'kill-after', 'staged', 'error', 'two', 'interrupt', 'refused', 'lost', 'finished', 'missing'];
+    for (const [i, mode] of modes.entries()) await check(mode, i);
   } finally {
     for (const child of children) if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
     await Promise.all([...children].map(child => child.end));
