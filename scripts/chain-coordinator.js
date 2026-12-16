@@ -22,7 +22,8 @@ function actions(dir, req, state) {
     const token = digest([fs.realpathSync(dir), id, task, head, result, reason]);
     const report = path.join(dir, 'analysis-' + token + '.json');
     const saved = readLock(report).data;
-    const complete = saved?.token === token && valid(saved);
+    const complete = req.cascade ? matchesReport({ runId: id, task, head, token }, saved)
+      : saved?.token === token && valid(saved);
     const ledger = task && require('./codex-review').disposition(req, task, id, path.dirname(path.dirname(dir)),
       done && result?.why === 'preconditions' && !Object.hasOwn(result, 'counts') ? state : null);
     const ids = result?.hostMutations;
