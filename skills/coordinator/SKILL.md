@@ -110,9 +110,15 @@ For a group of Codex chains choose one fresh UUID per project cascade. Add
 `--wake --cascade <uuid>` to each normal Codex start, including restarts with their original
 `restartOf`. Add `--parent <runId>` for a child. Keep the UUID with the project and run IDs.
 Never infer membership from task names. Use `status --inbox --cascade <uuid> --config <original-config>`
-at entry, after interruption and on every new turn. Check rows, routed reports, errors and **all** events.
-For a bounded CLI wait append `--watch <seconds>`; renew after timeout even with no members between starts.
-Cancellation ends only the wait. Ordinary single-run wake messages may still arrive.
+with `--reconcile` at entry, after interruption and on every new turn to recover missed publications,
+expired claims and failed attempts. Check rows, routed reports, errors and **all** events.
+For a bounded CLI wait replace `--reconcile` with `--watch <seconds>`. Renew after timeout even with no members between starts.
+Cancellation ends only the wait. A shared queue signal may arrive even during an active turn. Check attempts in the scoped inbox
+and wake.attempts in run status. Queued means transport acceptance only. Unknown includes interrupted
+senders. Neither closes anything. A new publication can trigger another signal. On late delivery verify
+the reported stop token, original task and brief against each direct restartOf link through the latest
+successor. Run status lists verified paths in wake.successors. An empty list leaves the transfer unverified. Stop for
+reconciliation on missing or ambiguous evidence. Never launch, report again or grant from a signal.
 
 In an active Desktop turn launch one functions.exec cell with a short yield and this body, substituting
 the plugin, ID and config as shell-quoted literals. Keep working in the same turn. The cell drains the
@@ -141,6 +147,13 @@ home. Submit a stop report from the current assignment. Existing reports survive
 Never repeat a reported action. Use `status <runId> --wake` with the original config only for deliberate
 reassignment, even to the same chat it creates a fresh generation. Resume observation after reconciliation.
 Neither notify nor wait confirms processing. A cell can be lost on restart and cannot guarantee idle wakeup.
+
+When beginning real work on a cascade stop, including a null task, use
+`status <runId> --claim <row.token> --generation <member.generation> --config <original-config>`.
+Check the returned claim and expiresAt. Repeat explicitly only while actively diagnosing to renew
+for 115 seconds. Reading never renews. This pauses reminders for this stop only and grants no effect.
+A detached one-shot process rechecks the journal at expiry. If both processes die, reconcile on return.
+A stale claim requires a fresh scoped read. Submit the exact report when done.
 
 For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
 network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.

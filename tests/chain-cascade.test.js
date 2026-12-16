@@ -105,13 +105,12 @@ try {
   const reopened = event(target, 1);
   assert.equal(reopened.stops[0].stage, 'closed');
   fs.writeFileSync(hook, `
-    const fs = require('fs'), rename = fs.renameSync;
-    fs.renameSync = (src, dst) => {
-      if (dst.endsWith('cascade-ack-' + process.argv[5] + '.json')) {
-        require('child_process').execFileSync(process.execPath, [process.argv[1], 'status', process.argv[3],
-          '--wake', '--config', process.argv[7]], { env: { ...process.env, CODEX_HOME: ${JSON.stringify(other.codexHome)} } });
-      }
-      rename(src, dst);
+    const co = require(${JSON.stringify(require.resolve('../scripts/chain-coordinator'))});
+    const lock = co.withCascadeWriter;
+    co.withCascadeWriter = (...args) => {
+      require('child_process').execFileSync(process.execPath, [process.argv[1], 'status', process.argv[3],
+        '--wake', '--config', process.argv[7]], { env: { ...process.env, CODEX_HOME: ${JSON.stringify(other.codexHome)} } });
+      return lock(...args);
     };
   `);
   assert.equal(interrupt([id(1), '--ack', reopened.digest]).status, 4);
@@ -170,7 +169,17 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   call(target, [id(6), '--wake'], 3);
   assert.equal(handoff(target).status, 4);
   assert.deepEqual(fs.readFileSync(row.report), recorded);
+  const sendEarly = () => {
+    const p = spawnSync(process.execPath, [cli, 'wake', earlyDir, '3', 'a'],
+      { env: { ...process.env, PATH: root + ':' + process.env.PATH }, encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    return inbox(target).attempts.at(-1)?.members || [];
+  };
+  assert.ok(!sendEarly().some(m => m.runId === id(6)), 'reported early stop was sent');
   publish(6, [stop, done]);
+  const mixedMembers = sendEarly().filter(m => m.runId === id(6));
+  assert.equal(mixedMembers.length, 1);
+  assert.equal(mixedMembers[0].digest, event(target, 6).digest);
   ack(target, 3, early.events.find(e => e.runId === id(3)).digest);
   const final = event(target, 6);
   assert.equal(final.stops[0].stage, 'closed');
@@ -225,17 +234,19 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   // The fake queue records only deliveries that reach the executable.
   fs.writeFileSync(target.bin, '#!/bin/sh\necho "$1" >> delivered\n');
   for (const i of [2, 3]) {
-    call(target, [id(i), '--wake']);
-    ack(target, i, event(target, i).digest);
+    put(path.join(dir(i), 'wake-target.json'), { ...target, generation: 'last-' + i });
+    const digest = event(target, i).digest;
+    ack(target, i, digest);
+    const previous = inbox(target).attempts.length;
     if (i === 3) publish(i, [done], 'replacement');
     const sender = spawnSync(process.execPath, [cli, 'wake', dir(i), '0'], { encoding: 'utf8' });
     assert.equal(sender.status, 0, sender.stderr);
-    const attempt = JSON.parse(fs.readFileSync(path.join(dir(i), 'wake.json')));
-    const delivered = path.join(dir(i), 'delivered');
-    if (i === 2) {
-      assert.equal(attempt.suppressed, true);
-      assert.ok(!fs.existsSync(delivered));
-    } else assert.equal(fs.readFileSync(delivered, 'utf8'), 'queue\n');
+    const attempts = inbox(target).attempts.slice(previous);
+    assert.ok(!attempts.some(a => a.members.some(m => m.runId === id(i) && m.digest === digest)));
+    if (i === 3) {
+      assert.ok(attempts.some(a => a.members.some(m => m.digest === event(target, i).digest)));
+      assert.equal(fs.readFileSync(path.join(dir(i), 'delivered'), 'utf8'), 'queue\n');
+    }
   }
   const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
   const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];

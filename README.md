@@ -245,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
-├── scripts/      72 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+├── scripts/      73 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        239 test files of the plugin itself (npm test)
+└── tests/        241 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -819,8 +819,16 @@ Use `--run <id>` for a single run, including pre-upgrade history. Check the erro
 Use `node scripts/chain-run.js handoff --report <json-file> --run <id> --config <file>` after diagnosis.
 The report contains the stop token from status and nonempty diagnosis, evidence, next and route fields.
 Routes are coordinator, owner and closed. The first report wins. A report never approves a restart.
-For cascade runs, handoff and reassignment via `status --wake` require Python 3 and a local
+For Codex cascades, delivery, ACK, handoff and reassignment via `status --wake` require Python 3 and a local
 filesystem supporting `flock`. They serialize writes on the run's permanent `cascade-writer.lock`.
+A separate sender lock groups open publications by project, cascade, thread and delivery home.
+Run locks are released before queue delivery. Inspect attempts in the scoped inbox or wake.attempts
+in run status. A queued or interrupted (unknown) attempt leaves publications open without automatic
+duplicate delivery. A failed attempt can retry on reconciliation. Use
+`status --inbox --cascade <id> --reconcile` with the original config on return to the plugin.
+For active diagnosis, `status <runId> --claim <token> --generation <generation>` starts or renews
+a 115-second pause for one stop. A detached process rechecks the journal at expiry. Reading neither
+renews the claim nor grants a restart. If all processes exit, recovery waits for reconciliation.
 A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
 The routed list records historical dispositions. Check current status and the brief before any action.
 A failure before run creation is returned directly to the calling coordinator.

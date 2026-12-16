@@ -137,10 +137,11 @@ function acknowledge(dir, thread, digest) {
           digest !== ackDigest(dir, req, read(dir, 'results.json'), recipient))
         throw Error('stale cascade publication or wrong recipient');
     };
-    current();
-    // Per-digest files prevent a late writer from replacing a newer receipt.
-    CJ.writeAtomic(receipt(dir, digest), { digest });
-    current();
+    CO.withCascadeWriter(dir, () => {
+      current();
+      CJ.writeAtomic(receipt(dir, digest), { digest });
+      current();
+    });
     return;
   }
   if (!thread || thread !== target?.thread || digest !== ackDigest(dir, req, result, target) ||
@@ -184,15 +185,54 @@ function evidence(dir, target, req, result) {
   return { reason: 'stop reported', ...(next ? { successor: next } : {}) };
 }
 
-function view(dir) {
+// The current brief may point past the immediate restart. Only expose a
+// complete, unambiguous chain to that pointer within the original audience.
+function successors(dir, req, target, rows) {
+  const root = fs.realpathSync(path.dirname(dir));
+  return rows.flatMap(({ task, token, stage }) => {
+    if (!task || stage === 'analysis') return [];
+    try {
+      const original = CB.evidence(root, req.runId, task);
+      if (!original) return [];
+      const links = new Map();
+      for (const candidate of CB.registered(root, task, req.runId)) {
+        const child = read(candidate.runDir, 'request.json');
+        const parent = child.args.tasks.find(t => t.key === task)?.restartOf;
+        if (!parent) continue;
+        links.set(parent, links.has(parent) ? null : { candidate, child });
+      }
+      const runs = [];
+      let current = original;
+      while (links.has(current.runId)) {
+        const link = links.get(current.runId);
+        if (!link || link.candidate.brief !== original.brief || link.child.host !== 'codex' ||
+            link.child.cascade?.id !== req.cascade.id) return [];
+        const recipient = assignment(link.candidate.runDir, link.child);
+        if (recipient.thread !== target.thread || recipient.codexHome !== target.codexHome) return [];
+        links.delete(current.runId);
+        current = link.candidate;
+        runs.push(current.runId);
+      }
+      if (runs.length && CB.pointsTo(current, CB.pointer(original.brief))) return [{ token, task, runs }];
+    } catch { /* Missing evidence leaves the handoff unverified. */ }
+    return [];
+  });
+}
+
+function view(dir, rows = []) {
   const rec = CJ.readJsonSafe(recordFile(dir));
   const req = read(dir, 'request.json');
-  if (req?.cascade) return { ...assignment(dir, req), ...(rec ? { attempt: rec } : {}) };
+  if (req?.cascade) {
+    const target = assignment(dir, req);
+    const attempts = require('./cascade-delivery').history(path.dirname(dir), req.cascade.id, target)
+      .filter(a => a.members.some(m => m.runId === req.runId && m.generation === target.generation));
+    return { ...target, ...(rec ? { attempt: rec } : {}), attempts, successors: successors(dir, req, target, rows) };
+  }
   if (rec) return { ...rec, state: rec.suppressed ? 'suppressed' : rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
   return CJ.readJsonSafe(targetFile(dir));
 }
 function launch(dir, exitCode, task) {
-  if (!CJ.readJsonSafe(targetFile(dir))) return;
+  if (!readTarget(dir) && !read(dir, 'request.json')?.cascade) return;
   try {
     const child = spawn(process.execPath, [path.join(__dirname, 'chain-run.js'), 'wake', dir, String(exitCode), ...(task ? [task] : [])], {
       detached: true, stdio: 'ignore', env: childEnv(process.env),
@@ -201,7 +241,7 @@ function launch(dir, exitCode, task) {
     child.unref();
   } catch { /* queue delivery must not change the conductor's exit */ }
 }
-// IPC closes even on SIGKILL. Both senders share the same exclusive wake claim.
+// IPC closes even on SIGKILL. Cascade recovery rechecks the whole assignment.
 function observe(dir) {
   try {
     const child = spawn(process.execPath, [__filename, 'observe', dir], {
@@ -215,7 +255,7 @@ function observe(dir) {
 if (require.main === module && process.argv[2] === 'observe' && process.channel) {
   const dir = process.argv[3];
   process.once('disconnect', () => {
-    if (!CJ.readJsonSafe(recordFile(dir))) send(dir, 4).catch(() => { process.exitCode = 4; });
+    if (read(dir, 'request.json')?.cascade || !CJ.readJsonSafe(recordFile(dir))) send(dir, 4).catch(() => { process.exitCode = 4; });
   });
 }
 function queue(target, message, cwd, stderr) {
@@ -225,6 +265,13 @@ function queue(target, message, cwd, stderr) {
 }
 async function send(dir, exitCode, task) {
   const target = readTarget(dir);
+  const request = read(dir, 'request.json');
+  if (request?.cascade) {
+    const current = assignment(dir, request);
+    // Before attach only the address is trusted from the request.
+    const bin = target?.bin || capture({ ...process.env, CODEX_THREAD_ID: current.thread })?.bin;
+    return require('./cascade-delivery').send(dir, request, { ...current, bin });
+  }
   if (!target || target.error) return;
   const file = task ? path.join(dir, 'wake-task-' + task + '.json') : recordFile(dir);
   let fd;
