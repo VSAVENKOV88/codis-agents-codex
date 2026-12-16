@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { createHash } = require('crypto');
+const { createHash, randomUUID } = require('crypto');
 const { isDeepStrictEqual } = require('util');
 const CJ = require('./chain-journal');
 const CB = require('./chain-brief');
@@ -51,8 +51,17 @@ function capture(env) {
   }
   return { error: 'codex not found in PATH; no wake will be queued' };
 }
-function attach(dir, target) {
-  if (target && !target.error) CJ.writeAtomic(targetFile(dir), target);
+function attach(dir, target, initial = false) {
+  if (initial) {
+    // A coordinator may already have reassigned the published request.
+    const tmp = targetFile(dir) + '.' + randomUUID();
+    try {
+      CJ.writeAtomic(tmp, target);
+      const linked = CJ.linkLock(tmp, targetFile(dir));
+      if (!linked.ok && !validTarget(linked.data)) throw Error('invalid wake assignment');
+      if (!linked.ok) return linked.data;
+    } finally { fs.rmSync(tmp, { force: true }); }
+  } else if (target && !target.error) CJ.writeAtomic(targetFile(dir), target);
   return target;
 }
 // Only the subscribed chat can request a reporting window.
@@ -88,7 +97,29 @@ function eligible(dir, req, result) {
   return true;
 }
 
-function ackDigest(dir, req, result, target = readTarget(dir)) {
+// A crash before attach leaves the initial assignment in the request. Never fall
+// back across a damaged reassignment or use the request as a queue executable.
+function assignment(dir, req) {
+  const saved = CJ.readLock(targetFile(dir));
+  const target = saved.gone ? req.cascade.target : saved.data;
+  if (!validTarget(target) || typeof target.generation !== 'string' || !target.generation) throw Error('invalid cascade assignment');
+  return target;
+}
+const receipt = (dir, digest) => path.join(dir, 'cascade-ack-' + digest + '.json');
+const received = (dir, digest) => CJ.readJsonSafe(receipt(dir, digest))?.digest === digest;
+
+function ackDigest(dir, req, result, target) {
+  if (req?.cascade) {
+    target ||= assignment(dir, req);
+    const id = path.basename(dir);
+    if (!publicationMatches(result, id, requestKeys(req, id)) ||
+        !result.results.every(row => typeof row.status === 'string' && row.status)) return;
+    try { CB.admission(dir, id, req, result); } catch { return; }
+    return createHash('sha256').update(JSON.stringify([
+      fs.realpathSync(dir), req.cascade.id, target.thread, target.codexHome, target.generation, result,
+    ])).digest('hex');
+  }
+  target ||= readTarget(dir);
   if (!validTarget(target) || result?.exitCode !== 0 || !eligible(dir, req, result)) return;
   return createHash('sha256').update(JSON.stringify([
     fs.realpathSync(dir), req.runId, result.results[0].task, target.thread, target.codexHome, result,
@@ -98,6 +129,20 @@ function ackDigest(dir, req, result, target = readTarget(dir)) {
 function acknowledge(dir, thread, digest) {
   const target = readTarget(dir);
   const req = read(dir, 'request.json'), result = read(dir, 'results.json');
+  if (req?.cascade) {
+    const current = () => {
+      const recipient = assignment(dir, req);
+      if (!thread || thread !== recipient.thread || deliveryHome(process.env) !== recipient.codexHome ||
+          !isDeepStrictEqual(req, read(dir, 'request.json')) ||
+          digest !== ackDigest(dir, req, read(dir, 'results.json'), recipient))
+        throw Error('stale cascade publication or wrong recipient');
+    };
+    current();
+    // Per-digest files prevent a late writer from replacing a newer receipt.
+    CJ.writeAtomic(receipt(dir, digest), { digest });
+    current();
+    return;
+  }
   if (!thread || thread !== target?.thread || digest !== ackDigest(dir, req, result, target) ||
       !isDeepStrictEqual(target, readTarget(dir)) ||
       !isDeepStrictEqual(req, read(dir, 'request.json')) || !isDeepStrictEqual(result, read(dir, 'results.json'))) {
@@ -125,6 +170,7 @@ function successor(dir, id, key) {
 function evidence(dir, target, req, result) {
   if (result.exitCode === 0) {
     const digest = ackDigest(dir, req, result, target);
+    if (req.cascade && digest && received(dir, digest)) return { reason: 'success acknowledged' };
     const ack = CJ.readJsonSafe(ackFile(dir));
     if (digest && ack?.digest === digest && ack.runId === req.runId &&
         ack.task === result.results[0].task && ack.thread === target.thread) return { reason: 'success acknowledged' };
@@ -140,6 +186,8 @@ function evidence(dir, target, req, result) {
 
 function view(dir) {
   const rec = CJ.readJsonSafe(recordFile(dir));
+  const req = read(dir, 'request.json');
+  if (req?.cascade) return { ...assignment(dir, req), ...(rec ? { attempt: rec } : {}) };
   if (rec) return { ...rec, state: rec.suppressed ? 'suppressed' : rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
   return CJ.readJsonSafe(targetFile(dir));
 }
@@ -237,4 +285,4 @@ async function send(dir, exitCode, task) {
     CJ.writeAtomic(file, { ...rec, ...outcome, completedAt: new Date().toISOString(), stderr });
   } catch (e) { CJ.writeAtomic(file, { ...rec, rc: null, error: e.message }); }
 }
-module.exports = { watch, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };
+module.exports = { assignment, receipt, received, validTarget, deliveryHome, requestKeys, watch, ackDigest, acknowledge, childEnv, capture, attach, view, launch, send, queue, observe };

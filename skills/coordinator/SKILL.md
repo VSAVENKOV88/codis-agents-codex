@@ -106,6 +106,42 @@ After processing a successful single-task result, use `status <runId> --ack <dig
 from the subscribed chat with the current `wakeAckDigest` from status. Record stop diagnoses through the
 coordinator report procedure below.
 
+For a group of Codex chains choose one fresh UUID per project cascade. Add
+`--wake --cascade <uuid>` to each normal Codex start, including restarts with their original
+`restartOf`. Add `--parent <runId>` for a child. Keep the UUID with the project and run IDs.
+Never infer membership from task names. Use `status --inbox --cascade <uuid> --config <original-config>`
+at entry, after interruption and on every new turn. Check rows, routed reports, errors and **all** events.
+For a bounded CLI wait append `--watch <seconds>`; renew after timeout even with no members between starts.
+Cancellation ends only the wait. Ordinary single-run wake messages may still arrive.
+
+In an active Desktop turn launch one functions.exec cell with a short yield and this body, substituting
+the plugin, ID and config as shell-quoted literals. Keep working in the same turn. The cell drains the
+command session itself and calls notify before any functions.wait on the cell.
+
+```js
+// cascade adapter
+let part = await tools.exec_command({
+  cmd: "node '<plugin>/scripts/chain-run.js' status --inbox --cascade '<uuid>' --config '<original-config>' --watch 270",
+  yield_time_ms: 1000
+});
+let output = part.output;
+while (part.session_id != null) {
+  part = await tools.write_stdin({ session_id: part.session_id, chars: "", yield_time_ms: 25000 });
+  output += part.output;
+}
+try { notify(JSON.parse(output)); }
+catch { notify({ error: "Cascade output incomplete. Reconcile inbox.", exit: part.exit_code }); }
+```
+
+On notification re-read the scoped inbox and trusted status. Compare run, tasks, publication digest and
+generation. After processing each final publication, including mixed results, use
+`status <runId> --ack <digest> --config <original-config>` from the assigned thread and delivery home.
+This receipt leaves unresolved stops open. The general inbox also filters cascade stops by chat and delivery
+home. Submit a stop report from the current assignment. Existing reports survive reassignment. Check existing reports, ledger and successors before acting.
+Never repeat a reported action. Use `status <runId> --wake` with the original config only for deliberate
+reassignment, even to the same chat it creates a fresh generation. Resume observation after reconciliation.
+Neither notify nor wait confirms processing. A cell can be lost on restart and cannot guarantee idle wakeup.
+
 For every pending stop begin diagnosis in the same turn. This includes admission, questions, environment,
 network, host checks, role failures, review limits, train halts, explicit stops, signals and missing results.
 For a Codex `cybersecurity-risk` stop, report the service refusal and the saved work, check the authorized

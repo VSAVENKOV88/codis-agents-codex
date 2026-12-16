@@ -245,10 +245,10 @@ codis-agents/
 ├── workflows/    role-chain.js - the chain itself, fix rounds, the analyst after a second red, the train
 ├── rules/        multi-agent.md - the process rules; 20 marked lines go into every role prompt
 ├── hooks/        hooks.json - refuses git add -A, pushes to protected branches and tags
-├── scripts/      71 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
+├── scripts/      72 scripts: memory slots, guard runs and selection, the train, post-checks, remote runner, cost
 ├── examples/     example project and machine configs
 ├── schemas/      their JSON schemas
-└── tests/        236 test files of the plugin itself (npm test)
+└── tests/        239 test files of the plugin itself (npm test)
 ```
 
 Every file, script and config key is described in the [Technical reference](#technical-reference).
@@ -819,6 +819,9 @@ Use `--run <id>` for a single run, including pre-upgrade history. Check the erro
 Use `node scripts/chain-run.js handoff --report <json-file> --run <id> --config <file>` after diagnosis.
 The report contains the stop token from status and nonempty diagnosis, evidence, next and route fields.
 Routes are coordinator, owner and closed. The first report wins. A report never approves a restart.
+For cascade runs, handoff and reassignment via `status --wake` require Python 3 and a local
+filesystem supporting `flock`. They serialize writes on the run's permanent `cascade-writer.lock`.
+A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
 The routed list records historical dispositions. Check current status and the brief before any action.
 A failure before run creation is returned directly to the calling coordinator.
 

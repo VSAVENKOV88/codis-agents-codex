@@ -22,7 +22,8 @@ function actions(dir, req, state) {
     const token = digest([fs.realpathSync(dir), id, task, head, result, reason]);
     const report = path.join(dir, 'analysis-' + token + '.json');
     const saved = readLock(report).data;
-    const complete = saved?.token === token && valid(saved);
+    const complete = req.cascade ? matchesReport({ runId: id, task, head, token }, saved)
+      : saved?.token === token && valid(saved);
     const ledger = task && require('./codex-review').disposition(req, task, id, path.dirname(path.dirname(dir)),
       done && result?.why === 'preconditions' && !Object.hasOwn(result, 'counts') ? state : null);
     const ids = result?.hostMutations;
@@ -52,6 +53,18 @@ function actions(dir, req, state) {
   return rows;
 }
 
+function addressed(dir, req, env = process.env) {
+  if (!req.cascade) return true;
+  const wake = require('./chain-wake');
+  const target = wake.assignment(dir, req);
+  return target.thread === env.CODEX_THREAD_ID && target.codexHome === wake.deliveryHome(env);
+}
+
+function actionState(dir, snapshot) {
+  const res = read(path.join(dir, 'results.json'));
+  return Array.isArray(res?.results) ? { ...res, state: 'finished' } : snapshot(dir);
+}
+
 // Pre-upgrade history is opt-in. No receipt existed for those runs.
 function inbox(root, snapshot, only) {
   const rows = [], errors = [], routed = [];
@@ -67,9 +80,8 @@ function inbox(root, snapshot, only) {
     try {
       const req = read(path.join(dir, 'request.json'));
       if (!req || req.runId !== entry.name) throw Error('invalid request');
-      if (req.host !== 'codex' || (!only && !req.coordinatorVersion)) continue;
-      const res = read(path.join(dir, 'results.json'));
-      const state = Array.isArray(res?.results) ? { ...res, state: 'finished' } : snapshot(dir);
+      if (req.host !== 'codex' || (!only && !req.coordinatorVersion) || !addressed(dir, req)) continue;
+      const state = actionState(dir, snapshot);
       if (state.state === 'running' && state.why) errors.push({ runId: entry.name, error: state.why });
       for (const item of actions(dir, req, state)) {
         if (item.stage === 'analysis') rows.push(item);
@@ -81,12 +93,41 @@ function inbox(root, snapshot, only) {
   return { rows, errors, routed };
 }
 
-function record(row, input) {
+// flock belongs to the open file description shared with fd 3. Node keeps it
+// across the helper's exit until close or process death. Never unlink the inode.
+function withCascadeWriter(dir, write) {
+  const fd = fs.openSync(path.join(dir, 'cascade-writer.lock'),
+    fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
+  try {
+    const locked = require('node:child_process').execFileSync('python3', ['-I', '-S', '-c',
+      'import fcntl; fcntl.flock(3, fcntl.LOCK_EX); print("locked")'],
+      { stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8' });
+    if (locked.trim() !== 'locked') throw Error('cannot lock cascade writer');
+    return write();
+  } finally { fs.closeSync(fd); }
+}
+
+function record(row, input, env = process.env, snapshot) {
   if (!row || !valid(input) || row.token !== input.token) throw Error('missing or stale stop, or incomplete diagnosis');
   const { token, diagnosis, evidence, next, route } = input;
   const tmp = row.report + '.' + randomUUID();
   writeAtomic(tmp, { token, runId: row.runId, task: row.task, head: row.head, diagnosis, evidence, next, route });
-  try { fs.linkSync(tmp, row.report); } finally { fs.unlinkSync(tmp); }
+  try {
+    const dir = path.dirname(row.report);
+    const request = path.join(dir, 'request.json');
+    const req = read(request);
+    if (!req) throw Error('missing request');
+    if (!req.cascade) fs.linkSync(tmp, row.report);
+    else withCascadeWriter(dir, () => {
+      // Reports follow the stop across assignments. Only its current recipient may publish.
+      const current = read(request);
+      if (!current?.cascade || !addressed(dir, current, env)) throw Error('wrong report recipient');
+      const state = actionState(dir, snapshot);
+      if (!actions(dir, current, state).some(r => r.token === token && r.stage === 'analysis'))
+        throw Error('missing or stale stop');
+      fs.linkSync(tmp, row.report);
+    });
+  } finally { fs.unlinkSync(tmp); }
   return { recorded: row.report, route };
 }
-module.exports = { actions, inbox, matchesReport, record };
+module.exports = { actions, inbox, matchesReport, record, withCascadeWriter };
