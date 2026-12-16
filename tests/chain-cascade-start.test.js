@@ -100,7 +100,13 @@ try {
     fs.mkdirSync(dir);
     const req = { runId, host: 'codex', coordinatorVersion: 1, cascade: { id: 'group', target },
       args: { config: { sharedDir: root }, tasks: [{ key: 'ticket' }] } };
-    const result = { runId, exitCode: 0, results: [{ task: 'ticket', status: 'done' }] };
+    req.admissionVersion = 1;
+    req.args.tasks.push({ key: 'second' });
+    const result = { runId, exitCode: 0, results: req.args.tasks.map(({ key }) => ({ task: key, status: 'done' })),
+      admission: { version: 1, tasks: { ticket: 'held', second: 'held' } } };
+    fs.mkdirSync(path.join(dir, 'tasks'));
+    for (const row of result.results)
+      put(path.join(dir, 'tasks', row.task + '.json'), { state: 'ended', result: row });
     put(path.join(dir, 'request.json'), req);
     put(path.join(dir, 'results.json'), result);
     const digest = wake.ackDigest(dir, req, result, target);
@@ -112,18 +118,80 @@ try {
   const initial = resume();
   assert.equal(initial.errors.length, 0);
   assert.equal(initial.events.length, 4);
-  const reread = new Set();
-  reads = lists = 0;
+  const [dir] = history, runId = path.basename(dir);
+  const resultFile = path.join(dir, 'results.json');
+  const registration = path.join(dir, 'tasks', 'second.json');
+  const receipt = path.join(dir, fs.readdirSync(dir).find(name => name.startsWith('cascade-ack-')));
+  const ack = read(receipt), held = read(registration), result = read(resultFile);
+  function measure(changed) {
+    const stat = fs.lstatSync, opened = new Set();
+    let metadata = 0;
+    reads = lists = 0;
+    try {
+      fs.lstatSync = (...args) => { metadata++; return stat(...args); };
+      fs.openSync = (file, ...args) => {
+        reads++;
+        const member = path.join(runs, path.relative(runs, file).split(path.sep)[0]);
+        if (history.has(member)) opened.add(member);
+        return old(file, ...args);
+      };
+      fs.readdirSync = (file, ...args) => {
+        lists++;
+        assert.notEqual(file, runs);
+        return list(file, ...args);
+      };
+      const tick = resume();
+      console.log({ metadata, reads, lists, reopened: opened.size });
+      assert.deepEqual([...opened], changed ? [dir] : []);
+      assert.equal(lists, changed ? 6 : 4);
+      return tick;
+    } finally { fs.lstatSync = stat; fs.openSync = old; fs.readdirSync = list; }
+  }
+  assert.deepEqual(measure(false), initial);
+  const fresh = () => cascade.observer(runs, 'group', snapshot, env)();
+  for (const invalid of [null, { state: 'broken' }]) {
+    if (invalid) put(registration, invalid);
+    else fs.unlinkSync(registration);
+    const tick = resume();
+    assert.deepEqual(tick.errors, [{ runId, error: 'unverified publication' }]);
+    assert.deepEqual(tick, fresh());
+    put(registration, held);
+    assert.deepEqual(resume(), initial);
+    assert.deepEqual(measure(false), initial);
+  }
+  fs.unlinkSync(receipt);
+  assert.equal(measure(true).events.find(e => e.runId === runId).digest, ack.digest);
+  put(receipt, ack);
+  assert.deepEqual(measure(true), initial);
+  assert.deepEqual(measure(false), initial);
+
+  function replace(revision) {
+    put(resultFile + '.tmp', { ...result, revision });
+    fs.renameSync(resultFile + '.tmp', resultFile);
+  }
+  replace(1);
+  const changed = measure(true).events.find(e => e.runId === runId);
+  assert.notEqual(changed.digest, ack.digest);
+  put(path.join(dir, 'cascade-ack-' + changed.digest + '.json'), { digest: changed.digest });
+  const received = wake.received;
   try {
-    fs.openSync = (file, ...args) => {
-      reads++;
-      if (path.basename(file) === 'results.json' && history.has(path.dirname(file)))
-        reread.add(path.dirname(file));
-      return old(file, ...args);
+    wake.received = (folder, digest) => {
+      const confirmed = received(folder, digest);
+      if (folder === dir && confirmed) replace(2);
+      return confirmed;
     };
-    fs.readdirSync = (...args) => { lists++; return list(...args); };
-    assert.deepEqual(resume().events, initial.events);
-  } finally { fs.openSync = old; fs.readdirSync = list; }
-  console.log({ reads, lists, reread: reread.size, history: history.size });
-  assert.ok(reread.size < history.size, 'idle tick reopened every acknowledged result');
+    assert.deepEqual(resume(), initial);
+  } finally { wake.received = received; }
+  const raced = resume();
+  assert.notEqual(raced.events.find(e => e.runId === runId).digest, changed.digest);
+  assert.deepEqual(raced, fresh());
+
+  const other = { ...env, CODEX_THREAD_ID: 'new-chat', AT: 'wake-target.json' };
+  const waiting = cascade.observer(runs, 'group', snapshot, other);
+  assert.deepEqual(waiting().members, []);
+  const switchChat = spawnSync(process.execPath, ['-r', seam, cli, 'status', runId, '--wake', '--config', cfg],
+    { env: other, encoding: 'utf8' });
+  assert.equal(switchChat.status, 71, switchChat.stderr);
+  assert.equal(waiting().events[0].runId, runId);
+  assert.ok(!resume().members.some(m => m.runId === runId));
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
