@@ -36,6 +36,7 @@ function observer(root, id, snapshot, env) {
   if (!valid(id) || !env.CODEX_THREAD_ID) throw Error('cascade requires an id and a Codex session');
   const home = CW.deliveryHome(env);
   const folder = index(root, id);
+  // ACK covers one publication. A replacement can arrive without re-registration.
   const active = new Set();
   let stamp;
   function discover() {
@@ -88,7 +89,6 @@ function observer(root, id, snapshot, env) {
           if (row.stage === 'analysis') rows.push(row);
           else if (row.stage !== 'closed') routed.push(row);
         }
-        if (digest && !open && actions.every(row => row.stage === 'closed')) active.delete(runId);
       } catch (e) { errors.push({ runId, error: e.message }); }
     }
     return { cascade: id, members, rows, routed, events, errors };
