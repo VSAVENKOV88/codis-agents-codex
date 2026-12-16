@@ -53,6 +53,17 @@ if [ "$MODE" = after ]; then kill -9 "$PPID"; fi
 `, { mode: 0o755 });
   fs.writeFileSync(hook, `
 const journal = require(${JSON.stringify(require.resolve('../scripts/chain-journal'))});
+const writer = require(${JSON.stringify(require.resolve('../scripts/chain-coordinator'))});
+const lock = writer.withCascadeWriter;
+writer.withCascadeWriter = (...args) => {
+  if (process.env.MODE === 'ack-first') {
+    const fs = require('fs'), root = process.env.CODEX_HOME;
+    fs.writeFileSync(root + '/sampled', '');
+    for (let i = 0; i < 500 && !fs.existsSync(root + '/acked'); i++)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  return lock(...args);
+};
 const write = journal.writeAtomic;
 journal.writeAtomic = (file, data) => {
   const attempt = data.attempts?.at(-1);
@@ -76,13 +87,23 @@ journal.writeAtomic = (file, data) => {
     publish(n, 0, n === 1 ? 'stopped' : 'done');
   }
   const ack = n => run(['status', id(n), '--ack', box().events.find(e => e.runId === id(n)).digest]);
+  const first = start(1, 'ack-first');
+  await wait('sampled');
   ack(6);
+  put(path.join(root, 'acked'), {});
+  assert.equal(await first.done, 0);
+  assert.ok(!box().attempts.at(-1).members.some(m => m.runId === id(6)), 'ACK before registration');
+  publish(2, 'before-hold');
   const a = start(1, 'hold', ['a']);
   await wait('held');
   const b = start(2);
   const attempt = status(1).attempts.at(-1);
   assert.equal(attempt.members.length, 6);
   assert.ok(!attempt.members.some(m => m.runId === id(6)));
+  const old = box().events.find(e => e.runId === id(4));
+  const moved = run(['status', id(4), '--wake']);
+  assert.notEqual(moved.wake.generation, old.generation);
+  run(['status', id(4), '--ack', old.digest], 4);
   ack(1);
   const row = box().rows[0], report = path.join(root, 'report');
   put(report, { token: row.token, diagnosis: 'review', evidence: 'log', next: 'inspect', route: 'owner' });
@@ -90,11 +111,11 @@ journal.writeAtomic = (file, data) => {
   publish(6, 1);
   put(path.join(root, 'release'), {});
   assert.deepEqual(await Promise.all([a.done, b.done]), [0, 0]);
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 3);
   assert.equal(box().routed.length, 1);
   assert.equal(box().attempts.at(-1).members.length, 5);
   await start(3).done;
-  assert.equal(calls(), 2);
+  assert.equal(calls(), 3);
   for (const mode of ['before', 'after']) {
     publish(3, mode);
     const count = calls();
@@ -161,9 +182,54 @@ journal.writeAtomic = (file, data) => {
   req.args.tasks[0] = { key: 'a', restartOf: id(2), dir: path.join(root, 'foreign') };
   put(path.join(dir(3), 'request.json'), req);
   assert.deepEqual(status(1).successors, []);
+  // A single sender must resample even without a competing wake.
+  for (const name of ['held', 'release']) fs.unlinkSync(path.join(root, name));
+  publish(4, 'alone');
+  const alone = start(4, 'hold');
+  await wait('held');
+  publish(5, 'during');
+  put(path.join(root, 'release'), {});
+  assert.equal(await alone.done, 0);
+  assert.equal(calls(), count + 5, 'lost publication during queue');
+  publish(5, 'after-release');
+  await start(5).done;
+  assert.equal(calls(), count + 6);
+  ack(5);
+  await start(5).done;
+  assert.equal(calls(), count + 6, 'partial ACK must not replay old members');
+
+  // A pre-upgrade attempt cannot close an admission stop or a lost conductor.
+  put(path.join(dir(5), 'wake.json'), { rc: 0 });
+  fs.unlinkSync(path.join(dir(5), 'results.json'));
+  const refused = path.join(dir(5), 'refused.json');
+  put(refused, { a: { task: 'a', status: 'stopped', why: 'admission' } });
+  const admission = box().rows.find(r => r.runId === id(5));
+  assert.equal(admission.reason, 'admission');
+  put(report, { token: admission.token, diagnosis: 'refused', evidence: 'log', next: 'none', route: 'closed' });
+  run(['handoff', '--report', report, '--run', id(5)]);
+  await start(5, '', ['a']).done;
+  assert.equal(calls(), count + 6, 'reported refusal was sent');
+  fs.unlinkSync(refused);
+  const lost = box().rows.find(r => r.runId === id(5));
+  assert.equal(lost.reason, 'conductor lost');
+  const observer = spawn(process.execPath, [require.resolve('../scripts/chain-wake'), 'observe', dir(5)],
+    { env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  observer.disconnect();
+  await once(observer, 'exit');
+  assert.equal(calls(), count + 7);
+  assert.ok(box().attempts.at(-1).members.some(m => m.token === lost.token));
+  put(path.join(dir(5), 'results.json'), { runId: id(4), results: [{ task: 'a', status: 'done' }], exitCode: 0 });
+  const invalid = spawnSync(process.execPath, [cli, 'status', '--inbox', '--cascade', 'wave', '--config', cfg],
+    { env, encoding: 'utf8' });
+  assert.equal(invalid.status, 4);
+  const batch = JSON.parse(invalid.stdout);
+  assert.ok(batch.errors.some(e => e.runId === id(5)));
+  assert.ok(!batch.events.some(e => e.runId === id(5)));
+  assert.ok(batch.events.some(e => e.runId === id(4)));
   console.log('cascade delivery ok');
 }
 check().finally(async () => {
+  put(path.join(root, 'acked'), {});
   put(path.join(root, 'release'), {});
   await Promise.all([...children].map(c => c.done));
   fs.rmSync(root, { recursive: true, force: true });

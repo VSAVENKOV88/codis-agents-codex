@@ -169,7 +169,17 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   call(target, [id(6), '--wake'], 3);
   assert.equal(handoff(target).status, 4);
   assert.deepEqual(fs.readFileSync(row.report), recorded);
+  const sendEarly = () => {
+    const p = spawnSync(process.execPath, [cli, 'wake', earlyDir, '3', 'a'],
+      { env: { ...process.env, PATH: root + ':' + process.env.PATH }, encoding: 'utf8' });
+    assert.equal(p.status, 0, p.stderr);
+    return inbox(target).attempts.at(-1)?.members || [];
+  };
+  assert.ok(!sendEarly().some(m => m.runId === id(6)), 'reported early stop was sent');
   publish(6, [stop, done]);
+  const mixedMembers = sendEarly().filter(m => m.runId === id(6));
+  assert.equal(mixedMembers.length, 1);
+  assert.equal(mixedMembers[0].digest, event(target, 6).digest);
   ack(target, 3, early.events.find(e => e.runId === id(3)).digest);
   const final = event(target, 6);
   assert.equal(final.stops[0].stage, 'closed');
