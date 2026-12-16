@@ -819,9 +819,12 @@ Use `--run <id>` for a single run, including pre-upgrade history. Check the erro
 Use `node scripts/chain-run.js handoff --report <json-file> --run <id> --config <file>` after diagnosis.
 The report contains the stop token from status and nonempty diagnosis, evidence, next and route fields.
 Routes are coordinator, owner and closed. The first report wins. A report never approves a restart.
-For cascade runs, handoff and reassignment via `status --wake` require Python 3 and a local
+For Codex cascades, delivery, ACK, handoff and reassignment via `status --wake` require Python 3 and a local
 filesystem supporting `flock`. They serialize writes on the run's permanent `cascade-writer.lock`.
-A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
+A separate sender lock groups open publications by project, cascade, thread and delivery home.
+Run locks are released before queue delivery. Inspect attempts in the scoped inbox or wake.attempts
+in run status. A queued or interrupted (unknown) attempt leaves publications open without automatic
+duplicate delivery. A failed attempt can retry on reconciliation. A new recipient inherits an existing report. After reassignment the former recipient cannot publish one.
 The routed list records historical dispositions. Check current status and the brief before any action.
 A failure before run creation is returned directly to the calling coordinator.
 

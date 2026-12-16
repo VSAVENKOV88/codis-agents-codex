@@ -1892,6 +1892,8 @@ function coordinator(argv, writing) {
         try {
           const batch = sample();
           if (batch.events.length || batch.rows.length || batch.errors.length || Date.now() >= end) {
+            batch.attempts = require('./cascade-delivery').history(root, a.cascade,
+              { thread: process.env.CODEX_THREAD_ID, codexHome: CW.deliveryHome(process.env) });
             console.log(JSON.stringify(batch));
             if (batch.errors.length) process.exitCode = 4;
             return;
@@ -1947,6 +1949,7 @@ function status(argv) {
           !CB.validId(req.runId) || !Cascade.valid(req.cascade.id)) usage('invalid cascade target or request');
       CO.withCascadeWriter(r.dir, () => CW.attach(r.dir, { ...target, generation: require('crypto').randomUUID() }));
       Cascade.register(r.dir, req.cascade.id);
+      CW.launch(r.dir, 4);
     } else if (snapshot(r.dir).state === 'running') {
       const run = readJson(path.join(r.dir, 'run.json'));
       if (!run || run.wakeProtocol !== 1) wakeError = { error: 'conductor wake protocol is unsupported or not established' };
@@ -1975,7 +1978,7 @@ function status(argv) {
 }
 
 // Before the command line: resolve (scripts/chain-resolve.js) takes these functions at call time.
-module.exports = { codexPreflight, authorProblem, commitJournalProblem, heavyJournalProblem, commitStateDir, beginStop, StopError, lockData, liveText, read3, openStepVerdict, lockFileOf, loadConfig, runDirOf, refusalText, makeSteps, stepExec, openStepText, stateRootProblem, runScript, makePipeline, taskTable, parseTasks, lstartOf, normL, psCause, liveness, reconcile, acquireTask, unrecordedCalls, takeLock, releaseLock, execStep, hookGate, adapterCfg, logState, CAUSE_KNOWN, MAX_WAIT };
+module.exports = { runSnapshot, codexPreflight, authorProblem, commitJournalProblem, heavyJournalProblem, commitStateDir, beginStop, StopError, lockData, liveText, read3, openStepVerdict, lockFileOf, loadConfig, runDirOf, refusalText, makeSteps, stepExec, openStepText, stateRootProblem, runScript, makePipeline, taskTable, parseTasks, lstartOf, normL, psCause, liveness, reconcile, acquireTask, unrecordedCalls, takeLock, releaseLock, execStep, hookGate, adapterCfg, logState, CAUSE_KNOWN, MAX_WAIT };
 
 if (require.main === module) {
   const [cmd, ...rest] = process.argv.slice(2);

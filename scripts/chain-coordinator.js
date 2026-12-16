@@ -95,14 +95,27 @@ function inbox(root, snapshot, only) {
 
 // flock belongs to the open file description shared with fd 3. Node keeps it
 // across the helper's exit until close or process death. Never unlink the inode.
-function withCascadeWriter(dir, write) {
-  const fd = fs.openSync(path.join(dir, 'cascade-writer.lock'),
+function acquire(file, probe = false) {
+  const fd = fs.openSync(file,
     fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
   try {
     const locked = require('node:child_process').execFileSync('python3', ['-I', '-S', '-c',
-      'import fcntl; fcntl.flock(3, fcntl.LOCK_EX); print("locked")'],
+      `import fcntl
+try:
+    fcntl.flock(3, fcntl.LOCK_EX ${probe ? '| fcntl.LOCK_NB' : ''})
+    print("locked")
+except BlockingIOError:
+    print("busy")`],
       { stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8' });
+    if (probe && locked.trim() === 'busy') { fs.closeSync(fd); return null; }
     if (locked.trim() !== 'locked') throw Error('cannot lock cascade writer');
+    return fd;
+  } catch (error) { fs.closeSync(fd); throw error; }
+}
+
+function withCascadeWriter(dir, write) {
+  const fd = acquire(path.join(dir, 'cascade-writer.lock'));
+  try {
     return write();
   } finally { fs.closeSync(fd); }
 }
@@ -130,4 +143,4 @@ function record(row, input, env = process.env, snapshot) {
   } finally { fs.unlinkSync(tmp); }
   return { recorded: row.report, route };
 }
-module.exports = { actions, inbox, matchesReport, record, withCascadeWriter };
+module.exports = { acquire, actions, inbox, matchesReport, record, withCascadeWriter };

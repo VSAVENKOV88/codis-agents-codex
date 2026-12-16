@@ -112,7 +112,11 @@ For a group of Codex chains choose one fresh UUID per project cascade. Add
 Never infer membership from task names. Use `status --inbox --cascade <uuid> --config <original-config>`
 at entry, after interruption and on every new turn. Check rows, routed reports, errors and **all** events.
 For a bounded CLI wait append `--watch <seconds>`; renew after timeout even with no members between starts.
-Cancellation ends only the wait. Ordinary single-run wake messages may still arrive.
+Cancellation ends only the wait. A shared queue signal may arrive even during an active turn. Check attempts in the scoped inbox
+and wake.attempts in run status. Queued means transport acceptance only. Unknown includes interrupted
+senders. Neither closes anything. A new publication can trigger another signal. On late delivery verify
+the original task and brief against each direct restartOf link through the latest successor. Stop for
+reconciliation on missing or ambiguous evidence. Never launch, report again or grant from a signal.
 
 In an active Desktop turn launch one functions.exec cell with a short yield and this body, substituting
 the plugin, ID and config as shell-quoted literals. Keep working in the same turn. The cell drains the
