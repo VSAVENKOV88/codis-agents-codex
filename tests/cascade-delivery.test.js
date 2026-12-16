@@ -120,6 +120,47 @@ journal.writeAtomic = (file, data) => {
   ipc.disconnect();
   await once(ipc, 'exit');
   assert.equal(calls(), count + 1);
+  const train = require('../scripts/train-wake');
+  const key = at => train.orphanKey({ task: 'a', head: 'head', r: { train: 'main', enqueuedAt: at } });
+  const notify = async (label, at, expected) => {
+    const log = path.join(root, label);
+    train.deliver(root, { log, id: label, recipient: { thread: 'chat', codexHome: root, bin } }, cfg, null, [key(at)]);
+    for (let i = 0; i < 500; i++) {
+      const outcome = JSON.parse(fs.readFileSync(log + '.notification.json'));
+      if (outcome.state !== 'sending') return assert.equal(outcome.state, expected);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw Error('missing train outcome');
+  };
+  await notify('first', 1, 'queued');
+  await notify('same', 1, 'deduplicated');
+  await notify('different', 2, 'queued');
+  assert.equal(calls(), count + 3);
+
+  // The latest brief points two hops beyond the originally reported stop.
+  const brief = path.join(root, 'a', 'BRIEF.md');
+  fs.mkdirSync(path.dirname(brief));
+  for (const n of [1, 2, 3]) {
+    const request = path.join(dir(n), 'request.json');
+    const req = JSON.parse(fs.readFileSync(request));
+    if (n > 1) req.args.tasks[0].restartOf = id(n - 1);
+    put(request, req);
+    fs.mkdirSync(path.join(dir(n), 'tasks'));
+    put(path.join(dir(n), 'tasks/a.json'), { state: 'ended' });
+  }
+  fs.writeFileSync(brief, 'run: ' + id(3) + ' ' + dir(3) + ' pid 42\n');
+  const saved = fs.readFileSync(row.report);
+  await start(1).done;
+  assert.equal(calls(), count + 3);
+  assert.deepEqual(status(1).successors, [{ token: row.token, task: 'a', runs: [id(2), id(3)] }]);
+  assert.deepEqual(fs.readFileSync(row.report), saved);
+  const req = JSON.parse(fs.readFileSync(path.join(dir(3), 'request.json')));
+  req.args.tasks[0].restartOf = id(1);
+  put(path.join(dir(3), 'request.json'), req);
+  assert.deepEqual(status(1).successors, []);
+  req.args.tasks[0] = { key: 'a', restartOf: id(2), dir: path.join(root, 'foreign') };
+  put(path.join(dir(3), 'request.json'), req);
+  assert.deepEqual(status(1).successors, []);
   console.log('cascade delivery ok');
 }
 check().finally(async () => {
