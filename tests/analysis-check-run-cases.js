@@ -317,6 +317,19 @@ if (!fs.existsSync(SCRIPT)) done();
     ok('M4-7c an answer after died: a result, "exit not recorded" and "late, after died"', !!r1 && r1.state === 'result' && /exit not recorded/.test(JSON.stringify(r1))
       && /late, after died/.test(JSON.stringify(r1)), JSON.stringify(r1));
   }
+  {
+    const c = fresh();
+    prep(c);
+    const mark = readJ(f(c, 1, 'prepared'));
+    const i = mark.argv.indexOf('-c');
+    if (i !== -1) mark.argv.splice(i, 2);
+    fs.writeFileSync(f(c, 1, 'prepared'), JSON.stringify(mark));
+    fs.writeFileSync(c.ans, answer(c.sha, ['t1'], 'ready', 0));
+    const r = await runAsync(c).finished;
+    ok('legacy prepared argv without -c runs unchanged', r.code === 0 &&
+      JSON.stringify(calls(c)[0]?.argv) === JSON.stringify(mark.argv.slice(1)), r.all.slice(0, 300));
+  }
+
   // ---- N1, N2: the argv of the marker is never run; it must equal the template of this plugin ----
   {
     const variants = [

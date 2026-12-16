@@ -29,7 +29,7 @@ process.on('exit', () => {
 
 const home = path.join(temp, 'home');
 require('./fixtures/codex-home').install(home);
-fs.writeFileSync(path.join(home, 'codis-agents-models.json'), JSON.stringify({ models: [{ slug: 'gpt-6.1-sol', supported_reasoning_levels: ['low'] }] }));
+fs.writeFileSync(path.join(home, 'codis-agents-models.json'), JSON.stringify({ models: [{ slug: 'gpt-6.3-astra', supported_reasoning_levels: ['low'] }] }));
 fs.writeFileSync(path.join(home, 'fake-hooks.json'), JSON.stringify({ trust: 'trusted' }));
 process.env.FAKE_CLI_DIR = temp;
 const bin = path.join(__dirname, 'fixtures', 'chain-run', 'bin', 'codex');

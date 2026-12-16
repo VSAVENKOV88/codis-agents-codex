@@ -69,6 +69,20 @@ if (!fs.existsSync(SCRIPT)) done();
   }
 }
 
+for (const [flags, model, effort] of [
+  [[], 'gpt-6.3-astra', 'low'],
+  [['--effort', 'high'], 'gpt-6.3-astra', 'high'],
+  [['--model', 'm2', '--effort', 'medium'], 'm2', 'medium'],
+  [['--model', '']], [['--effort', '']], [['--effort', 'bad']], [['--model', 'bad model']],
+]) {
+  const c = fresh();
+  const p = run(['prepare', '--shared', c.S, '--analysis', c.A, '--task', 't1', '--worktree', c.WT, ...flags]);
+  const argv = p.out?.argv || [];
+  ok('prepare selection ' + JSON.stringify(flags), model
+    ? p.code === 0 && argv[argv.indexOf('-m') + 1] === model && argv[argv.indexOf('-c') + 1] === `model_reasoning_effort="${effort}"`
+    : p.code === 64, p.all);
+}
+
 // ---- A1, A2, A17, A9, A12, A3, A16, A19 (count): the main flow ----
 {
   const c = fresh();
@@ -84,7 +98,7 @@ if (!fs.existsSync(SCRIPT)) done();
     /## Report format/.test(task) && !/^---\nname: analysis-checker/.test(task) && task.includes(`analysis-${c.sha}.md`) && task.includes(c.A)
     && /\bt1\b/.test(task) && /unverifiable \(read-only sandbox\)/.test(task) && /analysisSha256/.test(task), task.slice(-600));
   const want = ['codex', 'exec', '--sandbox', 'read-only', '--ephemeral', '--skip-git-repo-check', '--output-schema', path.join(PLUGIN, 'schemas', 'analysis-check.schema.json'),
-    '-o', path.join(dir, 'runs', '1.json'), '-C', c.WT, '-m', 'm1', `Read ${path.join(dir, 'task-1.md')} and do what it says.`];
+    '-o', path.join(dir, 'runs', '1.json'), '-C', c.WT, '-m', 'm1', '-c', 'model_reasoning_effort="low"', `Read ${path.join(dir, 'task-1.md')} and do what it says.`];
   ok('A1 prepare: the exact argv of codex exec, -o runs/1.json', p1.out && JSON.stringify(p1.out.argv) === JSON.stringify(want), JSON.stringify(p1.out && p1.out.argv));
   ok('A1 prepare: the command line is the plain argv the fourth rule matches, node <this script> run ... --run 1', p1.out
     && p1.out.command === `node ${SCRIPT} run --shared ${c.S} --analysis ${c.A} --sha ${c.sha} --run 1`, p1.out && p1.out.command);

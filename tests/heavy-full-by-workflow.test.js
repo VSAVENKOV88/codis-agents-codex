@@ -148,7 +148,7 @@ async function fullStepRuns(extra) {
     const heavy = hvOf(extra);
     const got = { plan: null, full: null, ga: null, sel: null, journal: [] };
     const agent = RX.createAgent({ host: 'codex', callsDir: path.join(c, 'calls'), pluginRoot: ROOT, log: () => {}, env: Object.assign({}, process.env, { TMPDIR: rtmp }),
-      codex: { home, catalog: { models: [{ slug: 'gpt-6.1-sol', supported_reasoning_levels: ['low'] }] } },
+      codex: { home, catalog: { models: [{ slug: 'gpt-6.3-astra', supported_reasoning_levels: ['low'] }] } },
       tasks: { K: { dir: tdir, wt, branch: 'main' } }, commit: { stateDir: state }, heavy: Object.assign({}, heavy, { inject: { probe: async () => ({}) } }),
       launch: async (plan) => {
         got.plan = plan;
