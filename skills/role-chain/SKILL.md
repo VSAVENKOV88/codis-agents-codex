@@ -165,7 +165,7 @@ skill `codis-agents:coordinator` (the coordinator home, its `config.toml` and ru
    Inspect the host log and test.md on escalation. Never translate role text into a shell command.
    Never treat an old report as evidence for a changed commit. Keep role sandboxes and review limits intact.
    Start: `node <plugin>/scripts/chain-run.js codex-start --host codex --tasks <tasks file> --owner <owner file> --codex-home <run home> --wake`
-   (add `--config <codis-agents.json>` when the config is not found from the working directory). The roles run `gpt-6.1-sol` with effort `low`; for
+   (add `--config <codis-agents.json>` when the config is not found from the working directory). The roles run `gpt-6.3-astra` with effort `low`; for
    another model and effort of the whole run add `--codex-model <slug> --codex-effort <level>` (e.g. `gpt-6-luna` `low`
    for a cheap acceptance run; only with `--host codex`). A slug outside the catalog of the run home or an effort the
    model does not support stops every task before any role; `status` shows `codexModel` and `codexEffort`. Keep the

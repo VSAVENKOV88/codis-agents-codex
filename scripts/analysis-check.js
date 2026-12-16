@@ -8,7 +8,7 @@
 //
 // usage:
 //   analysis-check.js prepare --shared <sharedDir> --analysis <path> --task <key> [--task <key>...] --worktree <path>
-//       --model <codex model> [--brief <p>] [--use-cases <p>] [--spec <p>] [--again <reason>]
+//       [--model <codex model>] [--effort low|medium|high|xhigh] [--brief <p>] [--use-cases <p>] [--spec <p>] [--again <reason>]
 //       [--abandon <n> --reason <text>]
 //   analysis-check.js run --shared <sharedDir> --analysis <path> --sha <sha256> --run <n>
 //   analysis-check.js collect --shared <sharedDir> --analysis <path> [--sha <sha256>] [--task <key>...]
@@ -443,7 +443,7 @@ function parse(argv) {
   return o;
 }
 const RUN_USAGE = 'analysis-check.js run --shared <dir> --analysis <path> --sha <sha256> --run <n>';
-const USAGE = 'usage: analysis-check.js prepare --shared <dir> --analysis <path> --task <key>... --worktree <path> --model <model> '
+const USAGE = 'usage: analysis-check.js prepare --shared <dir> --analysis <path> --task <key>... --worktree <path> [--model <model>] [--effort low|medium|high|xhigh] '
   + '[--brief <p>] [--use-cases <p>] [--spec <p>] [--again <reason>] [--abandon <n> --reason <text>]\n'
   + `       ${RUN_USAGE}\n`
   + '       analysis-check.js collect --shared <dir> --analysis <path> [--sha <sha256>] [--task <key>...] [--run <n> [--exit <N>] [--append]]';
@@ -564,11 +564,14 @@ function returnGate(shared, text, tasks, current, launching = false) {
 }
 
 function prepare(o) {
-  if (!o.shared || !o.analysis || !o.task.length || !o.worktree || !o.model) throw new Exit(64, USAGE);
+  if (!o.shared || !o.analysis || !o.task.length || !o.worktree) throw new Exit(64, USAGE);
+  const { DEFAULT_CODEX_MODELS, DEFAULT_CODEX_EFFORT } = require('./role-exec');
+  o.model ??= DEFAULT_CODEX_MODELS.default;
+  o.effort ??= DEFAULT_CODEX_EFFORT;
   if (o.task.some((t) => !KEY.test(t))) throw new Exit(64, `a task key is [A-Za-z0-9._-]+: ${o.task.join(', ')}`);
   if (o.abandon != null && (!/^\d+$/.test(o.abandon) || !o.reason)) throw new Exit(64, '--abandon <n> needs a run number and --reason <text>');
   if (o.again === '') throw new Exit(64, '--again needs a reason');
-  if (o.effort !== undefined && !EFFORTS.includes(o.effort)) throw new Exit(64, 'invalid checker effort');
+  if (!EFFORTS.includes(o.effort)) throw new Exit(64, 'invalid checker effort');
   if (!MODEL.test(o.model)) throw new Exit(64, `--model is [A-Za-z0-9][A-Za-z0-9._-]*: ${o.model}`);
   const shared = path.resolve(o.shared);
   const analysis = path.resolve(o.analysis);
