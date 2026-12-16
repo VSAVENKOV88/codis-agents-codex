@@ -13,8 +13,8 @@ const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const id = n => '20261216T123000Z-00000' + n;
 const dir = n => path.join(root, 'runs', id(n));
 const children = new Set();
-function run(args, rc = 0) {
-  const p = spawnSync(process.execPath, [cli, ...args, '--config', cfg], { env, encoding: 'utf8', timeout: 5000 });
+function run(args, rc = 0, extra = {}) {
+  const p = spawnSync(process.execPath, [cli, ...args, '--config', cfg], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 5000 });
   assert.equal(p.status, rc, p.stderr);
   if (!rc) return JSON.parse(p.stdout);
 }
@@ -44,6 +44,7 @@ async function check() {
   fs.writeFileSync(log, '');
   fs.writeFileSync(bin, `#!/bin/sh
 echo "$@" >> "$CODEX_HOME/calls"
+if [ "$MODE" = signal ]; then kill -TERM "$$"; fi
 if [ "$MODE" = fail ]; then exit 7; fi
 if [ "$MODE" = hold ]; then
   touch "$CODEX_HOME/held"
@@ -218,6 +219,45 @@ journal.writeAtomic = (file, data) => {
   await once(observer, 'exit');
   assert.equal(calls(), count + 7);
   assert.ok(box().attempts.at(-1).members.some(m => m.token === lost.token));
+  // The queue dies after recording the call, while its sender completes normally.
+  publish(4, 'signal');
+  const digest = box().events.find(e => e.runId === id(4)).digest;
+  const beforeSignal = calls();
+  assert.equal(await start(4, 'signal').done, 0);
+  for (const view of [status(4), box()]) {
+    const last = view.attempts.at(-1);
+    assert.equal(last.state, 'unknown');
+    assert.equal(last.signal, 'SIGTERM');
+    assert.ok(last.members.some(m => m.digest === digest));
+  }
+  assert.equal(await start(4).done, 0);
+  assert.equal(calls(), beforeSignal + 1);
+  assert.ok(box().events.some(e => e.digest === digest));
+
+  // The launcher died before attach. Only the address survives from the old installation.
+  fs.mkdirSync(dir(7));
+  const target = { thread: 'chat', codexHome: root, generation: 'g7', bin: path.join(root, 'obsolete') };
+  put(path.join(dir(7), 'request.json'), { runId: id(7), host: 'codex', coordinatorVersion: 1,
+    args: { config: { sharedDir: root, configPath: cfg }, tasks: [{ key: 'a' }] },
+    cascade: { id: 'startup', target } });
+  const startup = ['status', '--inbox', '--cascade', 'startup'];
+  const token = run(startup).rows[0].token;
+  const beforeRecovery = calls();
+  const exitHook = path.join(root, 'exit.js');
+  fs.writeFileSync(exitHook, `
+    if (process.argv[2] === 'wake')
+      process.on('exit', () => require('fs').writeFileSync(__dirname + '/recovered', ''));
+  `);
+  run([...startup, '--reconcile'], 0, { NODE_OPTIONS: '--require=' + JSON.stringify(exitHook) });
+  await wait('recovered');
+  const recovered = run(startup);
+  assert.equal(recovered.rows[0].token, token);
+  assert.equal(recovered.attempts.length, 1);
+  assert.equal(recovered.attempts[0].state, 'queued');
+  assert.equal(recovered.attempts[0].members[0].token, token);
+  assert.equal(calls(), beforeRecovery + 1);
+  assert.match(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1), /^queue --thread chat --message /);
+
   put(path.join(dir(5), 'results.json'), { runId: id(4), results: [{ task: 'a', status: 'done' }], exitCode: 0 });
   const invalid = spawnSync(process.execPath, [cli, 'status', '--inbox', '--cascade', 'wave', '--config', cfg],
     { env, encoding: 'utf8' });
