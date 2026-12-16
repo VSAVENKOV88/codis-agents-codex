@@ -89,4 +89,41 @@ try {
     assert.equal(lists, 4); // admission checks only the four active task directories
     assert.ok(reads < 50);
   } finally { fs.openSync = old; fs.readdirSync = list; }
+
+  // A long-lived subscription can accumulate a history of acknowledged successes.
+  const wake = require('../scripts/chain-wake');
+  const target = read(path.join(runs, parent, 'request.json')).cascade.target;
+  const history = new Set();
+  for (let i = 0; i < 100; i++) {
+    const runId = '20250201T000000Z-' + String(i).padStart(6, '0');
+    const dir = path.join(runs, runId);
+    fs.mkdirSync(dir);
+    const req = { runId, host: 'codex', coordinatorVersion: 1, cascade: { id: 'group', target },
+      args: { config: { sharedDir: root }, tasks: [{ key: 'ticket' }] } };
+    const result = { runId, exitCode: 0, results: [{ task: 'ticket', status: 'done' }] };
+    put(path.join(dir, 'request.json'), req);
+    put(path.join(dir, 'results.json'), result);
+    const digest = wake.ackDigest(dir, req, result, target);
+    assert.ok(digest);
+    put(path.join(dir, 'cascade-ack-' + digest + '.json'), { digest });
+    history.add(dir);
+  }
+  const resume = cascade.observer(runs, 'group', snapshot, env);
+  const initial = resume();
+  assert.equal(initial.errors.length, 0);
+  assert.equal(initial.events.length, 4);
+  const reread = new Set();
+  reads = lists = 0;
+  try {
+    fs.openSync = (file, ...args) => {
+      reads++;
+      if (path.basename(file) === 'results.json' && history.has(path.dirname(file)))
+        reread.add(path.dirname(file));
+      return old(file, ...args);
+    };
+    fs.readdirSync = (...args) => { lists++; return list(...args); };
+    assert.deepEqual(resume().events, initial.events);
+  } finally { fs.openSync = old; fs.readdirSync = list; }
+  console.log({ reads, lists, reread: reread.size, history: history.size });
+  assert.ok(reread.size < history.size, 'idle tick reopened every acknowledged result');
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
