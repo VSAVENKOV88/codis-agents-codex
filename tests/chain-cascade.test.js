@@ -155,7 +155,7 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
       rename(src, dst);
       if (!dst.startsWith(${JSON.stringify(row.report + '.')})) return;
       const switched = require('child_process').spawnSync(process.execPath,
-        [process.argv[1], 'status', process.argv[5], '--wake', '--config', process.argv[7]],
+        [process.argv[1], 'status', process.argv[6], '--wake', '--config', process.argv[8]],
         { env: { ...process.env, CODEX_HOME: ${JSON.stringify(other.codexHome)} } });
       if (switched.status !== 3) process.exit(72);
     };
