@@ -1,0 +1,77 @@
+'use strict';
+require('./lib');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const { spawnSync } = require('node:child_process');
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cascade-')));
+const cfg = path.join(root, 'config.json'), runs = path.join(root, 'runs');
+const cli = require.resolve('../scripts/chain-run');
+const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
+const target = { thread: 'first', codexHome: root, bin: path.join(root, 'codex'), generation: 'initial' };
+const other = { ...target, codexHome: path.join(root, 'other') };
+function call(who, args, rc = 0) {
+  const p = spawnSync(process.execPath, [cli, 'status', ...args, '--config', cfg], {
+    encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
+      CODEX_THREAD_ID: who.thread, CODEX_HOME: who.codexHome } });
+  assert.equal(p.status, rc, p.stderr + p.stdout);
+  if (!rc) return JSON.parse(p.stdout);
+}
+const inbox = who => call(who, ['--inbox', '--cascade', 'wave']);
+const id = i => '20261216T123000Z-00000' + i;
+const dir = i => path.join(runs, id(i));
+const done = { task: 'b', status: 'done' };
+const stop = { task: 'a', status: 'stopped', why: 'review' };
+function publish(i, results, extra) {
+  put(path.join(dir(i), 'results.json'), { runId: id(i), results, exitCode: results.some(r => r.status !== 'done') ? 3 : 0, extra });
+}
+try {
+  fs.mkdirSync(other.codexHome);
+  fs.writeFileSync(target.bin, '#!/bin/sh\nexit 99\n', { mode: 0o755 });
+  put(cfg, { repoDir: root, worktreeRoot: root, sharedDir: root, guardCommand: 'true {wt}' });
+  for (let i = 0; i < 6; i++) {
+    fs.mkdirSync(dir(i), { recursive: true });
+    put(path.join(dir(i), 'request.json'), { runId: id(i), host: 'codex', coordinatorVersion: 1,
+      args: { config: { sharedDir: root }, tasks: i === 1 ? [{ key: 'a' }, { key: 'b' }] : [{ key: 'b' }] },
+      ...(i && { cascade: { id: i === 5 ? 'else' : 'wave', target } }) });
+    publish(i, i === 1 ? [stop, done] : [done]);
+  }
+  const first = inbox(target);
+  assert.equal(first.events.length, 4);
+  assert.equal(first.rows.length, 1);
+  assert.deepEqual(inbox(target), first);
+  assert.equal(inbox(other).events.length, 0);
+  assert.equal(inbox({ ...target, thread: 'other' }).rows.length, 0);
+  const event = (who, i) => inbox(who).events.find(x => x.runId === id(i));
+  const ack = (who, i, digest, rc) => call(who, [id(i), '--ack', digest], rc);
+  const mixed = event(target, 1).digest;
+  ack(other, 1, mixed, 4);
+  ack(target, 1, mixed);
+  ack(target, 1, mixed);
+  assert.equal(event(target, 1), undefined);
+  assert.equal(inbox(target).rows.length, 1);
+  require('../scripts/chain-coordinator').record(first.rows[0], { token: first.rows[0].token,
+    diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
+  publish(1, [stop, done], 'changed');
+  ack(target, 1, mixed, 4);
+  assert.equal(inbox(target).rows.length, 0);
+  assert.ok(event(target, 1));
+  const old = event(target, 2).digest;
+  call(other, [id(2), '--wake']);
+  assert.equal(event(target, 2), undefined);
+  const current = event(other, 2).digest;
+  ack(target, 2, current, 4);
+  ack(other, 2, current);
+  assert.equal(event(other, 2), undefined);
+  call(other, [id(2), '--wake']);
+  assert.notEqual(event(other, 2).digest, current);
+  call(target, [id(2), '--wake']);
+  ack(target, 2, old, 4);
+  assert.ok(event(target, 2));
+  const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
+  const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];
+  const notices = [];
+  const execute = new Function('tools', 'notify', 'return (async()=>{' + code + '})()');
+  execute({ exec_command: async () => ({ session_id: 7, output: JSON.stringify(first).slice(0, 10) }),
+    write_stdin: async () => ({ exit_code: 0, output: JSON.stringify(first).slice(10) }) },
+    item => notices.push(item)).then(() => assert.deepEqual(notices, [first]));
+} finally { fs.rmSync(root, { recursive: true, force: true }); }
