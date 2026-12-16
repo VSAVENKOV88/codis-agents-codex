@@ -1828,7 +1828,7 @@ function snapshot(runDir) {
   const state = runSnapshot(runDir, true);
   const req = readJson(path.join(runDir, 'request.json'));
   const coordinator = CO.actions(runDir, req, state);
-  return { ...state, ...(coordinator.length ? { coordinator } : {}), wake: CW.view(runDir) };
+  return { ...state, ...(coordinator.length ? { coordinator } : {}), wake: CW.view(runDir, coordinator) };
 }
 function runSnapshot(runDir, includeWakeAck = false) {
   const res = () => { const r = readJson(path.join(runDir, 'results.json')); return r && Array.isArray(r.results) ? r : null; };

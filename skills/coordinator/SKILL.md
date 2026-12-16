@@ -116,7 +116,8 @@ For a bounded CLI wait append `--watch <seconds>`; renew after timeout even with
 Cancellation ends only the wait. A shared queue signal may arrive even during an active turn. Check attempts in the scoped inbox
 and wake.attempts in run status. Queued means transport acceptance only. Unknown includes interrupted
 senders. Neither closes anything. A new publication can trigger another signal. On late delivery verify
-the original task and brief against each direct restartOf link through the latest successor. Stop for
+the reported stop token, original task and brief against each direct restartOf link through the latest
+successor. Run status lists verified paths in wake.successors. An empty list leaves the transfer unverified. Stop for
 reconciliation on missing or ambiguous evidence. Never launch, report again or grant from a signal.
 
 In an active Desktop turn launch one functions.exec cell with a short yield and this body, substituting

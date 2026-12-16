@@ -185,14 +185,48 @@ function evidence(dir, target, req, result) {
   return { reason: 'stop reported', ...(next ? { successor: next } : {}) };
 }
 
-function view(dir) {
+// The current brief may point past the immediate restart. Only expose a
+// complete, unambiguous chain to that pointer within the original audience.
+function successors(dir, req, target, rows) {
+  const root = fs.realpathSync(path.dirname(dir));
+  return rows.flatMap(({ task, token, stage }) => {
+    if (!task || stage === 'analysis') return [];
+    try {
+      const original = CB.evidence(root, req.runId, task);
+      if (!original) return [];
+      const links = new Map();
+      for (const candidate of CB.registered(root, task, req.runId)) {
+        const child = read(candidate.runDir, 'request.json');
+        const parent = child.args.tasks.find(t => t.key === task)?.restartOf;
+        if (!parent) continue;
+        links.set(parent, links.has(parent) ? null : { candidate, child });
+      }
+      const runs = [];
+      let current = original;
+      while (links.has(current.runId)) {
+        const link = links.get(current.runId);
+        if (!link || link.candidate.brief !== original.brief || link.child.host !== 'codex' ||
+            link.child.cascade?.id !== req.cascade.id) return [];
+        const recipient = assignment(link.candidate.runDir, link.child);
+        if (recipient.thread !== target.thread || recipient.codexHome !== target.codexHome) return [];
+        links.delete(current.runId);
+        current = link.candidate;
+        runs.push(current.runId);
+      }
+      if (runs.length && CB.pointsTo(current, CB.pointer(original.brief))) return [{ token, task, runs }];
+    } catch { /* Missing evidence leaves the handoff unverified. */ }
+    return [];
+  });
+}
+
+function view(dir, rows = []) {
   const rec = CJ.readJsonSafe(recordFile(dir));
   const req = read(dir, 'request.json');
   if (req?.cascade) {
     const target = assignment(dir, req);
     const attempts = require('./cascade-delivery').history(path.dirname(dir), req.cascade.id, target)
       .filter(a => a.members.some(m => m.runId === req.runId && m.generation === target.generation));
-    return { ...target, ...(rec ? { attempt: rec } : {}), attempts };
+    return { ...target, ...(rec ? { attempt: rec } : {}), attempts, successors: successors(dir, req, target, rows) };
   }
   if (rec) return { ...rec, state: rec.suppressed ? 'suppressed' : rec.rc === 0 ? 'queued' : rec.rc !== undefined || rec.error ? 'failed' : 'sending' };
   return CJ.readJsonSafe(targetFile(dir));
