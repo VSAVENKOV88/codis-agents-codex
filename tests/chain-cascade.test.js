@@ -90,6 +90,35 @@ try {
   assert.ok(personal);
   ack(profile, 4, personal.digest);
   assert.equal(event(profile, 4), undefined);
+  const hook = path.join(root, 'interrupt.js');
+  const before = fs.readFileSync(path.join(dir(1), 'results.json'));
+  fs.writeFileSync(hook, `
+    global.setTimeout = () => process.emit('SIGINT');
+  `);
+  const interrupt = args => spawnSync(process.execPath, ['-r', hook, cli, 'status', ...args, '--config', cfg],
+    { encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
+      CODEX_THREAD_ID: target.thread, CODEX_HOME: root } });
+  const empty = ['--inbox', '--cascade', 'empty', '--watch', '1'];
+  assert.equal(interrupt(empty).status, 130);
+  assert.deepEqual(call(target, empty).events, []);
+  assert.deepEqual(fs.readFileSync(path.join(dir(1), 'results.json')), before);
+  const reopened = event(target, 1);
+  assert.equal(reopened.stops[0].stage, 'closed');
+  fs.writeFileSync(hook, `
+    const fs = require('fs'), rename = fs.renameSync;
+    fs.renameSync = (src, dst) => {
+      if (dst.endsWith('cascade-ack-' + process.argv[5] + '.json')) {
+        require('child_process').execFileSync(process.execPath, [process.argv[1], 'status', process.argv[3],
+          '--wake', '--config', process.argv[7]], { env: { ...process.env, CODEX_HOME: ${JSON.stringify(other.codexHome)} } });
+      }
+      rename(src, dst);
+    };
+  `);
+  assert.equal(interrupt([id(1), '--ack', reopened.digest]).status, 4);
+  assert.equal(event(target, 1), undefined);
+  const moved = event(other, 1);
+  assert.equal(moved.stops[0].stage, 'closed');
+  ack(other, 1, moved.digest);
   const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
   const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];
   const notices = [];
