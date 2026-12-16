@@ -4,6 +4,10 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.89 - 2026-12-16
+
+- Codex roles, standalone analysis and analysis checks default to gpt-6.3-astra with low reasoning effort. Explicit model choices and previously prepared checks are preserved.
+
 ## 0.4.88 - 2026-12-15
 
 - Codex coordination instructions cover the full standalone analyst prompt, separate use cases and test matrices, and the project rules each role needs.

@@ -1,5 +1,6 @@
 {
  "models": [
+  { "slug": "gpt-6.3-astra", "supported_reasoning_levels": ["low", "medium", "high", "max"] },
   {
    "slug": "gpt-6.1-sol",
    "default_reasoning_level": "low",

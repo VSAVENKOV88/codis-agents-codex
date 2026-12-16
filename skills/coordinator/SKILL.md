@@ -21,7 +21,7 @@ sandbox and rules" below.
 
 For every product and plugin task, follow "Coordinator pass on Codex" in the brief skill.
 Finish the brief and preliminary cases after any feature discovery stop and before matrix analysis. Run a separate
-read-only analyst on gpt-6.2-astra with low reasoning effort unless the owner selects another model.
+read-only analyst on gpt-6.3-astra with low reasoning effort unless the owner selects another model or effort.
 Before starting implementation, check the report against source, use cases, failure and recovery paths
 and the acceptance evidence. Follow "Check the analysis" below. Record the verdict, task, revision and
 report digest. Resolve material gaps before starting the chain. Repeat for changed scope or diagnosis.
@@ -577,8 +577,7 @@ Before a task of a wave starts (product or plugin), its analysis is read by the 
    of every file in the task folder and in the feature folder (`find <dir> -type f -exec shasum -a 256 {} +`, sorted);
    when the report `<name of the analysis>.check.md` exists, a copy of it and its size, outside those folders: the
    size in bytes, `wc -c < <copy before>` (not `stat`: its options differ between BSD and GNU).
-2. **Run.** The checker, by host ("Run the checker" below), with the model of the project's `roleModel`, never above
-   `opus`; its task names the analysis, the brief, the use cases and specification it cites, the worktree, the task keys
+2. **Run.** Use the host-specific model rules in "Run the checker" below. The checker's task names the analysis, the brief, the use cases and specification it cites, the worktree, the task keys
    and the report path `<folder of the analysis>/<name of the analysis>.check.md` (`analyst.md` -> `analyst.check.md`).
    When that report exists, the check appends a run to it. The reports of wave 2 named `analysis-check.md` are history:
    leave them, do not rename them.
@@ -618,9 +617,10 @@ task and feature folders; no result of an earlier run is removed or overwritten,
 `run` runs under the fourth rule and is the only start of the checker. Never run `codex exec` directly: no rule lets it
 out, and on a window that asks for it the owner refuses.
 
-1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> --model <model> [--effort low|medium|high|xhigh] --brief <brief> [--use-cases <useCases>] [--spec <spec>]`
-   (`--task` once per key the check is for; `--use-cases` and `--spec` when the task has them; `<model>`: `codex.models`
-   of the project config for `roleModel`, never above the model of `opus`). It copies the analysis as
+1. **Prepare.** `node <plugin>/scripts/analysis-check.js prepare --shared <sharedDir> --analysis <analysis> --task <key> --worktree <worktree> [--model <model>] [--effort low|medium|high|xhigh] --brief <brief> [--use-cases <useCases>] [--spec <spec>]`
+   (`--task` once per key the check is for; `--use-cases` and `--spec` when the task has them).
+   Pass `--model` and `--effort` only for values explicitly chosen by the owner. Omitted values default to
+   `gpt-6.3-astra` and `low` even when the project specifies a different `roleModel` or `codex.models`. It copies the analysis as
    `analysis-<sha256>.md`, writes `task-<n>.md` (the checker's text without its frontmatter, then the task: the copy,
    the original path and the sha256, the brief, the use cases, the specification, the worktree, the task keys, and "This
    sandbox is read-only: write nothing and run no experiment that writes; a premise that needs one is `unverifiable
