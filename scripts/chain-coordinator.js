@@ -60,6 +60,11 @@ function addressed(dir, req, env = process.env) {
   return target.thread === env.CODEX_THREAD_ID && target.codexHome === wake.deliveryHome(env);
 }
 
+function actionState(dir, snapshot) {
+  const res = read(path.join(dir, 'results.json'));
+  return Array.isArray(res?.results) ? { ...res, state: 'finished' } : snapshot(dir);
+}
+
 // Pre-upgrade history is opt-in. No receipt existed for those runs.
 function inbox(root, snapshot, only) {
   const rows = [], errors = [], routed = [];
@@ -76,8 +81,7 @@ function inbox(root, snapshot, only) {
       const req = read(path.join(dir, 'request.json'));
       if (!req || req.runId !== entry.name) throw Error('invalid request');
       if (req.host !== 'codex' || (!only && !req.coordinatorVersion) || !addressed(dir, req)) continue;
-      const res = read(path.join(dir, 'results.json'));
-      const state = Array.isArray(res?.results) ? { ...res, state: 'finished' } : snapshot(dir);
+      const state = actionState(dir, snapshot);
       if (state.state === 'running' && state.why) errors.push({ runId: entry.name, error: state.why });
       for (const item of actions(dir, req, state)) {
         if (item.stage === 'analysis') rows.push(item);
@@ -89,18 +93,41 @@ function inbox(root, snapshot, only) {
   return { rows, errors, routed };
 }
 
-function record(row, input, env = process.env) {
+// flock belongs to the open file description shared with fd 3. Node keeps it
+// across the helper's exit until close or process death. Never unlink the inode.
+function withCascadeWriter(dir, write) {
+  const fd = fs.openSync(path.join(dir, 'cascade-writer.lock'),
+    fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW, 0o600);
+  try {
+    const locked = require('node:child_process').execFileSync('python3', ['-I', '-S', '-c',
+      'import fcntl; fcntl.flock(3, fcntl.LOCK_EX); print("locked")'],
+      { stdio: ['ignore', 'pipe', 'pipe', fd], encoding: 'utf8' });
+    if (locked.trim() !== 'locked') throw Error('cannot lock cascade writer');
+    return write();
+  } finally { fs.closeSync(fd); }
+}
+
+function record(row, input, env = process.env, snapshot) {
   if (!row || !valid(input) || row.token !== input.token) throw Error('missing or stale stop, or incomplete diagnosis');
   const { token, diagnosis, evidence, next, route } = input;
   const tmp = row.report + '.' + randomUUID();
   writeAtomic(tmp, { token, runId: row.runId, task: row.task, head: row.head, diagnosis, evidence, next, route });
   try {
-    // Reports survive reassignment. Recheck the writer after staging, just before publication.
     const dir = path.dirname(row.report);
-    const req = read(path.join(dir, 'request.json'));
-    if (!req || !addressed(dir, req, env)) throw Error('wrong report recipient');
-    fs.linkSync(tmp, row.report);
+    const request = path.join(dir, 'request.json');
+    const req = read(request);
+    if (!req) throw Error('missing request');
+    if (!req.cascade) fs.linkSync(tmp, row.report);
+    else withCascadeWriter(dir, () => {
+      // Reports follow the stop across assignments. Only its current recipient may publish.
+      const current = read(request);
+      if (!current?.cascade || !addressed(dir, current, env)) throw Error('wrong report recipient');
+      const state = actionState(dir, snapshot);
+      if (!actions(dir, current, state).some(r => r.token === token && r.stage === 'analysis'))
+        throw Error('missing or stale stop');
+      fs.linkSync(tmp, row.report);
+    });
   } finally { fs.unlinkSync(tmp); }
   return { recorded: row.report, route };
 }
-module.exports = { actions, inbox, matchesReport, record };
+module.exports = { actions, inbox, matchesReport, record, withCascadeWriter };

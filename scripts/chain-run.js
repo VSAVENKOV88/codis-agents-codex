@@ -1905,7 +1905,7 @@ function coordinator(argv, writing) {
     if (a.report) {
       const input = CJ.readJsonSafe(a.report);
       if (!input) throw Error('invalid report');
-      console.log(JSON.stringify(CO.record(pending.rows.find(x => x.token === input.token), input)));
+      console.log(JSON.stringify(CO.record(pending.rows.find(x => x.token === input.token), input, process.env, runSnapshot)));
     } else {
       console.log(JSON.stringify(pending));
       if (pending.errors.length) process.exitCode = 4;
@@ -1945,7 +1945,7 @@ function status(argv) {
     if (req?.host === 'codex' && req.cascade) {
       if (!CW.validTarget(target) || !CW.requestKeys(req, path.basename(r.dir)) ||
           !CB.validId(req.runId) || !Cascade.valid(req.cascade.id)) usage('invalid cascade target or request');
-      CW.attach(r.dir, { ...target, generation: require('crypto').randomUUID() });
+      CO.withCascadeWriter(r.dir, () => CW.attach(r.dir, { ...target, generation: require('crypto').randomUUID() }));
       Cascade.register(r.dir, req.cascade.id);
     } else if (snapshot(r.dir).state === 'running') {
       const run = readJson(path.join(r.dir, 'run.json'));
