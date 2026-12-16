@@ -84,7 +84,7 @@ try {
     const row = sample().rows.find(x => x.runId === runId);
     assert.equal(row.reason, 'admission');
     require('../scripts/chain-coordinator').record(row, { token: row.token, route: 'closed',
-      diagnosis: 'refused', evidence: 'log', next: 'none' });
+      diagnosis: 'refused', evidence: 'log', next: 'none' }, env);
     put(path.join(dir, 'results.json'), { runId, exitCode: 3, results: [stop],
       admission: { version: 1, tasks: { ticket: 'refused' } } });
     const final = sample().events.find(x => x.runId === runId);

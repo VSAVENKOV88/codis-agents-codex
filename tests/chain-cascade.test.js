@@ -50,7 +50,7 @@ try {
   assert.equal(event(target, 1), undefined);
   assert.equal(inbox(target).rows.length, 1);
   require('../scripts/chain-coordinator').record(first.rows[0], { token: first.rows[0].token,
-    diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
+    diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' }, { CODEX_THREAD_ID: target.thread, CODEX_HOME: root });
   publish(1, [stop, done], 'changed');
   ack(target, 1, mixed, 4);
   assert.equal(inbox(target).rows.length, 0);
@@ -138,7 +138,7 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
   assert.equal(row.reason, stop.why);
   const report = path.join(root, 'report.json');
   put(report, { token: row.token, diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
-  const handoff = who => spawnSync(process.execPath, [cli, 'handoff', '--report', report, '--run', id(6), '--config', cfg],
+  const handoff = (who, preload = []) => spawnSync(process.execPath, [...preload, cli, 'handoff', '--report', report, '--run', id(6), '--config', cfg],
     { encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
       CODEX_HOME: who.codexHome, CODEX_THREAD_ID: who.thread } });
   for (const recipient of [other, { ...target, thread: 'second' }]) {
@@ -149,6 +149,20 @@ echo "${process.pid} ${process.pid} ${lstart} fixture"
     assert.deepEqual(inbox(recipient).rows.find(r => r.runId === id(6)), row);
     call(target, [id(6), '--wake'], 3);
   }
+  fs.writeFileSync(hook, `
+    const fs = require('fs'), rename = fs.renameSync;
+    fs.renameSync = (src, dst) => {
+      rename(src, dst);
+      if (!dst.startsWith(${JSON.stringify(row.report + '.')})) return;
+      const switched = require('child_process').spawnSync(process.execPath,
+        [process.argv[1], 'status', process.argv[5], '--wake', '--config', process.argv[7]],
+        { env: { ...process.env, CODEX_HOME: ${JSON.stringify(other.codexHome)} } });
+      if (switched.status !== 3) process.exit(72);
+    };
+  `);
+  assert.equal(handoff(target, ['-r', hook]).status, 4);
+  assert.deepEqual(inbox(other).rows.find(r => r.runId === id(6)), row);
+  call(target, [id(6), '--wake'], 3);
   const accepted = handoff(target);
   assert.equal(accepted.status, 0, accepted.stderr);
   publish(6, [stop, done]);
