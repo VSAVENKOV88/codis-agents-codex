@@ -53,6 +53,13 @@ function actions(dir, req, state) {
   return rows;
 }
 
+function addressed(dir, req, env = process.env) {
+  if (!req.cascade) return true;
+  const wake = require('./chain-wake');
+  const target = wake.assignment(dir, req);
+  return target.thread === env.CODEX_THREAD_ID && target.codexHome === wake.deliveryHome(env);
+}
+
 // Pre-upgrade history is opt-in. No receipt existed for those runs.
 function inbox(root, snapshot, only) {
   const rows = [], errors = [], routed = [];
@@ -68,7 +75,7 @@ function inbox(root, snapshot, only) {
     try {
       const req = read(path.join(dir, 'request.json'));
       if (!req || req.runId !== entry.name) throw Error('invalid request');
-      if (req.host !== 'codex' || (!only && !req.coordinatorVersion)) continue;
+      if (req.host !== 'codex' || (!only && !req.coordinatorVersion) || !addressed(dir, req)) continue;
       const res = read(path.join(dir, 'results.json'));
       const state = Array.isArray(res?.results) ? { ...res, state: 'finished' } : snapshot(dir);
       if (state.state === 'running' && state.why) errors.push({ runId: entry.name, error: state.why });
@@ -82,12 +89,18 @@ function inbox(root, snapshot, only) {
   return { rows, errors, routed };
 }
 
-function record(row, input) {
+function record(row, input, env = process.env) {
   if (!row || !valid(input) || row.token !== input.token) throw Error('missing or stale stop, or incomplete diagnosis');
   const { token, diagnosis, evidence, next, route } = input;
   const tmp = row.report + '.' + randomUUID();
   writeAtomic(tmp, { token, runId: row.runId, task: row.task, head: row.head, diagnosis, evidence, next, route });
-  try { fs.linkSync(tmp, row.report); } finally { fs.unlinkSync(tmp); }
+  try {
+    // Reports survive reassignment. Recheck the writer after staging, just before publication.
+    const dir = path.dirname(row.report);
+    const req = read(path.join(dir, 'request.json'));
+    if (!req || !addressed(dir, req, env)) throw Error('wrong report recipient');
+    fs.linkSync(tmp, row.report);
+  } finally { fs.unlinkSync(tmp); }
   return { recorded: row.report, route };
 }
 module.exports = { actions, inbox, matchesReport, record };

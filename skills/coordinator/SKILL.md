@@ -136,7 +136,8 @@ catch { notify({ error: "Cascade output incomplete. Reconcile inbox.", exit: par
 On notification re-read the scoped inbox and trusted status. Compare run, tasks, publication digest and
 generation. After processing each final publication, including mixed results, use
 `status <runId> --ack <digest> --config <original-config>` from the assigned thread and delivery home.
-This receipt leaves unresolved stops open. Check existing reports, ledger and successors before acting.
+This receipt leaves unresolved stops open. The general inbox also filters cascade stops by chat and delivery
+home. Submit a stop report from the current assignment. Existing reports survive reassignment. Check existing reports, ledger and successors before acting.
 Never repeat a reported action. Use `status <runId> --wake` with the original config only for deliberate
 reassignment, even to the same chat it creates a fresh generation. Resume observation after reconciliation.
 Neither notify nor wait confirms processing. A cell can be lost on restart and cannot guarantee idle wakeup.
