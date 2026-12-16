@@ -12,7 +12,7 @@ const other = { ...target, codexHome: path.join(root, 'other') };
 function call(who, args, rc = 0) {
   const p = spawnSync(process.execPath, [cli, 'status', ...args, '--config', cfg], {
     encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
-      CODEX_THREAD_ID: who.thread, CODEX_HOME: who.codexHome } });
+      CODEX_THREAD_ID: who.thread, CODEX_HOME: who.codexHome, ...who.env } });
   assert.equal(p.status, rc, p.stderr + p.stdout);
   if (!rc) return JSON.parse(p.stdout);
 }
@@ -67,11 +67,37 @@ try {
   call(target, [id(2), '--wake']);
   ack(target, 2, old, 4);
   assert.ok(event(target, 2));
+  const journal = path.join(dir(1), 'analysis-' + first.rows[0].token + '.json');
+  const saved = JSON.parse(fs.readFileSync(journal));
+  put(journal, { ...saved, task: 'b' });
+  assert.equal(inbox(target).rows.length, 1);
+  put(journal, saved);
+  const missing = path.join(dir(3), 'results.json');
+  fs.unlinkSync(missing);
+  const lost = inbox(target);
+  assert.equal(lost.events.some(x => x.runId === id(3)), false);
+  assert.ok(lost.rows.some(x => x.runId === id(3) && x.reason === 'conductor lost'));
+  publish(3, [done]);
+  const thread = '11111111-1111-4111-8111-111111111111';
+  const desktop = path.join(root, '.codex', 'sessions', '2026', '12', '16');
+  fs.mkdirSync(desktop, { recursive: true });
+  fs.mkdirSync(path.join(other.codexHome, 'codis-review'));
+  fs.writeFileSync(path.join(desktop, 'rollout-test-' + thread + '.jsonl'), '');
+  const profile = { ...other, thread, env: { HOME: root, CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'Codex Desktop',
+    CODEX_APP_TOOLS_PIPE_PATH: 'fixture' } };
+  call(profile, [id(4), '--wake']);
+  const personal = event({ ...target, thread, codexHome: path.join(root, '.codex') }, 4);
+  assert.ok(personal);
+  ack(profile, 4, personal.digest);
+  assert.equal(event(profile, 4), undefined);
   const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
   const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];
   const notices = [];
   const execute = new Function('tools', 'notify', 'return (async()=>{' + code + '})()');
-  execute({ exec_command: async () => ({ session_id: 7, output: JSON.stringify(first).slice(0, 10) }),
+  execute({ exec_command: async ({ cmd }) => {
+    assert.match(cmd, /status --inbox --cascade .* --config .* --watch /);
+    return { session_id: 7, output: JSON.stringify(first).slice(0, 10) };
+  },
     write_stdin: async () => ({ exit_code: 0, output: JSON.stringify(first).slice(10) }) },
     item => notices.push(item)).then(() => assert.deepEqual(notices, [first]));
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
