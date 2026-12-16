@@ -10,7 +10,7 @@ const put = (file, value) => fs.writeFileSync(file, JSON.stringify(value));
 const target = { thread: 'first', codexHome: root, bin: path.join(root, 'codex'), generation: 'initial' };
 const other = { ...target, codexHome: path.join(root, 'other') };
 function call(who, args, rc = 0) {
-  const p = spawnSync(process.execPath, [cli, 'status', ...args, '--config', cfg], {
+  const p = spawnSync(process.execPath, [cli, 'status', ...args, '--config', who.config || cfg], {
     encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
       CODEX_THREAD_ID: who.thread, CODEX_HOME: who.codexHome, ...who.env } });
   assert.equal(p.status, rc, p.stderr + p.stdout);
@@ -119,6 +119,81 @@ try {
   const moved = event(other, 1);
   assert.equal(moved.stops[0].stage, 'closed');
   ack(other, 1, moved.digest);
+  // The first task ends while the other is still running. Only process identity is simulated.
+  const earlyDir = dir(6);
+  fs.mkdirSync(path.join(earlyDir, 'tasks'), { recursive: true });
+  const earlyReq = JSON.parse(fs.readFileSync(path.join(dir(1), 'request.json')));
+  put(path.join(earlyDir, 'request.json'), { ...earlyReq, runId: id(6) });
+  const lstart = 'Wed Dec 16 12:00:00 2026';
+  put(path.join(earlyDir, 'run.json'), { pid: process.pid, lstart });
+  fs.writeFileSync(path.join(root, 'ps'), `#!/bin/sh
+echo "${process.pid} ${process.pid} ${lstart} fixture"
+`, { mode: 0o755 });
+  put(path.join(earlyDir, 'tasks/a.json'), { state: 'ended', result: stop });
+  put(path.join(earlyDir, 'tasks/b.json'), { state: 'running' });
+  const early = inbox(target);
+  assert.equal(early.members.find(m => m.runId === id(6)).state, 'running');
+  assert.ok(early.events.some(e => e.runId === id(3)));
+  const row = early.rows.find(r => r.runId === id(6));
+  assert.equal(row.reason, stop.why);
+  const report = path.join(root, 'report.json');
+  put(report, { token: row.token, diagnosis: 'review', evidence: 'log', next: 'none', route: 'closed' });
+  const handoff = spawnSync(process.execPath, [cli, 'handoff', '--report', report, '--run', id(6), '--config', cfg],
+    { encoding: 'utf8', env: { ...process.env, PATH: root + ':' + process.env.PATH,
+      CODEX_HOME: root, CODEX_THREAD_ID: target.thread } });
+  assert.equal(handoff.status, 0, handoff.stderr);
+  publish(6, [stop, done]);
+  ack(target, 3, early.events.find(e => e.runId === id(3)).digest);
+  const final = event(target, 6);
+  assert.equal(final.stops[0].stage, 'closed');
+  assert.equal(final.stops[0].token, row.token);
+  console.log(JSON.stringify({ thread: target.thread, early, final }));
+  ack(target, 6, final.digest);
+  assert.equal(event(target, 6), undefined);
+
+  // Identical run, assignment and publication in another project must have a distinct receipt.
+  const second = path.join(root, 'second');
+  const twin = path.join(second, 'runs', id(5));
+  fs.mkdirSync(twin, { recursive: true });
+  const peer = { ...target, config: path.join(second, 'config.json') };
+  put(peer.config, { repoDir: second, worktreeRoot: second, sharedDir: second, guardCommand: 'true {wt}' });
+  const req = JSON.parse(fs.readFileSync(path.join(dir(5), 'request.json')));
+  req.args.config.sharedDir = second;
+  put(path.join(twin, 'request.json'), req);
+  const publication = path.join(dir(5), 'results.json');
+  fs.copyFileSync(publication, path.join(twin, 'results.json'));
+  const scope = ['--inbox', '--cascade', 'else'];
+  const original = call(target, scope).events[0];
+  const foreign = call(peer, scope);
+  assert.notEqual(foreign.events[0].digest, original.digest);
+  ack(peer, 5, original.digest, 4);
+  assert.deepEqual(call(peer, scope), foreign);
+  ack(target, 5, original.digest);
+
+  // A role republishes after the first empty tick, while the same CLI is still waiting.
+  const role = path.join(root, 'publish.js');
+  fs.writeFileSync(role, `
+    const fs = require('fs'), file = process.argv[2];
+    const result = JSON.parse(fs.readFileSync(file));
+    fs.writeFileSync(file + '.tmp', JSON.stringify({ ...result, revision: 2 }));
+    fs.renameSync(file + '.tmp', file);
+  `);
+  fs.writeFileSync(hook, `
+    const timer = global.setTimeout;
+    global.setTimeout = (...args) => {
+      global.setTimeout = timer;
+      require('child_process').execFileSync(process.execPath, ${JSON.stringify([role, publication])});
+      return timer(...args);
+    };
+  `);
+  const watching = interrupt([...scope, '--watch', '1']);
+  assert.equal(watching.status, 0, watching.stderr);
+  const live = JSON.parse(watching.stdout);
+  const restored = call(target, scope);
+  assert.notEqual(restored.events[0].digest, original.digest);
+  ack(target, 5, original.digest, 4);
+  assert.deepEqual(call(peer, scope), foreign);
+  console.log(JSON.stringify({ original, live, restored, foreign }));
   const source = fs.readFileSync(path.resolve(__dirname, '../skills/coordinator/SKILL.md'), 'utf8');
   const code = source.match(/\x60{3}js\n(\/\/ cascade adapter[\s\S]*?)\n\x60{3}/)[1];
   const notices = [];
@@ -128,5 +203,8 @@ try {
     return { session_id: 7, output: JSON.stringify(first).slice(0, 10) };
   },
     write_stdin: async () => ({ exit_code: 0, output: JSON.stringify(first).slice(10) }) },
-    item => notices.push(item)).then(() => assert.deepEqual(notices, [first]));
+    item => notices.push(item)).then(() => {
+    assert.deepEqual(notices, [first]);
+    assert.deepEqual(live.events, restored.events, 'watch missed replacement after ACK');
+  });
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
