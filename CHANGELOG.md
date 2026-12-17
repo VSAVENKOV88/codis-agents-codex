@@ -4,6 +4,12 @@ Every version of the codis-agents plugin, newest first. What the plugin does now
 [README.md](README.md); its [Technical reference](README.md#technical-reference) is the current state of every rule,
 key and script, and this file says when and why each one changed. Versions before 0.4.14 are in the git history.
 
+## 0.4.90 - 2026-12-17
+
+- Codex coordinators can watch multiple chains in one cascade and reconcile open results after an interruption. A shared notification covers the current set of open publications.
+- Acknowledged results and reported stops drop out of the next delivery. Temporary claims expire so an interrupted investigation can resume. The inbox shows delivery attempts, including uncertain outcomes.
+- After restarting Desktop, load the receiving chat and reconcile its inbox. A queued notification does not guarantee that an unloaded chat will wake automatically.
+
 ## 0.4.89 - 2026-12-16
 
 - Codex roles, standalone analysis and analysis checks default to gpt-6.3-astra with low reasoning effort. Explicit model choices and previously prepared checks are preserved.
